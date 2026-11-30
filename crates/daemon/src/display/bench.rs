@@ -626,3 +626,80 @@ fn refine() {
         }
     }
 }
+
+/// Cold non-flat repaints on a 1920x1080 desktop (e.g. opening/closing a
+/// Start menu or revealing textured wallpaper), comparing lossless PNG
+/// against fast JPEG + strip splitting.
+#[test]
+#[ignore = "benchmark"]
+fn repaint() {
+    const W: u32 = 1920;
+    const H: u32 = 1080;
+    const RUNS: usize = 10;
+
+    let make_photo = |w: u32, h: u32, seed: u64| -> Vec<u8> {
+        let mut rng = Rng(seed);
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let noise = rng.below(12) as u8;
+                out.extend_from_slice(&[
+                    (x * 200 / w) as u8 + noise,
+                    (y * 200 / h) as u8 + noise,
+                    ((x + y) * 200 / (w + h)) as u8 + noise,
+                    255,
+                ]);
+            }
+        }
+        out
+    };
+
+    for (name, rect) in [
+        ("menu", Rect::new(640, 320, 640, 700)),
+        ("full", Rect::new(0, 0, W, H)),
+    ] {
+        let a = make_photo(rect.w, rect.h, 0x0dd_ba11);
+        let b = make_photo(rect.w, rect.h, 0x1234_5678_9abc_def0);
+        for lossless in [true, false] {
+            let mut display = Display::new(
+                ImageFormats {
+                    jpeg: true,
+                    zstd: true,
+                },
+                lossless,
+            );
+            let mut out = Output::binary();
+            display.resize(W, H, &mut out);
+            display.flush(&mut out);
+
+            let mut times = Vec::with_capacity(RUNS);
+            let mut stats = FlushStats::default();
+            for i in 0..RUNS {
+                display.heat.fill(0.0);
+                display.lossy.fill(false);
+                display.put(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if i % 2 == 0 { &a } else { &b },
+                );
+                out.clear();
+                let started = Instant::now();
+                stats.add(display.flush(&mut out));
+                times.push(started.elapsed());
+            }
+            times.sort();
+            let n = RUNS as f64;
+            println!(
+                "bench repaint {name:<5} {:<8} flush avg {:6.2} p50 {:6.2} max {:6.2} ms | images {:4.1} kB {:6.1} per frame",
+                if lossless { "lossless" } else { "jpeg" },
+                ms(times.iter().sum::<Duration>()) / n,
+                ms(times[times.len() / 2]),
+                ms(*times.last().expect("runs")),
+                stats.images as f64 / n,
+                stats.bytes as f64 / 1024.0 / n,
+            );
+        }
+    }
+}
