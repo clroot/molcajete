@@ -71,6 +71,9 @@ extern "C" {
         dx: f64,
         dy: f64,
     ) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(method, js_name = clearRect)]
+    fn clear_rect(this: &Context2d, x: f64, y: f64, w: f64, h: f64);
 }
 use crate::geom::{Affine, Rect};
 
@@ -381,8 +384,9 @@ pub struct Renderer {
     upload: Option<(WebGlTexture, u32, u32)>,
     /// Accelerated 2D canvas used to stage decoded images; see `upload_to`.
     staging: Option<(web_sys::OffscreenCanvas, js_sys::Object, u32, u32)>,
-    /// Whether images go through the staging canvas (falls back on error).
-    staged_uploads: bool,
+    /// Whether images go through the staging canvas (`None` stages when
+    /// `ImageDecoder` is present and the source is not a `VideoDecoder` frame).
+    staged_uploads: Option<bool>,
     verts: Vec<f32>,
     /// Number of draw calls issued since the last call to `take_draw_calls`.
     draw_calls: u32,
@@ -628,7 +632,7 @@ impl Renderer {
             mask: None,
             upload: None,
             staging: None,
-            staged_uploads: true,
+            staged_uploads: None,
             verts: Vec::with_capacity(1024),
             draw_calls: 0,
             lose_context: None,
@@ -696,7 +700,7 @@ impl Renderer {
 
     /// Chooses between staged (2D canvas) and direct image uploads.
     pub fn set_staged_uploads(&mut self, enabled: bool) {
-        self.staged_uploads = enabled;
+        self.staged_uploads = Some(enabled);
     }
 
     pub fn take_draw_calls(&mut self) -> u32 {
@@ -889,9 +893,11 @@ impl Renderer {
     ///
     /// WebGL uploads of CPU-backed sources (`VideoFrame`s from
     /// `ImageDecoder`, most `ImageBitmap`s) are copied synchronously on the
-    /// main thread. Drawing the image into an accelerated 2D canvas instead is
-    /// deferred to the GPU process, and uploading from that canvas becomes a
-    /// GPU-to-GPU copy, so the image is staged there first.
+    /// main thread in Chromium. Drawing the image into an accelerated 2D
+    /// canvas instead is deferred to the GPU process, and uploading from that
+    /// canvas becomes a GPU-to-GPU copy, so those images are staged there
+    /// first. Frames from `VideoDecoder` (GPU-backed) and browsers without
+    /// `ImageDecoder` are uploaded directly by default.
     fn upload_to(
         &mut self,
         tex: &WebGlTexture,
@@ -929,7 +935,10 @@ impl Renderer {
             }
         };
         let (w, h) = (image.width as i32, image.height as i32);
-        if self.staged_uploads {
+        let use_staging = self
+            .staged_uploads
+            .unwrap_or_else(|| !image.video && crate::image::has_image_decoder());
+        if use_staging {
             match self.stage(image) {
                 Ok(canvas) => {
                     self.gl.bind_texture(GL::TEXTURE_2D, Some(tex));
@@ -950,22 +959,27 @@ impl Renderer {
                 }
                 Err(err) => {
                     web_sys::console::warn_2(&"staged upload unavailable:".into(), &err);
-                    self.staged_uploads = false;
+                    self.staged_uploads = Some(false);
                 }
             }
         }
         self.gl.bind_texture(GL::TEXTURE_2D, Some(tex));
-        self.gl
-            .unchecked_ref::<GlUpload>()
-            .tex_sub_image_2d_source(
-                GL::TEXTURE_2D,
-                0,
-                x,
-                y,
-                GL::RGBA,
-                GL::UNSIGNED_BYTE,
-                &image.source,
-            )?;
+        if image.opaque {
+            self.gl.pixel_storei(GL::UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+        }
+        let result = self.gl.unchecked_ref::<GlUpload>().tex_sub_image_2d_source(
+            GL::TEXTURE_2D,
+            0,
+            x,
+            y,
+            GL::RGBA,
+            GL::UNSIGNED_BYTE,
+            &image.source,
+        );
+        if image.opaque {
+            self.gl.pixel_storei(GL::UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
+        }
+        result?;
         Ok(())
     }
 
@@ -992,13 +1006,17 @@ impl Renderer {
             let ctx = canvas
                 .get_context_with_context_options("2d", &options)?
                 .ok_or("no 2d context")?;
-            // `copy` replaces the previous image entirely.
-            js_sys::Reflect::set(&ctx, &"globalCompositeOperation".into(), &"copy".into())?;
             self.staging = Some((canvas, ctx, sw, sh));
         }
         let (canvas, ctx, _, _) = self.staging.as_ref().expect("staging canvas");
-        ctx.unchecked_ref::<Context2d>()
-            .draw_image_source(&image.source, 0.0, 0.0)?;
+        let ctx2d = ctx.unchecked_ref::<Context2d>();
+        // Avoid `globalCompositeOperation = "copy"`, which clears the whole
+        // canvas; opaque images overwrite their rectangle and translucent ones
+        // only need that rectangle cleared.
+        if !image.opaque {
+            ctx2d.clear_rect(0.0, 0.0, f64::from(w), f64::from(h));
+        }
+        ctx2d.draw_image_source(&image.source, 0.0, 0.0)?;
         Ok(canvas.clone().into())
     }
 

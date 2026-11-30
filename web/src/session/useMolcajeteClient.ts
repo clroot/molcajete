@@ -12,6 +12,8 @@ const forceTextTunnel = new URLSearchParams(location.search).has('text');
 const forcePngImages = new URLSearchParams(location.search).has('png');
 // `?direct` skips the 2D OffscreenCanvas staging step and uploads directly to WebGL.
 const forceDirectUploads = new URLSearchParams(location.search).has('direct');
+// `?staged` forces the 2D OffscreenCanvas staging step on every browser and video frame.
+const forceStagedUploads = new URLSearchParams(location.search).has('staged');
 
 type Options = {
   displayRef: RefObject<HTMLDivElement | null>;
@@ -72,7 +74,7 @@ export function useMolcajeteClient({
           worker: forceMainThread ? false : undefined,
           binary: forceTextTunnel ? false : undefined,
           zstd: forcePngImages ? false : undefined,
-          staged: forceDirectUploads ? false : undefined,
+          staged: forceDirectUploads ? false : forceStagedUploads ? true : undefined,
           // Usually already running: made by the click that opened the session.
           audioContext: unlockAudio(),
         });

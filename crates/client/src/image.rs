@@ -16,8 +16,10 @@ pub struct DecodedImage {
     pub source: JsValue,
     pub width: u32,
     pub height: u32,
-    /// Known to have no transparent pixels (JPEG).
+    /// Known to have no transparent pixels (JPEG or video frame).
     pub opaque: bool,
+    /// Decoded by `VideoDecoder` (GPU-backed; bypasses 2D canvas staging).
+    pub video: bool,
 }
 
 impl DecodedImage {
@@ -197,6 +199,7 @@ pub async fn decode(
                     height: number(&frame, "displayHeight"),
                     source: frame,
                     opaque,
+                    video: false,
                 });
             }
             Err(err) => {
@@ -210,6 +213,7 @@ pub async fn decode(
         height: number(&bitmap, "height"),
         source: bitmap,
         opaque,
+        video: false,
     })
 }
 
