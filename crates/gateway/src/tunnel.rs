@@ -53,6 +53,34 @@ pub use binary::WEBSOCKET_SUBPROTOCOL as BINARY_SUBPROTOCOL;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 
+/// How long writing a message to the browser may block before the tunnel is
+/// closed.
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the browser may go without sending any message (it sends a ping
+/// every second) before the tunnel is considered dead.
+const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long writing client input to guacd may block before failing.
+const UPSTREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long closing the WebSocket gracefully may take once the relay ends.
+const WS_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy)]
+struct RelayTimeouts {
+    ws_write: Duration,
+    client_idle: Duration,
+    upstream_write: Duration,
+}
+
+impl Default for RelayTimeouts {
+    fn default() -> Self {
+        Self {
+            ws_write: WS_WRITE_TIMEOUT,
+            client_idle: CLIENT_IDLE_TIMEOUT,
+            upstream_write: UPSTREAM_WRITE_TIMEOUT,
+        }
+    }
+}
+
 /// Parameters supplied by the browser in the tunnel URL query string.
 ///
 /// Both our own short names and the `GUAC_*` names used by the stock
@@ -652,20 +680,59 @@ pub async fn relay(
     recording: Recording<'_>,
     ended: impl Future<Output = Status>,
 ) -> RelayStats {
+    relay_with_timeouts(
+        socket,
+        session,
+        tunnel_id,
+        browser_binary,
+        counters,
+        traffic,
+        recording,
+        ended,
+        RelayTimeouts::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn relay_with_timeouts(
+    socket: WebSocket,
+    session: GuacdSession,
+    tunnel_id: Uuid,
+    browser_binary: bool,
+    counters: &RelayCounters,
+    traffic: &Traffic,
+    recording: Recording<'_>,
+    ended: impl Future<Output = Status>,
+    timeouts: RelayTimeouts,
+) -> RelayStats {
     let recorder = recording.whole;
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(32);
 
     // Single writer task so that both directions (data and ping replies) can
     // send to the browser.
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
             let closing = matches!(msg, Message::Close(_));
-            if ws_tx.send(msg).await.is_err() || closing {
-                break;
+            match tokio::time::timeout(timeouts.ws_write, ws_tx.send(msg)).await {
+                Ok(Ok(())) => {
+                    if closing {
+                        break;
+                    }
+                }
+                Ok(Err(_)) => return Status::SUCCESS,
+                Err(_) => {
+                    warn!(
+                        timeout_s = timeouts.ws_write.as_secs(),
+                        "writing to the browser timed out"
+                    );
+                    return Status::CLIENT_TIMEOUT;
+                }
             }
         }
-        let _ = ws_tx.close().await;
+        let _ = tokio::time::timeout(WS_CLOSE_TIMEOUT, ws_tx.close()).await;
+        Status::SUCCESS
     });
 
     let framing = Framing::of(browser_binary, &session);
@@ -675,8 +742,8 @@ pub async fn relay(
     let uuid = InstructionBuilder::new("")
         .str_arg(&tunnel_id.to_string())
         .finish();
-    let status = if out_tx.send(Message::Text(uuid.into())).await.is_err() {
-        Status::SUCCESS
+    let (status, writer_done) = if out_tx.send(Message::Text(uuid.into())).await.is_err() {
+        (Status::SUCCESS, false)
     } else {
         let mut upstream = Upstream {
             rd: guacd_rd,
@@ -693,27 +760,48 @@ pub async fn relay(
             }
         };
         let mut guacd_wr = guacd_wr;
+        let mut writer_done = false;
         let ended_here = tokio::select! {
             status = to_browser => Err(status),
-            status = browser_to_guacd(&mut ws_rx, &mut guacd_wr, &out_tx, &counters.to_guacd, &traffic.to_guacd, recording) => Err(status),
+            status = browser_to_guacd(
+                &mut ws_rx,
+                &mut guacd_wr,
+                &out_tx,
+                &counters.to_guacd,
+                &traffic.to_guacd,
+                recording,
+                timeouts,
+            ) => Err(status),
+            res = &mut writer => {
+                writer_done = true;
+                Err(res.unwrap_or(Status::SERVER_ERROR))
+            }
             status = ended => Ok(status),
         };
-        match ended_here {
+        let (status, writer_done) = match ended_here {
             Ok(status) => {
                 debug!(%status, "session ended by the gateway");
                 // Ends it in molcajeted too, which would otherwise hold it
                 // for the tab to come back.
                 let farewell = guacd_wr.write_all(b"10.disconnect;");
                 let _ = tokio::time::timeout(Duration::from_secs(2), farewell).await;
-                status
+                (status, writer_done)
             }
-            Err(status) => status,
-        }
+            Err(status) if !writer_done && out_tx.is_closed() => {
+                ((&mut writer).await.unwrap_or(status), true)
+            }
+            Err(status) => (status, writer_done),
+        };
+        (status, writer_done)
     };
 
-    let _ = out_tx.send(close_message(status)).await;
-    drop(out_tx);
-    let _ = writer.await;
+    if !writer_done {
+        let _ = out_tx.send(close_message(status)).await;
+        drop(out_tx);
+        let _ = writer.await;
+    } else {
+        drop(out_tx);
+    }
     RelayStats {
         status,
         to_browser: traffic.to_browser.load(Ordering::Relaxed),
@@ -913,10 +1001,22 @@ async fn browser_to_guacd(
     counter: &Counter,
     total: &AtomicU64,
     recording: Recording<'_>,
+    timeouts: RelayTimeouts,
 ) -> Status {
     let mut parser = Parser::with_limits(Limits::STRICT);
     let mut forward = Vec::with_capacity(4096);
-    while let Some(msg) = ws_rx.next().await {
+    loop {
+        let msg = match tokio::time::timeout(timeouts.client_idle, ws_rx.next()).await {
+            Ok(Some(msg)) => msg,
+            Ok(None) => break,
+            Err(_) => {
+                warn!(
+                    timeout_s = timeouts.client_idle.as_secs(),
+                    "no message from the browser; closing the tunnel"
+                );
+                return Status::CLIENT_TIMEOUT;
+            }
+        };
         let text = match msg {
             Ok(Message::Text(text)) => text,
             Ok(Message::Close(_)) => return Status::SUCCESS,
@@ -963,8 +1063,9 @@ async fn browser_to_guacd(
             recorder.flush().await;
         }
         if !forward.is_empty() {
-            if wr.write_all(&forward).await.is_err() {
-                return Status::UPSTREAM_ERROR;
+            match tokio::time::timeout(timeouts.upstream_write, wr.write_all(&forward)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(_) => return Status::UPSTREAM_ERROR,
             }
             counter.increment(forward.len() as u64);
             total.fetch_add(forward.len() as u64, Ordering::Relaxed);
@@ -1055,5 +1156,148 @@ mod tests {
             let req = TunnelRequest::from_query(&format!("param.font-size={refused}"));
             assert!(req.overrides.is_empty(), "{refused}");
         }
+    }
+
+    async fn spawn_relay_server(
+        guacd_stream: tokio::net::TcpStream,
+        timeouts: RelayTimeouts,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::sync::oneshot::Receiver<RelayStats>,
+    ) {
+        use axum::Router;
+        use axum::extract::WebSocketUpgrade;
+        use axum::routing::get;
+
+        let (stats_tx, stats_rx) = tokio::sync::oneshot::channel();
+        let slot = Arc::new(tokio::sync::Mutex::new(Some((guacd_stream, stats_tx))));
+        let app = Router::new().route(
+            "/ws",
+            get({
+                let slot = slot.clone();
+                move |ws: WebSocketUpgrade| {
+                    let slot = slot.clone();
+                    async move {
+                        let (stream, stats_tx) = slot.lock().await.take().expect("one client");
+                        ws.protocols([TEXT_SUBPROTOCOL])
+                            .on_upgrade(move |socket| async move {
+                                let session = crate::guacd::GuacdSession {
+                                    stream,
+                                    parser: Parser::new(),
+                                    id: "$test".into(),
+                                    version: molcajete_protocol::ProtocolVersion::V1_5_0,
+                                    binary: false,
+                                    resumed: false,
+                                };
+                                let counters = RelayCounters {
+                                    to_browser: Counter::noop(),
+                                    to_guacd: Counter::noop(),
+                                };
+                                let traffic = Traffic::default();
+                                let stats = relay_with_timeouts(
+                                    socket,
+                                    session,
+                                    Uuid::new_v4(),
+                                    false,
+                                    &counters,
+                                    &traffic,
+                                    Recording::default(),
+                                    std::future::pending(),
+                                    timeouts,
+                                )
+                                .await;
+                                let _ = stats_tx.send(stats);
+                            })
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, stats_rx)
+    }
+
+    async fn tcp_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (a, b) = tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
+        (a.unwrap(), b.unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn idle_browser_closes_with_client_timeout() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+        let (gateway_guacd, _guacd) = tcp_pair().await;
+        let timeouts = RelayTimeouts {
+            ws_write: Duration::from_secs(2),
+            client_idle: Duration::from_millis(80),
+            upstream_write: Duration::from_secs(2),
+        };
+        let (addr, stats_rx) = spawn_relay_server(gateway_guacd, timeouts).await;
+
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("sec-websocket-protocol", TEXT_SUBPROTOCOL.parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+
+        // First message is the tunnel UUID; then sit silent.
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let close = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .expect("idle tunnel closes")
+            .unwrap()
+            .unwrap();
+        let tokio_tungstenite::tungstenite::Message::Close(Some(frame)) = close else {
+            panic!("expected close frame, got {close:?}");
+        };
+        assert_eq!(
+            frame.reason.as_str(),
+            Status::CLIENT_TIMEOUT.code().to_string()
+        );
+
+        let stats = tokio::time::timeout(Duration::from_secs(2), stats_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stats.status, Status::CLIENT_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn stalled_browser_write_closes_promptly() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+        let (gateway_guacd, mut guacd) = tcp_pair().await;
+        let timeouts = RelayTimeouts {
+            ws_write: Duration::from_millis(80),
+            client_idle: Duration::from_secs(10),
+            upstream_write: Duration::from_secs(2),
+        };
+        let (addr, stats_rx) = spawn_relay_server(gateway_guacd, timeouts).await;
+
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("sec-websocket-protocol", TEXT_SUBPROTOCOL.parse().unwrap());
+        // Keep the client socket open without reading from it so TCP
+        // backpressure fills up and ws_tx.send() blocks.
+        let (_ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+
+        let chunk = "3.nop;".repeat(4096);
+        let writer =
+            tokio::spawn(async move { while guacd.write_all(chunk.as_bytes()).await.is_ok() {} });
+
+        let stats = tokio::time::timeout(Duration::from_secs(5), stats_rx)
+            .await
+            .expect("stalled writer exits promptly")
+            .unwrap();
+        assert_eq!(stats.status, Status::CLIENT_TIMEOUT);
+        writer.abort();
     }
 }
