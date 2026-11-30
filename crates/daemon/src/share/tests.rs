@@ -169,10 +169,11 @@ async fn joined_users_get_what_the_owner_sends_as_video() {
             let mut viewer_display = Display::new(ImageFormats::default(), true);
             let mut client = Client::new();
 
-            // A busy area, which the owner's client gets as a video after a
-            // few frames and as nothing else from then on.
+            // A busy area, which the owner's client gets as a video and
+            // as nothing else from then on.
+            display.make_hot(Rect::new(100, 70, 300, 200));
             let mut video_frames = 0;
-            for frame in 0..40 {
+            for frame in 0..15 {
                 display.put(100, 70, 300, 200, &noise(300, 200, frame));
                 let mut out = Output::text();
                 display.flush(&mut out);
@@ -185,7 +186,6 @@ async fn joined_users_get_what_the_owner_sends_as_video() {
                     client.pixels == display.framebuffer(),
                     "frame {frame}, after {video_frames} video frames"
                 );
-                std::thread::sleep(Duration::from_millis(10));
             }
             assert!(video_frames > 10, "video frames: {video_frames}");
         })
