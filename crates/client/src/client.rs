@@ -235,6 +235,9 @@ pub struct Inner {
     /// Output streams of uploads (see [`Inner::open_upload`]).
     uploads: Vec<i32>,
     keyboard: Keyboard,
+    /// What the local IME is composing in the input sink, as of its last
+    /// `compositionupdate`, until the composition ends.
+    composition: Option<String>,
     /// Ctrl and Alt held from the page (see [`Inner::hold_modifier`]).
     held: HeldModifiers,
     wheel: WheelAccumulator,
@@ -498,6 +501,7 @@ impl Inner {
                 next_out_stream: 0,
                 uploads: Vec::new(),
                 keyboard: Keyboard::default(),
+                composition: None,
                 held: HeldModifiers::default(),
                 wheel: WheelAccumulator::default(),
                 mouse: (0, 0, MouseButtons::default()),
@@ -603,9 +607,19 @@ impl Inner {
         self.listen::<Event>(&canvas, "contextmenu", false, |_, e| e.prevent_default())?;
         self.listen::<KeyboardEvent>(&sink, "keydown", false, Inner::on_key_down)?;
         self.listen::<KeyboardEvent>(&sink, "keyup", false, Inner::on_key_up)?;
+        self.listen::<CompositionEvent>(
+            &sink,
+            "compositionupdate",
+            true,
+            Inner::on_composition_update,
+        )?;
         self.listen::<CompositionEvent>(&sink, "compositionend", true, Inner::on_composition_end)?;
         self.listen::<InputEvent>(&sink, "input", true, Inner::on_input)?;
-        self.listen::<Event>(&sink, "blur", true, |inner, _| inner.release_keys())?;
+        self.listen::<Event>(&sink, "blur", true, |inner, _| {
+            // Browsers end a composition when its field loses focus.
+            inner.composition = None;
+            inner.release_keys();
+        })?;
         // The page can be hidden while the sink keeps its focus.
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             self.listen::<Event>(&document.into(), "visibilitychange", true, |inner, _| {
@@ -1847,6 +1861,7 @@ impl Inner {
         if let Some(dom) = &self.dom {
             let _ = dom.canvas.set_pointer_capture(event.pointer_id());
         }
+        self.finish_composition();
         self.focus();
         self.resume_audio();
         self.on_pointer(event);
@@ -2033,8 +2048,10 @@ impl Inner {
             // Browsers do not start an input method on a read-only field,
             // but it still takes focus and key events.
             dom.sink.set_read_only(remote);
+            // This drops a composition without a `compositionend`.
             dom.sink.set_value("");
         }
+        self.composition = None;
     }
 
     /// Types text (e.g. a finished IME composition) on the remote side.
@@ -2054,7 +2071,12 @@ impl Inner {
         }
     }
 
+    fn on_composition_update(&mut self, event: CompositionEvent) {
+        self.composition = Some(event.data().unwrap_or_default());
+    }
+
     fn on_composition_end(&mut self, event: CompositionEvent) {
+        self.composition = None;
         if let Some(text) = event.data().filter(|t| !t.is_empty()) {
             self.type_text(&text);
         }
@@ -2076,6 +2098,25 @@ impl Inner {
         {
             dom.sink.set_value("");
         }
+    }
+
+    /// Ends a composition the local IME has not finished and types its
+    /// text, so that it goes out ahead of a click, which may move the
+    /// remote caret elsewhere. Browsers finish a composition when its field
+    /// loses focus, so the input sink gives focus up and takes it back. The
+    /// `compositionend` and `blur` this fires find the client borrowed and
+    /// go unhandled (see [`with_inner`]): the text is typed here, and the
+    /// keys held meanwhile stay down.
+    pub fn finish_composition(&mut self) {
+        let Some(text) = self.composition.take() else {
+            return;
+        };
+        if let Some(dom) = &self.dom {
+            let _ = dom.sink.blur();
+            let _ = dom.sink.focus();
+            dom.sink.set_value("");
+        }
+        self.type_text(&text);
     }
 
     pub fn release_keys(&mut self) {

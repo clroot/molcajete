@@ -151,6 +151,12 @@ mod wasm_api {
             self.run(|inner| inner.type_text(text));
         }
 
+        /// Ends a composition the local IME has not finished and types its
+        /// text, as a click on the display does before it goes out.
+        pub fn finish_composition(&self) {
+            self.run(|inner| inner.finish_composition());
+        }
+
         fn run(&self, f: impl FnOnce(&mut Inner)) {
             with_inner(&std::rc::Rc::downgrade(&self.inner), f);
         }
