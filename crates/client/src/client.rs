@@ -1886,7 +1886,10 @@ impl Inner {
 
     fn on_wheel(&mut self, event: WheelEvent) {
         event.prevent_default();
-        self.wheel(event.delta_y(), event.delta_mode());
+        // Firefox reports a notch in lines only to pages that read
+        // `deltaMode` before the deltas, and in pixels otherwise.
+        let delta_mode = event.delta_mode();
+        self.wheel(event.delta_y(), delta_mode);
     }
 
     /// `keydown`; returns whether the event was consumed (and should have

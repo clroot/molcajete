@@ -443,32 +443,71 @@ pub fn type_text(text: &str) -> Vec<KeyEvent> {
     events
 }
 
-/// Accumulates wheel deltas into discrete scroll "clicks".
+/// `WheelEvent.deltaMode` of deltas in lines.
+const DOM_DELTA_LINE: u32 = 1;
+/// `WheelEvent.deltaMode` of deltas in pages.
+const DOM_DELTA_PAGE: u32 = 2;
+
+/// Turns wheel events into clicks of the scroll buttons, the only
+/// scrolling a `mouse` instruction has. A mouse wheel turns in notches;
+/// a trackpad, a high-resolution wheel or a finger moves in many small
+/// events. Browsers report both alike, so the size of an event tells
+/// them apart:
+///
+/// - An event of at least a line, a page or 53 px is a notch, or several
+///   turned at once: it makes one click per notch, and at least one.
+///   Chrome and Edge report a notch as 100 px on Windows and 120 px on
+///   Linux, Firefox as 3 lines.
+/// - Smaller events add up as a distance: one click per 53 px or 3 lines.
+///
+/// What smooth movement leaves over is dropped when a notch comes or the
+/// direction changes, so it never makes a notch take two clicks.
 #[derive(Default)]
 pub struct WheelAccumulator {
-    delta: f64,
+    /// Smooth movement short of a click, in clicks.
+    pending: f64,
 }
 
 impl WheelAccumulator {
-    /// Pixels of scrolling that make up one click (as in `Guacamole.Mouse`).
-    const THRESHOLD: f64 = 53.0;
-    const PIXELS_PER_LINE: f64 = 18.0;
-    const PIXELS_PER_PAGE: f64 = Self::PIXELS_PER_LINE * 16.0;
+    /// Smooth movement per click in pixels, and the smallest notch: the
+    /// threshold of `Guacamole.Mouse`, about the three lines of text one
+    /// click scrolls on most remote hosts.
+    const STEP_PIXELS: f64 = 53.0;
+    /// Pixels per notch to count the notches of one event by: between the
+    /// 100 px of a notch in Chrome and Edge on Windows and the 120 px on
+    /// Linux, so that a few notches at once count right on both, and one
+    /// notch still counts once at 150 px (a page zoomed out to 67%, as
+    /// Chrome divides by the page zoom).
+    const NOTCH_PIXELS: f64 = 110.0;
+    /// One notch at the usual system setting, and smooth movement per
+    /// click.
+    const NOTCH_LINES: f64 = 3.0;
 
-    /// Returns the number of clicks: negative = up, positive = down.
+    /// Takes a wheel event's `deltaY` and `deltaMode` and returns the
+    /// clicks to send: negative = up, positive = down.
     pub fn push(&mut self, delta_y: f64, delta_mode: u32) -> i32 {
-        let px = match delta_mode {
-            1 => delta_y * Self::PIXELS_PER_LINE,
-            2 => delta_y * Self::PIXELS_PER_PAGE,
-            _ => delta_y,
-        };
-        // A fresh gesture in the opposite direction should react immediately.
-        if px.signum() != self.delta.signum() {
-            self.delta = 0.0;
+        if delta_y == 0.0 || !delta_y.is_finite() {
+            return 0;
         }
-        self.delta += px;
-        let clicks = (self.delta / Self::THRESHOLD).trunc();
-        self.delta -= clicks * Self::THRESHOLD;
+        // The smallest notch, the size of a notch and the smooth movement
+        // per click, in the unit of the event.
+        let (smallest_notch, notch, step) = match delta_mode {
+            DOM_DELTA_LINE => (1.0, Self::NOTCH_LINES, Self::NOTCH_LINES),
+            DOM_DELTA_PAGE => (1.0, 1.0, 1.0),
+            _ => (Self::STEP_PIXELS, Self::NOTCH_PIXELS, Self::STEP_PIXELS),
+        };
+        if delta_y.abs() >= smallest_notch {
+            self.pending = 0.0;
+            let notches = (delta_y.abs() / notch).round().max(1.0);
+            return notches.copysign(delta_y) as i32;
+        }
+        // Movement the other way reacts at once.
+        if self.pending.signum() != delta_y.signum() {
+            self.pending = 0.0;
+        }
+        self.pending += delta_y / step;
+        let clicks = self.pending.trunc();
+        self.pending -= clicks;
         clicks as i32
     }
 }
@@ -950,7 +989,7 @@ mod tests {
     #[test]
     fn wheel_accumulates() {
         let mut w = WheelAccumulator::default();
-        assert_eq!(w.push(120.0, 0), 2);
+        assert_eq!(w.push(120.0, 0), 1);
         assert_eq!(w.push(-3.0, 1), -1);
         // Tiny trackpad deltas accumulate until they reach one click.
         let mut w = WheelAccumulator::default();

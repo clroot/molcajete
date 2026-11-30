@@ -666,7 +666,10 @@ export class MolcajeteSession {
     });
     this.#listen(canvas, "wheel", (e) => {
       e.preventDefault();
-      this.#post("wheel", e.deltaY, e.deltaMode);
+      // Firefox reports a notch in lines only to pages that read deltaMode
+      // before the deltas, and in pixels otherwise.
+      const deltaMode = e.deltaMode;
+      this.#post("wheel", e.deltaY, deltaMode);
     }, { passive: false });
     this.#listen(canvas, "contextmenu", (e) => e.preventDefault());
 
