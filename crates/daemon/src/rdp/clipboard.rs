@@ -357,4 +357,146 @@ mod tests {
         cb.on_format_data_response(FormatDataResponse::new_error());
         assert!(cb.take_actions().is_empty());
     }
+
+    /// Text from the browser as the server gets it, by default.
+    fn for_server(text: &str) -> String {
+        LineEndings::default().for_server(text.to_owned())
+    }
+
+    /// Text from the server as the browser gets it, by default.
+    fn for_client(text: &str) -> String {
+        LineEndings::default().for_client(text.to_owned())
+    }
+
+    #[test]
+    fn line_breaks_become_crlf_for_the_server() {
+        assert_eq!(for_server("line1\nline2\nline3"), "line1\r\nline2\r\nline3");
+        // CRLFs stay as they are, not doubled.
+        assert_eq!(for_server("a\r\nb\r\nc"), "a\r\nb\r\nc");
+        assert_eq!(for_server("a\nb\r\nc\nd"), "a\r\nb\r\nc\r\nd");
+        // A CR on its own is a line break of its own.
+        assert_eq!(for_server("a\rb"), "a\r\nb");
+        assert_eq!(for_server("a\r\r\nb"), "a\r\n\r\nb");
+        assert_eq!(for_server("a\n\rb"), "a\r\n\r\nb");
+        assert_eq!(for_server("end\n"), "end\r\n");
+        assert_eq!(for_server("\nstart\n\n"), "\r\nstart\r\n\r\n");
+        assert_eq!(for_server("\r"), "\r\n");
+        assert_eq!(for_server(""), "");
+        assert_eq!(for_server("one line"), "one line");
+        assert_eq!(for_server("안녕\n세상\ré😀\n"), "안녕\r\n세상\r\né😀\r\n");
+    }
+
+    #[test]
+    fn line_breaks_become_lf_for_the_client() {
+        assert_eq!(for_client("win1\r\nwin2\r\nwin3"), "win1\nwin2\nwin3");
+        assert_eq!(for_client("a\nb\r\nc"), "a\nb\nc");
+        assert_eq!(for_client("a\rb"), "a\nb");
+        assert_eq!(for_client("a\r\r\nb"), "a\n\nb");
+        assert_eq!(for_client("end\r\n"), "end\n");
+        assert_eq!(for_client("\r\nstart\r\n\r\n"), "\nstart\n\n");
+        assert_eq!(for_client("\r"), "\n");
+        assert_eq!(for_client(""), "");
+        assert_eq!(for_client("one line"), "one line");
+        assert_eq!(for_client("안녕\r\n世界\r🇰🇷\r\n"), "안녕\n世界\n🇰🇷\n");
+    }
+
+    #[test]
+    fn copying_back_and_forth_keeps_the_text() {
+        for text in ["a\r\nb", "\r\n\r\na\r\n", "", "x"] {
+            assert_eq!(for_server(&for_client(text)), text);
+        }
+        for text in ["a\nb", "\n\na\n", "", "x"] {
+            assert_eq!(for_client(&for_server(text)), text);
+        }
+    }
+
+    #[test]
+    fn text_with_the_right_line_breaks_is_not_copied() {
+        let text = String::from("a\r\nb\r\n");
+        let data = text.as_ptr();
+        let kept = LineEndings::default().for_server(text);
+        assert_eq!(kept.as_ptr(), data);
+        let text = String::from("a\nb\n");
+        let data = text.as_ptr();
+        let kept = LineEndings::default().for_client(text);
+        assert_eq!(kept.as_ptr(), data);
+    }
+
+    #[test]
+    fn unix_and_preserve_line_endings() {
+        let unix = LineEndings::Unix;
+        assert_eq!(unix.for_server("a\r\nb\rc\n".into()), "a\nb\nc\n");
+        assert_eq!(unix.for_client("a\r\nb\rc\n".into()), "a\nb\nc\n");
+        let preserve = LineEndings::Preserve;
+        assert_eq!(preserve.for_server("a\nb\r\nc\r".into()), "a\nb\r\nc\r");
+        assert_eq!(preserve.for_client("a\nb\r\nc\r".into()), "a\nb\r\nc\r");
+    }
+
+    #[test]
+    fn normalize_clipboard_values() {
+        assert_eq!(LineEndings::parse(None), LineEndings::Windows);
+        assert_eq!(LineEndings::parse(Some("windows")), LineEndings::Windows);
+        assert_eq!(LineEndings::parse(Some("unix")), LineEndings::Unix);
+        assert_eq!(LineEndings::parse(Some("preserve")), LineEndings::Preserve);
+        assert_eq!(LineEndings::parse(Some("mac")), LineEndings::Windows);
+    }
+
+    #[test]
+    fn browser_text_reaches_the_server_with_crlf() {
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
+        cb.set_local_text("line1\nline2\nline3".into());
+        for format in [
+            ClipboardFormatId::CF_UNICODETEXT,
+            ClipboardFormatId::CF_TEXT,
+        ] {
+            cb.on_format_data_request(FormatDataRequest { format });
+            let text = match &cb.take_actions()[..] {
+                [Action::Respond(r)] if format == ClipboardFormatId::CF_TEXT => r.to_string(),
+                [Action::Respond(r)] => r.to_unicode_string(),
+                other => panic!("unexpected actions: {other:?}"),
+            };
+            assert_eq!(text.unwrap(), "line1\r\nline2\r\nline3", "{format:?}");
+        }
+    }
+
+    #[test]
+    fn server_text_reaches_the_client_with_lf() {
+        let text = "win1\r\nwin2\r\nwin3";
+        for (format, response) in [
+            (
+                ClipboardFormatId::CF_UNICODETEXT,
+                FormatDataResponse::new_unicode_string(text),
+            ),
+            (
+                ClipboardFormatId::CF_TEXT,
+                FormatDataResponse::new_string(text),
+            ),
+        ] {
+            let mut cb = GuacClipboard::new(true, LineEndings::default());
+            cb.on_remote_copy(&[ClipboardFormat::new(format)]);
+            cb.take_actions();
+            cb.on_format_data_response(response);
+            match &cb.take_actions()[..] {
+                [Action::RemoteText(text)] => assert_eq!(text, "win1\nwin2\nwin3", "{format:?}"),
+                other => panic!("unexpected actions: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn preserve_passes_text_unchanged() {
+        let mut cb = GuacClipboard::new(true, LineEndings::Preserve);
+        cb.set_local_text("a\nb".into());
+        cb.on_format_data_request(FormatDataRequest {
+            format: ClipboardFormatId::CF_UNICODETEXT,
+        });
+        match &cb.take_actions()[..] {
+            [Action::Respond(r)] => assert_eq!(r.to_unicode_string().unwrap(), "a\nb"),
+            other => panic!("unexpected actions: {other:?}"),
+        }
+        cb.on_remote_copy(&[unicode()]);
+        cb.take_actions();
+        cb.on_format_data_response(FormatDataResponse::new_unicode_string("c\r\nd"));
+        assert!(matches!(&cb.take_actions()[..], [Action::RemoteText(t)] if t == "c\r\nd"));
+    }
 }

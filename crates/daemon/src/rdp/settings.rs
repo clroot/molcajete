@@ -411,6 +411,19 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_line_breaks_are_converted_unless_preserved() {
+        // guacd preserves them by default.
+        let s = Settings::parse(&params(&[("hostname", "win")]), &info()).unwrap();
+        assert_eq!(s.line_endings, LineEndings::Windows);
+        let s = Settings::parse(
+            &params(&[("hostname", "win"), ("normalize-clipboard", "preserve")]),
+            &info(),
+        )
+        .unwrap();
+        assert_eq!(s.line_endings, LineEndings::Preserve);
+    }
+
+    #[test]
     fn explicit_values_override_client_info() {
         let s = Settings::parse(
             &params(&[
@@ -430,7 +443,7 @@ mod tests {
                 ("read-only", "true"),
                 ("enable-wallpaper", "true"),
                 ("enable-font-smoothing", "true"),
-                ("normalize-clipboard", "windows"),
+                ("normalize-clipboard", "unix"),
             ]),
             &info(),
         )
@@ -449,7 +462,7 @@ mod tests {
         assert_eq!(s.color_depth, 16);
         assert_eq!(s.layout, KeyboardLayout::Failsafe);
         assert_eq!(s.resize_method, ResizeMethod::DisplayUpdate);
-        assert_eq!(s.line_endings, LineEndings::Windows);
+        assert_eq!(s.line_endings, LineEndings::Unix);
         assert!(
             !s.performance_flags
                 .contains(PerformanceFlags::DISABLE_WALLPAPER)
