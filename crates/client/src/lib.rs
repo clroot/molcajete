@@ -11,6 +11,7 @@ pub mod geom;
 pub mod gl;
 pub mod image;
 pub mod input;
+pub mod jpeg;
 pub mod png;
 pub mod recording;
 pub mod scope;
