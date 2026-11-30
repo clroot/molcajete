@@ -606,6 +606,17 @@ impl Inner {
         self.listen::<CompositionEvent>(&sink, "compositionend", true, Inner::on_composition_end)?;
         self.listen::<InputEvent>(&sink, "input", true, Inner::on_input)?;
         self.listen::<Event>(&sink, "blur", true, |inner, _| inner.release_keys())?;
+        // The page can be hidden while the sink keeps its focus.
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            self.listen::<Event>(&document.into(), "visibilitychange", true, |inner, _| {
+                if web_sys::window()
+                    .and_then(|w| w.document())
+                    .is_some_and(|d| d.hidden())
+                {
+                    inner.release_keys();
+                }
+            })?;
+        }
         self.listen::<Event>(&sink, "focus", true, |inner, _| {
             inner.emit("focus", JsValue::TRUE)
         })?;
