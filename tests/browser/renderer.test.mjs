@@ -591,6 +591,142 @@ await test("damaged zstd image is skipped and does not hold its frame", async ()
   await expectPixel("the image after them", () => px(0, 26, 2), GREEN);
 });
 
+// ---------------------------------------------------------------------------
+// Browsers without WebCodecs ImageDecoder (Safari): PNGs decode in wasm
+// during live sessions while JPEG still uses createImageBitmap.
+// ---------------------------------------------------------------------------
+{
+  const noDecoderPage = await browser.newPage({ viewport: { width: 400, height: 300 } });
+  await noDecoderPage.addInitScript(() => {
+    delete globalThis.ImageDecoder;
+  });
+  noDecoderPage.on("pageerror", (e) => console.error("[pageerror]", e.message));
+  noDecoderPage.on("console", (m) => m.type() === "error" && console.error("[console]", m.text()));
+  await noDecoderPage.route("http://guac.test/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><div id="c" style="width:200px;height:200px;position:relative"></div>
+<script type="module">
+import init, { MolcajeteClient } from "./pkg/molcajete_client.js";
+await init();
+window.MolcajeteClient = MolcajeteClient;
+window.ready = true;
+</script>`,
+      });
+    }
+    const file = path.join(web, url.pathname);
+    const type = file.endsWith(".wasm") ? "application/wasm" : "text/javascript";
+    return route.fulfill({ contentType: type, body: await readFile(file) });
+  });
+  await noDecoderPage.goto("http://guac.test/");
+  await noDecoderPage.waitForFunction(() => window.ready === true);
+  await noDecoderPage.evaluate(() => {
+    const encode = (v) => `${[...String(v)].length}.${String(v)}`;
+    window.ins = (op, ...args) => [op, ...args].map(encode).join(",") + ";";
+    window.statsList = [];
+    window.client = new window.MolcajeteClient(document.getElementById("c"));
+    window.client.set_event_handler((type, detail) => {
+      if (type === "stats") window.statsList.push(detail);
+    });
+    window.feed = (...instructions) => window.client.debug_feed(instructions.join(""));
+    window.px = (layer, x, y) => Array.from(window.client.debug_layer_pixel(layer, x, y) ?? []);
+    window.settle = async () => {
+      for (let i = 0; i < 200 && window.client.debug_queued() > 0; i++) await new Promise((r) => setTimeout(r, 10));
+    };
+    window.pngBase64 = async (w, h, pixels) => {
+      const canvas = new OffscreenCanvas(w, h);
+      const ctx = canvas.getContext("2d");
+      const data = ctx.createImageData(w, h);
+      data.data.set(pixels);
+      ctx.putImageData(data, 0, 0);
+      const blob = await canvas.convertToBlob({ type: "image/png" });
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let bin = "";
+      for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin);
+    };
+    window.jpegBase64 = async (w, h, color) => {
+      const canvas = new OffscreenCanvas(w, h);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, w, h);
+      const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.95 });
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let bin = "";
+      for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin);
+    };
+  });
+
+  const name = "without ImageDecoder: PNG decodes in wasm, JPEG in browser, zstd in wasm";
+  try {
+    const [opaquePng, alphaPng, jpeg] = await noDecoderPage.evaluate(async () => [
+      await pngBase64(8, 8, new Array(64).fill([255, 0, 0, 255]).flat()),
+      await pngBase64(2, 1, [255, 0, 0, 255, 0, 255, 0, 128]),
+      await jpegBase64(16, 16, "rgb(40, 160, 220)"),
+    ]);
+    const zstd = b64(zstdImage(8, 8, solid(GREEN)));
+    await noDecoderPage.evaluate(
+      async ({ opaquePng, alphaPng, jpeg, zstd, zstdMime }) => {
+        feed(
+          ins("size", 0, 64, 64),
+          ins("rect", 0, 0, 0, 64, 64), ins("cfill", 14, 0, 0, 0, 255, 255),
+          ins("img", 1, 14, 0, "image/png", 0, 0), ins("blob", 1, opaquePng), ins("end", 1),
+          ins("img", 2, 14, 0, "image/png", 10, 0), ins("blob", 2, alphaPng), ins("end", 2),
+          ins("img", 3, 14, 0, "image/jpeg", 20, 0), ins("blob", 3, jpeg), ins("end", 3),
+          ins("img", 4, 14, 0, zstdMime, 40, 0), ins("blob", 4, zstd), ins("end", 4),
+          ins("sync", 1),
+        );
+        await settle();
+      },
+      { opaquePng, alphaPng, jpeg, zstd, zstdMime: ZSTD_IMAGE },
+    );
+
+    const check = async (what, fn, expected, tol = 2) => {
+      const actual = await noDecoderPage.evaluate(fn);
+      if (!near(actual, expected, tol)) {
+        throw new Error(`${what}: expected [${expected}] got [${actual}]`);
+      }
+    };
+    await check("opaque PNG", () => px(0, 2, 2), RED);
+    await check("translucent PNG opaque pixel", () => px(0, 10, 0), RED);
+    await check("translucent PNG blended pixel", () => px(0, 11, 0), [0, 128, 127, 255]);
+    await check("JPEG", () => px(0, 24, 4), [40, 160, 220, 255], 8);
+    await check("zstd", () => px(0, 42, 2), GREEN);
+
+    await noDecoderPage.waitForFunction(
+      () =>
+        window.statsList.some((s) => s.wasmImagesPerSecond > 0) &&
+        window.statsList.some((s) => s.browserImagesPerSecond > 0) &&
+        window.statsList.some((s) => s.imageUploadsPerSecond > 0),
+      { timeout: 3000 },
+    );
+    const totals = await noDecoderPage.evaluate(() => ({
+      wasm: window.statsList.reduce((acc, s) => acc + (s.wasmImagesPerSecond ?? 0), 0),
+      browser: window.statsList.reduce((acc, s) => acc + (s.browserImagesPerSecond ?? 0), 0),
+      uploads: window.statsList.reduce((acc, s) => acc + (s.imageUploadsPerSecond ?? 0), 0),
+    }));
+    if (!(totals.wasm > 0)) {
+      throw new Error(`expected wasmImagesPerSecond > 0, got ${totals.wasm}`);
+    }
+    if (!(totals.browser > 0)) {
+      throw new Error(`expected browserImagesPerSecond > 0, got ${totals.browser}`);
+    }
+    if (!(totals.uploads > 0)) {
+      throw new Error(`expected imageUploadsPerSecond > 0, got ${totals.uploads}`);
+    }
+    passed++;
+    console.log(`ok   ${name}`);
+  } catch (err) {
+    failures++;
+    console.log(`FAIL ${name}\n     ${err.message}`);
+  } finally {
+    await noDecoderPage.close();
+  }
+}
+
 await browser.close();
 console.log(`\n${passed} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

@@ -39,6 +39,15 @@ opt-level = "s"
 lto = "fat"
 panic = "abort"
 
+# Optimize pure-Rust image decoders for speed rather than size
+[profile.wasm-release.package]
+png = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+flate2 = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
+ruzstd = { opt-level = 3 }
+
 # Release build with line tables, so CPU profiles (pprof / Pyroscope) resolve
 # inlined frames to source lines. Used by the Docker images.
 [profile.profiling]

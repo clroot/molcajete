@@ -1307,6 +1307,12 @@ impl Inner {
                     slot: slot.clone(),
                 });
                 let bytes = B64.decode(data.as_bytes()).unwrap_or_default();
+                if matches!(ins, S::Png { .. })
+                    && (!self.presenting || !crate::image::has_image_decoder())
+                {
+                    slot.finish(ImageState::Ready(QueuedImage::Png(bytes)));
+                    return;
+                }
                 let opaque = crate::image::is_opaque(&bytes, mimetype);
                 let data = js_sys::Uint8Array::from(bytes.as_slice());
                 self.decode_image(data, opaque, mimetype, slot);
@@ -1529,9 +1535,13 @@ impl Inner {
                     slot.finish(ImageState::Ready(QueuedImage::Zstd(data.into_vec())));
                     return;
                 }
-                if mimetype == "image/png" && !self.presenting {
-                    // Seeking: nothing is shown, and decoding here costs a
-                    // fifth of the browser's decoder and staging canvas.
+                if mimetype == "image/png"
+                    && (!self.presenting || !crate::image::has_image_decoder())
+                {
+                    // Seeking skips the browser decoder to avoid staging costs;
+                    // browsers without WebCodecs ImageDecoder (such as Safari)
+                    // also decode PNG directly in wasm instead of falling back
+                    // to Blob + createImageBitmap + 2D staging.
                     slot.finish(ImageState::Ready(QueuedImage::Png(data.into_vec())));
                     return;
                 }

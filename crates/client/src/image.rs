@@ -78,10 +78,11 @@ thread_local! {
     static HAS_IMAGE_DECODER: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-fn has_image_decoder() -> bool {
+pub fn has_image_decoder() -> bool {
     HAS_IMAGE_DECODER.with(|cached| {
         *cached.get().get_or_insert_with(|| {
-            js_sys::Reflect::has(&js_sys::global(), &"ImageDecoder".into()).unwrap_or(false)
+            js_sys::Reflect::get(&js_sys::global(), &"ImageDecoder".into())
+                .is_ok_and(|v| v.is_function())
         })
     })
 }
