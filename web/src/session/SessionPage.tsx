@@ -23,8 +23,8 @@ import StatusOverlay from './StatusOverlay';
 import CredentialsDialog from './CredentialsDialog';
 import SessionMenu, {type ScaleMode} from './SessionMenu';
 import SessionMenuButton from './SessionMenuButton';
-import TerminalKeyBar from './TerminalKeyBar';
-import {isKeyboardOpen, showsKeyBar} from './keyBar';
+import SessionKeyBar from './SessionKeyBar';
+import {isKeyboardOpen, showsDesktopKeyBar, showsKeyBar} from './keyBar';
 import {useVisibleFrame} from './useVisibleFrame';
 import SessionGuide from './SessionGuide';
 import {readPreference, writePreference} from './storage';
@@ -101,6 +101,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
     protocol,
     display: connectionDisplay,
     restrictions,
+    desktopKeyBar = false,
   } = useConnection(connectionId, ticket?.connection ?? connection);
   const ticketId = ticket?.ticket;
   const [remoteComposition, setRemoteComposition] = useRemoteComposition(connectionId);
@@ -120,9 +121,21 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
   const [keyBarChoice, setKeyBarChoice] = useState(() =>
     readPreference<boolean | null>('terminalKeys', null),
   );
+  // Desktop key bar override is kept for this session only (never in localStorage).
+  const [desktopKeyBarOverride, setDesktopKeyBarOverride] = useState<{
+    connectionId: string;
+    show: boolean;
+  } | null>(null);
+  const desktopKeyBarChoice =
+    desktopKeyBarOverride?.connectionId === connectionId ? desktopKeyBarOverride.show : null;
   // A read-only connection takes no keys.
-  const offersKeyBar = terminal && !restrictions.readOnly;
-  const wantsKeyBar = offersKeyBar && showsKeyBar(keyBarChoice, isCoarsePointer);
+  const offersTerminalKeyBar = terminal && !restrictions.readOnly;
+  const offersDesktopKeyBar = !terminal && protocol !== null && !restrictions.readOnly;
+  const wantsKeyBar = offersTerminalKeyBar
+    ? showsKeyBar(keyBarChoice, isCoarsePointer)
+    : offersDesktopKeyBar
+      ? showsDesktopKeyBar(desktopKeyBarChoice, desktopKeyBar)
+      : false;
   // Called for a pinch on the terminal; the client's events arrive in a
   // handler that must not change, so it reaches the current one through this.
   const onZoom = useRef((delta: number) => void delta);
@@ -258,17 +271,22 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
     connect();
   };
 
+  const releaseHeldModifiers = useCallback(() => {
+    const c = client();
+    if (!c) return;
+    for (const name of ['ctrl', 'alt', 'shift', 'meta'] as const) c.hold_modifier(name, 'off');
+  }, [client]);
+
   const setMenuOpen = useCallback(
     (open: boolean) => {
       setIsMenuOpen(open);
       // Keys held while the menu opens must not stay pressed remotely.
       if (open) {
         client()?.release_keys();
-        client()?.hold_modifier('ctrl', 'off');
-        client()?.hold_modifier('alt', 'off');
+        releaseHeldModifiers();
       } else client()?.focus();
     },
-    [client],
+    [client, releaseHeldModifiers],
   );
   const toggleMenu = useCallback(() => setMenuOpen(!isMenuOpen), [isMenuOpen, setMenuOpen]);
   useMenuShortcut(toggleMenu);
@@ -343,15 +361,16 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
         )}>
         <div ref={displayRef} {...stylex.props(styles.display, terminal && styles.terminalDisplay)} />
         {hasKeyBar && (
-          <TerminalKeyBar
+          <SessionKeyBar
+            mode={terminal ? 'terminal' : 'desktop'}
             modifiers={session.modifiers}
             onHold={(name, hold) => client()?.hold_modifier(name, hold)}
             onKey={keysym => client()?.press_key(keysym)}
-            onPaste={canPaste ? paste : null}
+            onPaste={terminal && canPaste ? paste : null}
             onOpenMenu={() => setMenuOpen(true)}
             isKeyboardOpen={keyboardOpen}
             onToggleKeyboard={toggleKeyboard}
-            link={session.link}
+            link={terminal ? session.link : null}
           />
         )}
       </div>
@@ -433,10 +452,15 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
         }}
         textSize={terminal ? display.textSize : null}
         onTextSizeChange={setTextSize}
-        keyBar={offersKeyBar ? showsKeyBar(keyBarChoice, isCoarsePointer) : null}
+        keyBar={offersTerminalKeyBar || offersDesktopKeyBar ? wantsKeyBar : null}
         onKeyBarChange={shows => {
-          setKeyBarChoice(shows);
-          writePreference('terminalKeys', shows);
+          if (!shows) releaseHeldModifiers();
+          if (terminal) {
+            setKeyBarChoice(shows);
+            writePreference('terminalKeys', shows);
+          } else {
+            setDesktopKeyBarOverride({connectionId, show: shows});
+          }
         }}
         fullScreenVideo={session.videoMode === null ? null : session.videoMode === 'full-screen'}
         onFullScreenVideoChange={isFullScreen =>

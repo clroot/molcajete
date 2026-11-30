@@ -5,7 +5,9 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Heading} from '@astryxdesign/core/Heading';
+import {Switch} from '@astryxdesign/core/Switch';
 import {api, errorMessage, type Connection, type Folder} from '../api';
+import {isTerminal} from '../session/terminal';
 import {FormActions, FormDrawerLayout} from '../shell/FormDrawer';
 import {PROTOCOLS, protocolInfo, type ParameterField} from './protocols';
 import {
@@ -158,6 +160,14 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
           <VStack gap={4}>
             <Heading level={3}>Clipboard and input</Heading>
             {protocol.fields.filter(field => field.section === 'input').map(parameterInput)}
+            {!isTerminal(form.protocol) && (
+              <Switch
+                label="Show key bar by default"
+                description="Shows Esc, Tab, Cmd, Ctrl, Alt, Shift and the arrow keys in a bar under the remote desktop, so browser-reserved shortcuts such as Cmd+T can be sent to the remote host. Users can still toggle it for their session from the session menu."
+                value={form.desktopKeyBar}
+                onChange={desktopKeyBar => update({desktopKeyBar})}
+              />
+            )}
           </VStack>
 
           <Divider />

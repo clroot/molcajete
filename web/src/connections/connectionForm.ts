@@ -1,6 +1,7 @@
 // The connection form's state and its conversion from/to the API shape.
 // Kept free of React so the rules can be tested directly.
 import {ATTRIBUTES, type Connection} from '../api';
+import {isTerminal} from '../session/terminal';
 import {protocolInfo} from './protocols';
 import {JUMP_HOST_PARAMETERS} from './jumpHosts';
 import {fileTransferFields} from './fileTransfer';
@@ -26,6 +27,8 @@ export type ConnectionForm = {
   extras: ExtraParameter[];
   recording: RecordingChoices;
   rdpClient: RdpClientChoices;
+  /** Desktop sessions show the bottom key bar by default. */
+  desktopKeyBar: boolean;
   /**
    * Credentials the gateway has stored. Their values never reach the form:
    * a value typed into `fields` replaces one, and saving without keeps it.
@@ -186,6 +189,7 @@ export function emptyConnectionForm(parentId: string | null = null): ConnectionF
     extras: [],
     recording: NO_RECORDING,
     rdpClient: MOLCAJETE_CLIENT,
+    desktopKeyBar: false,
     storedSecrets: [],
     clearedSecrets: [],
   };
@@ -203,6 +207,7 @@ export function toConnectionForm(c: Connection): ConnectionForm {
     ...splitParameters(c.protocol, c.parameters),
     recording: toRecordingChoices(c.attributes),
     rdpClient: toRdpClientChoices(c.attributes),
+    desktopKeyBar: c.attributes?.[ATTRIBUTES.desktopKeyBar] === 'true',
     storedSecrets: c.storedSecrets ?? [],
     clearedSecrets: [],
   };
@@ -273,7 +278,11 @@ export function toConnection(form: ConnectionForm): FormResult {
       parameters,
       ...(clearSecrets.length > 0 ? {clearSecrets} : {}),
       ...(form.parentId ? {parentId: form.parentId} : {}),
-      attributes: {...toAttributes(form.recording), ...rdpClientAttributes(form)},
+      attributes: {
+        ...toAttributes(form.recording),
+        ...rdpClientAttributes(form),
+        ...(!isTerminal(form.protocol) && form.desktopKeyBar ? {[ATTRIBUTES.desktopKeyBar]: 'true'} : {}),
+      },
     },
   };
 }

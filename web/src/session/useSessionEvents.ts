@@ -25,7 +25,7 @@ export type SessionState = {
   videoMode: VideoMode | null;
   /** An audio stream is open, but the browser plays nothing until a click or key press. */
   isAudioBlocked: boolean;
-  /** Ctrl and Alt as the terminal key bar holds them. */
+  /** Modifiers held from the key bar. */
   modifiers: HeldModifiers;
 };
 
@@ -39,7 +39,7 @@ type Action =
   | {type: 'answered'}
   | {type: 'failed'; title: string; detail: string};
 
-const NO_MODIFIERS: HeldModifiers = {ctrl: 'off', alt: 'off'};
+const NO_MODIFIERS: HeldModifiers = {ctrl: 'off', alt: 'off', shift: 'off', meta: 'off'};
 
 const initialState: SessionState = {
   status: {kind: 'connecting'},
@@ -142,7 +142,7 @@ export function reduce(state: SessionState, action: Action): SessionState {
     case 'audio':
       return {...state, isAudioBlocked: action.detail.blocked};
     case 'modifiers':
-      return {...state, modifiers: action.detail};
+      return {...state, modifiers: {...NO_MODIFIERS, ...action.detail}};
     case 'reconnecting':
       return {...state, status: {kind: 'connecting'}, required: null};
     case 'name':

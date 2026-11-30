@@ -38,11 +38,12 @@ const styles = stylex.create({
 });
 
 type Props = {
+  mode: 'terminal' | 'desktop';
   modifiers: HeldModifiers;
   onHold: (name: keyof HeldModifiers, hold: Hold) => void;
   /** Sends a key, as an X11 keysym. */
   onKey: (keysym: number) => void;
-  /** Pastes into the terminal; `null` when the connection does not allow it. */
+  /** Pastes into the terminal; `null` when not a terminal or when disallowed. */
   onPaste: (() => void) | null;
   onOpenMenu: () => void;
   /** Whether the on-screen keyboard is open. */
@@ -53,7 +54,7 @@ type Props = {
   link: string | null;
 };
 
-/** Ctrl or Alt: a tap holds it for the next key, a second tap locks it, a third lets go. */
+/** A modifier key: a tap holds it for the next key, a second tap locks it, a third lets go. */
 function ModifierKey({
   name,
   label,
@@ -127,10 +128,12 @@ function ArrowKey({label, icon, onPress}: {label: string; icon: typeof ArrowLeft
 }
 
 /**
- * The keys an on-screen keyboard lacks, in a bar under the terminal: above
- * the keyboard while it is open, at the bottom of the window otherwise.
+ * Keys an on-screen keyboard lacks or a browser intercepts, in a bar under
+ * the session: above the on-screen keyboard while it is open, at the bottom
+ * of the window otherwise.
  */
-export default function TerminalKeyBar({
+export default function SessionKeyBar({
+  mode,
   modifiers,
   onHold,
   onKey,
@@ -143,13 +146,21 @@ export default function TerminalKeyBar({
   const key = (label: string, keysym: number) => (
     <Button key={label} label={label} size="lg" variant="ghost" onClick={() => onKey(keysym)} />
   );
+  const arrows = (
+    <>
+      <ArrowKey label="Left" icon={ArrowLeftIcon} onPress={() => onKey(KEYSYM.left)} />
+      <ArrowKey label="Down" icon={ArrowDownIcon} onPress={() => onKey(KEYSYM.down)} />
+      <ArrowKey label="Up" icon={ArrowUpIcon} onPress={() => onKey(KEYSYM.up)} />
+      <ArrowKey label="Right" icon={ArrowRightIcon} onPress={() => onKey(KEYSYM.right)} />
+    </>
+  );
   return (
     <div
       {...stylex.props(styles.root)}
       // A key that takes keyboard focus from the remote screen closes the on-screen keyboard.
       onMouseDown={(event: ReactMouseEvent) => event.preventDefault()}>
       {/* A finger cannot hold Ctrl and click: the link it tapped is opened from here. */}
-      {link && isOpenableLink(link) && (
+      {mode === 'terminal' && link && isOpenableLink(link) && (
         <Card padding={2} elevation="med" xstyle={styles.link}>
           <HStack gap={2} vAlign="center">
             <Text type="code" maxLines={1} hasTruncateTooltip={false} xstyle={styles.linkTarget}>
@@ -161,30 +172,50 @@ export default function TerminalKeyBar({
       )}
       <Section variant="section" dividers={['top']} padding={2}>
         <HStack gap={2} vAlign="center">
-          <ScrollableArea axis="inline" overscroll="contain" label="Terminal keys" xstyle={styles.keys}>
+          <ScrollableArea
+            axis="inline"
+            overscroll="contain"
+            label={mode === 'terminal' ? 'Terminal keys' : 'Desktop keys'}
+            xstyle={styles.keys}>
             <HStack gap={1} vAlign="center">
-              {key('Esc', KEYSYM.escape)}
-              {key('Tab', KEYSYM.tab)}
-              <ModifierKey name="ctrl" label="Ctrl" hold={modifiers.ctrl} onHold={onHold} />
-              <ArrowKey label="Left" icon={ArrowLeftIcon} onPress={() => onKey(KEYSYM.left)} />
-              <ArrowKey label="Down" icon={ArrowDownIcon} onPress={() => onKey(KEYSYM.down)} />
-              <ArrowKey label="Up" icon={ArrowUpIcon} onPress={() => onKey(KEYSYM.up)} />
-              <ArrowKey label="Right" icon={ArrowRightIcon} onPress={() => onKey(KEYSYM.right)} />
-              <ModifierKey name="alt" label="Alt" hold={modifiers.alt} onHold={onHold} />
-              {onPaste && (
-                <IconButton
-                  label="Paste"
-                  size="lg"
-                  variant="ghost"
-                  icon={<Icon icon={ClipboardDocumentIcon} />}
-                  onClick={onPaste}
-                />
+              {mode === 'terminal' ? (
+                <>
+                  {key('Esc', KEYSYM.escape)}
+                  {key('Tab', KEYSYM.tab)}
+                  <ModifierKey name="ctrl" label="Ctrl" hold={modifiers.ctrl} onHold={onHold} />
+                  {arrows}
+                  <ModifierKey name="alt" label="Alt" hold={modifiers.alt} onHold={onHold} />
+                  {onPaste && (
+                    <IconButton
+                      label="Paste"
+                      size="lg"
+                      variant="ghost"
+                      icon={<Icon icon={ClipboardDocumentIcon} />}
+                      onClick={onPaste}
+                    />
+                  )}
+                  {SYMBOLS.map(symbol => key(symbol, symbol.codePointAt(0)!))}
+                  {key('Home', KEYSYM.home)}
+                  {key('End', KEYSYM.end)}
+                  {key('PgUp', KEYSYM.pageUp)}
+                  {key('PgDn', KEYSYM.pageDown)}
+                </>
+              ) : (
+                <>
+                  <ModifierKey name="meta" label="Cmd" hold={modifiers.meta} onHold={onHold} />
+                  <ModifierKey name="ctrl" label="Ctrl" hold={modifiers.ctrl} onHold={onHold} />
+                  <ModifierKey name="alt" label="Alt" hold={modifiers.alt} onHold={onHold} />
+                  <ModifierKey name="shift" label="Shift" hold={modifiers.shift} onHold={onHold} />
+                  {key('Esc', KEYSYM.escape)}
+                  {key('Tab', KEYSYM.tab)}
+                  {arrows}
+                  {key('Home', KEYSYM.home)}
+                  {key('End', KEYSYM.end)}
+                  {key('PgUp', KEYSYM.pageUp)}
+                  {key('PgDn', KEYSYM.pageDown)}
+                  {key('Del', KEYSYM.delete)}
+                </>
               )}
-              {SYMBOLS.map(symbol => key(symbol, symbol.codePointAt(0)!))}
-              {key('Home', KEYSYM.home)}
-              {key('End', KEYSYM.end)}
-              {key('PgUp', KEYSYM.pageUp)}
-              {key('PgDn', KEYSYM.pageDown)}
             </HStack>
           </ScrollableArea>
           {/* Out of the strip, so that it never scrolls out of view. */}
