@@ -2008,6 +2008,23 @@ mod tests {
         assert_eq!(log.lock().unwrap()[encoded - 1], (800, 608, true));
     }
 
+    /// A client that asks for the whole screen again (GH-182) lost the
+    /// video's layer too: the stream ends at once, and the next frame
+    /// starts a new one with a key frame.
+    #[test]
+    fn a_refresh_ends_the_video_and_the_next_starts_with_a_key_frame() {
+        let (mut display, log) = display_in(VideoMode::FullScreen, 640, 480);
+        assert!(display.video.is_some());
+        let mut out = Output::text();
+        display.refresh(&mut out);
+        assert!(out.contains("3.end,3.101;"), "{out}");
+        assert!(out.contains("7.dispose,1.1;"), "{out}");
+        assert!(display.video.is_none());
+        let (out, encoded) = frame(&mut display, &log);
+        assert!(out.contains("5.video"), "{out}");
+        assert_eq!(log.lock().unwrap()[encoded - 1], (640, 480, true));
+    }
+
     #[test]
     fn a_settled_full_screen_ends_losslessly_and_a_caret_does_not_restart_it() {
         let (mut display, log) = display_in(VideoMode::FullScreen, 640, 480);

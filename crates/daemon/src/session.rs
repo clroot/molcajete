@@ -559,6 +559,10 @@ mod tests {
             })
         );
         assert_eq!(d.decode(&ins("4.size,1.0,3.768;"), &mut out), None);
+        assert_eq!(
+            d.decode(&ins(&refresh::request()), &mut out),
+            Some(ClientEvent::Refresh)
+        );
         assert!(out.is_empty());
     }
 

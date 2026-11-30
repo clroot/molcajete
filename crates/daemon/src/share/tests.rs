@@ -259,6 +259,18 @@ impl Peer {
     async fn send(&mut self, text: &str) {
         self.stream.write_all(text.as_bytes()).await.unwrap();
     }
+
+    /// The instructions up to the next `sync`, that one included.
+    async fn frame(&mut self) -> String {
+        let mut text = String::new();
+        while let Some(ins) = self.next().await {
+            text += &ins.to_string();
+            if ins.opcode == "sync" {
+                return text;
+            }
+        }
+        panic!("no frame: {text}");
+    }
 }
 
 /// The owner's input channel, as its session's reader would register it.
@@ -427,6 +439,48 @@ async fn input_of_read_only_users_is_dropped_and_others_merged() {
             }
             assert_eq!(acks, 2);
             drop(watcher);
+        })
+        .await;
+}
+
+/// A joined user whose client lost its picture (GH-182) asks for it with
+/// `refresh`: the user's own display sends the whole screen again, and the
+/// owner hears nothing of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joined_user_gets_the_whole_screen_again_on_refresh() {
+    let owner = Owner::register("$refresh", "vnc", ARGS);
+    owner
+        .run(async {
+            let shared = current().unwrap();
+            let mut inputs = owner_inputs(&shared);
+            let mut display = owner_display();
+            let screen = noise(128, 64, 5);
+            display.resize(128, 64, &mut Output::text());
+            display.put(0, 0, 128, 64, &screen);
+            display.flush(&mut Output::text());
+
+            let mut peer = Peer::join("$refresh", true).await;
+            let wake = next_input(&mut inputs).await.expect("woken");
+            let Some(ClientEvent::Sync {
+                timestamp,
+                received,
+            }) = InputDecoder::default().decode(&wake, &mut Output::text())
+            else {
+                panic!("a sync");
+            };
+            display.ack(timestamp, received);
+            let mut client = Client::new();
+            client.apply(&peer.frame().await);
+            assert_eq!(client.pixels, screen);
+
+            client.pixels.fill(0);
+            peer.send(&molcajete_protocol::refresh::request()).await;
+            client.apply(&peer.frame().await);
+            assert_eq!(client.pixels, screen, "the whole screen again");
+            assert!(
+                next_input(&mut inputs).await.is_none(),
+                "nothing for the owner"
+            );
         })
         .await;
 }

@@ -26,3 +26,18 @@ pub const OPCODE: &str = "refresh";
 pub fn request() -> String {
     InstructionBuilder::new(OPCODE).finish()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse_all;
+
+    #[test]
+    fn a_request_is_an_instruction_without_arguments() {
+        assert_eq!(request(), "7.refresh;");
+        let parsed = parse_all(&request()).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].opcode, OPCODE);
+        assert!(parsed[0].args.is_empty());
+    }
+}

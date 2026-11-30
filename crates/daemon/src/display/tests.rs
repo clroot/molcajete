@@ -1074,6 +1074,50 @@ fn an_attached_client_gets_the_whole_screen() {
     assert_eq!(display.unacked_frames(), 1);
 }
 
+/// A client that lost what it had drawn (its WebGL context, GH-182) asks
+/// for all of it again: the next frame carries the whole screen, over
+/// whatever reached the emptied layer meanwhile, and the cursor comes
+/// again. The frames sent before still wait for their acknowledgements.
+#[test]
+fn a_refresh_sends_the_whole_screen_again() {
+    let mut display = Display::new(ImageFormats::default(), true);
+    let mut client = Client::new();
+    let mut out = Output::text();
+    display.resize(200, 120, &mut out);
+    let pattern: Vec<u8> = (0..200 * 120)
+        .flat_map(|i: u32| [(i % 251) as u8, (i % 11) as u8 * 23, (i / 200) as u8, 255])
+        .collect();
+    display.put(0, 0, 200, 120, &pattern);
+    display.set_cursor(1, 2, 4, 4, &[255; 4 * 4 * 4], &mut out);
+    display.flush(&mut out);
+    display.sync(&mut out);
+    client.apply(&out);
+    assert_eq!(client.pixels, display.pixels);
+
+    // The client's layer is emptied while a frame is on its way.
+    out.clear();
+    display.fill(10, 10, 50, 50, [9, 8, 7, 255]);
+    display.flush(&mut out);
+    display.sync(&mut out);
+    client.pixels.fill(0);
+    client.apply(&out);
+    assert_ne!(client.pixels, display.pixels);
+
+    out.clear();
+    display.refresh(&mut out);
+    assert!(out.contains("6.cursor,"), "the cursor again: {out}");
+    display.flush(&mut out);
+    display.sync(&mut out);
+    client.apply(&out);
+    assert_eq!(client.pixels, display.pixels, "the whole screen");
+    assert_eq!(display.unacked_frames(), 3);
+
+    // From then on only what changes.
+    out.clear();
+    display.flush(&mut out);
+    assert!(out.is_empty(), "{out}");
+}
+
 /// A held display keeps no mirror of a client (GH-163), and copies and
 /// size changes of the remote side still reach the next client.
 #[test]
