@@ -202,6 +202,17 @@ pub(crate) fn current() -> Option<Arc<Hub>> {
     CURRENT.try_with(Arc::clone).ok()
 }
 
+/// Outcome of detaching the current client from a held session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detach {
+    /// Session is not resumable (or not established / already closed).
+    NotResumable,
+    /// Client was detached and the session is held for the grace period.
+    Detached,
+    /// Client was detached, but `max_detached` was exceeded so the session must end.
+    Expired,
+}
+
 /// The session loop runs: from here on a client that leaves detaches
 /// instead of ending the session, and `writer` drops what it cannot write.
 /// Does nothing for a session without a key.
@@ -211,6 +222,21 @@ pub fn establish(writer: &mut GuacWriter) {
     };
     writer.set_detachable();
     hub.lock().established = true;
+}
+
+/// Detaches the current client immediately (dropping `writer`'s socket and
+/// aborting the reader task) when the session is stalled on a client that is
+/// no longer acknowledging frames.
+pub fn detach_current(writer: &mut GuacWriter) -> Detach {
+    detach_current_with_limit(writer, config().max_detached)
+}
+
+fn detach_current_with_limit(writer: &mut GuacWriter, max_detached: usize) -> Detach {
+    drop(writer.detach());
+    let Some(hub) = current() else {
+        return Detach::NotResumable;
+    };
+    hub.detach_now(max_detached)
 }
 
 /// A held session with this key, which a new client may attach to.
@@ -350,6 +376,66 @@ impl Hub {
         )
     }
 
+    fn mark_detached(
+        self: &Arc<Self>,
+        state: &mut State,
+        generation: u64,
+        max_detached: usize,
+    ) -> bool {
+        state.detached = true;
+        self.counted_detached(true);
+        let over = DETACHED.load(Ordering::Relaxed) > max_detached;
+        if over {
+            warn!(
+                limit = max_detached,
+                "too many sessions held without a client; ending this one"
+            );
+            metrics::counter!("molcajeted_sessions_expired_total", "protocol" => self.protocol)
+                .increment(1);
+        } else {
+            info!(
+                grace_s = self.grace.as_secs(),
+                "client detached; holding the session"
+            );
+            let hub = Arc::downgrade(self);
+            let grace = self.grace;
+            let expiry = tokio::spawn(
+                async move {
+                    tokio::time::sleep(grace).await;
+                    if let Some(hub) = hub.upgrade() {
+                        hub.expire(generation).await;
+                    }
+                }
+                .instrument(self.span.clone()),
+            );
+            state.expiry = Some(expiry.abort_handle());
+        }
+        over
+    }
+
+    fn detach_now(self: &Arc<Self>, max_detached: usize) -> Detach {
+        let mut state = self.lock();
+        if !state.established || state.closed {
+            return Detach::NotResumable;
+        }
+        if state.detached {
+            return Detach::Detached;
+        }
+        state.generation += 1;
+        let generation = state.generation;
+        if let Some(reader) = state.reader.take() {
+            reader.abort();
+        }
+        let over = self
+            .span
+            .in_scope(|| self.mark_detached(&mut state, generation, max_detached));
+        if over {
+            Detach::Expired
+        } else {
+            Detach::Detached
+        }
+    }
+
     /// The connection of client `generation` ended.
     async fn reader_ended(self: &Arc<Self>, generation: u64, tx: &mpsc::Sender<Input>) {
         let message = {
@@ -362,34 +448,7 @@ impl Hub {
                 // Still connecting: the client gave up on it.
                 Some(disconnect())
             } else {
-                state.detached = true;
-                self.counted_detached(true);
-                let over = DETACHED.load(Ordering::Relaxed) > config().max_detached;
-                if over {
-                    warn!(
-                        limit = config().max_detached,
-                        "too many sessions held without a client; ending this one"
-                    );
-                    metrics::counter!("molcajeted_sessions_expired_total", "protocol" => self.protocol)
-                        .increment(1);
-                } else {
-                    info!(
-                        grace_s = self.grace.as_secs(),
-                        "client detached; holding the session"
-                    );
-                    let hub = Arc::downgrade(self);
-                    let grace = self.grace;
-                    let expiry = tokio::spawn(
-                        async move {
-                            tokio::time::sleep(grace).await;
-                            if let Some(hub) = hub.upgrade() {
-                                hub.expire(generation).await;
-                            }
-                        }
-                        .instrument(self.span.clone()),
-                    );
-                    state.expiry = Some(expiry.abort_handle());
-                }
+                let over = self.mark_detached(&mut state, generation, config().max_detached);
                 // The session loop hears of it either way; over the limit
                 // the disconnect right behind it ends the session.
                 let _ = tx.try_send(input(

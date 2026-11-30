@@ -591,6 +591,18 @@ async fn run(
                 send_frame(&mut display, writer).await?;
             }
             _ = keepalive.tick() => {
+                if display
+                    .oldest_unacked_age(std::time::Instant::now())
+                    .is_some_and(|age| age >= session::CLIENT_ACK_TIMEOUT)
+                {
+                    let unacked = display.unacked_frames();
+                    warn!(
+                        unacked,
+                        timeout_s = session::CLIENT_ACK_TIMEOUT.as_secs(),
+                        "joined viewer stopped acknowledging frames; closing"
+                    );
+                    return Ok(());
+                }
                 // A client that stopped acknowledging must not freeze its
                 // screen forever.
                 if pending && !window_open {

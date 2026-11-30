@@ -233,6 +233,13 @@ impl FrameClock {
         self.pending.len()
     }
 
+    /// How long the oldest unacknowledged frame has been waiting, if any.
+    pub(super) fn oldest_unacked_age(&self, now: Instant) -> Option<Duration> {
+        self.pending
+            .front()
+            .map(|&(_, sent_at)| now.saturating_duration_since(sent_at))
+    }
+
     pub(super) fn lag(&self) -> Duration {
         self.lag
     }
@@ -941,5 +948,22 @@ mod tests {
             clock.next_frame_at(),
             Some(t0 + 32 * MS + LARGE_FRAME_INTERVAL)
         );
+    }
+
+    #[test]
+    fn oldest_unacked_age_tracks_the_earliest_pending_frame() {
+        let t0 = Instant::now();
+        let mut clock = FrameClock::new(Pacing::DESKTOP);
+        assert_eq!(clock.oldest_unacked_age(t0), None);
+
+        clock.frame_sent(1, t0, 1_000);
+        clock.frame_sent(2, t0 + 100 * MS, 1_000);
+        assert_eq!(clock.oldest_unacked_age(t0 + 250 * MS), Some(250 * MS));
+
+        clock.acked(1, reply(t0 + 260 * MS, MS));
+        assert_eq!(clock.oldest_unacked_age(t0 + 260 * MS), Some(160 * MS));
+
+        clock.acked(2, reply(t0 + 270 * MS, MS));
+        assert_eq!(clock.oldest_unacked_age(t0 + 270 * MS), None);
     }
 }

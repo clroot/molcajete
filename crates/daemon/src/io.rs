@@ -1,10 +1,16 @@
 //! Buffered reading and writing of Guacamole instructions over TCP.
 
+use std::time::Duration;
+
 use base64::Engine as _;
 use molcajete_protocol::binary::RecordWriter;
 use molcajete_protocol::{Instruction, InstructionBuilder, Limits, Parser};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+
+/// How long flushing pending instructions to the client may block before the
+/// socket is considered stalled.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Reads instructions from a client. Generic over the input only so that the
 /// fuzz targets can feed it from memory.
@@ -211,6 +217,7 @@ pub struct GuacWriter<W = OwnedWriteHalf> {
     buf: Output,
     /// A failed write detaches instead of returning the error.
     detachable: bool,
+    write_timeout: Duration,
     bytes: metrics::Counter,
     /// Time spent in `write_all`: grows when the gateway / browser cannot
     /// keep up (TCP backpressure).
@@ -223,9 +230,15 @@ impl<W: AsyncWrite + Unpin> GuacWriter<W> {
             socket: Some(socket),
             buf: Output::text(),
             detachable: false,
+            write_timeout: WRITE_TIMEOUT,
             bytes: metrics::Counter::noop(),
             write_time: metrics::Histogram::noop(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn set_write_timeout(&mut self, timeout: Duration) {
+        self.write_timeout = timeout;
     }
 
     /// The socket, for a connection that stops speaking Guacamole.
@@ -303,7 +316,17 @@ impl<W: AsyncWrite + Unpin> GuacWriter<W> {
             return Ok(());
         };
         let started = std::time::Instant::now();
-        match socket.write_all(self.buf.as_bytes()).await {
+        let write =
+            match tokio::time::timeout(self.write_timeout, socket.write_all(self.buf.as_bytes()))
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "writing to the client timed out",
+                )),
+            };
+        match write {
             Ok(()) => {
                 self.write_time.record(started.elapsed());
                 self.bytes.increment(self.buf.len() as u64);
@@ -448,5 +471,26 @@ mod tests {
         assert!(!is_client_gone(&anyhow::Error::from(std::io::Error::from(
             std::io::ErrorKind::BrokenPipe
         ))));
+    }
+
+    #[tokio::test]
+    async fn a_stalled_write_times_out_and_detaches_or_fails() {
+        // Fill a small duplex buffer without reading so write_all blocks.
+        let (_client, server) = tokio::io::duplex(16);
+        let mut writer = GuacWriter::new(server);
+        writer.set_write_timeout(Duration::from_millis(50));
+        writer.push(&"x".repeat(1024));
+        let err = writer.flush().await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(is_client_gone(&anyhow::Error::from(err)));
+
+        let (_client, server) = tokio::io::duplex(16);
+        let mut writer = GuacWriter::new(server);
+        writer.set_write_timeout(Duration::from_millis(50));
+        writer.set_detachable();
+        writer.push(&"x".repeat(1024));
+        writer.flush().await.unwrap();
+        assert!(!writer.is_attached());
+        assert_eq!(writer.pending(), 0);
     }
 }
