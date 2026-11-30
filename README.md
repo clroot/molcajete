@@ -60,7 +60,11 @@ Worker**, rendering into an `OffscreenCanvas` with WebGL2:
   shortcuts and clickable links. On a phone or a tablet a terminal has a
   bar with the keys an on-screen keyboard lacks, scrolls and selects by
   touch, and stays above the keyboard; its text size changes during the
-  session.
+  session. Desktop connections can show an optional bottom key bar with
+  Cmd, Ctrl, Alt, Shift, function/navigation keys and a keyboard toggle
+  (configured per connection and toggleable per session), and the web UI
+  ships a standalone web app manifest so adding it to the iPad Home
+  Screen keeps Safari tab shortcuts out of the way.
 - **Sessions that survive a reload.** With molcajeted, a session whose
   tunnel drops (a reload, a tab closed by mistake, a short network
   outage, a restart of the gateway) keeps running for a grace period,
