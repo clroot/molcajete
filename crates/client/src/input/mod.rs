@@ -443,32 +443,71 @@ pub fn type_text(text: &str) -> Vec<KeyEvent> {
     events
 }
 
-/// Accumulates wheel deltas into discrete scroll "clicks".
+/// `WheelEvent.deltaMode` of deltas in lines.
+const DOM_DELTA_LINE: u32 = 1;
+/// `WheelEvent.deltaMode` of deltas in pages.
+const DOM_DELTA_PAGE: u32 = 2;
+
+/// Turns wheel events into clicks of the scroll buttons, the only
+/// scrolling a `mouse` instruction has. A mouse wheel turns in notches;
+/// a trackpad, a high-resolution wheel or a finger moves in many small
+/// events. Browsers report both alike, so the size of an event tells
+/// them apart:
+///
+/// - An event of at least a line, a page or 53 px is a notch, or several
+///   turned at once: it makes one click per notch, and at least one.
+///   Chrome and Edge report a notch as 100 px on Windows and 120 px on
+///   Linux, Firefox as 3 lines.
+/// - Smaller events add up as a distance: one click per 53 px or 3 lines.
+///
+/// What smooth movement leaves over is dropped when a notch comes or the
+/// direction changes, so it never makes a notch take two clicks.
 #[derive(Default)]
 pub struct WheelAccumulator {
-    delta: f64,
+    /// Smooth movement short of a click, in clicks.
+    pending: f64,
 }
 
 impl WheelAccumulator {
-    /// Pixels of scrolling that make up one click (as in `Guacamole.Mouse`).
-    const THRESHOLD: f64 = 53.0;
-    const PIXELS_PER_LINE: f64 = 18.0;
-    const PIXELS_PER_PAGE: f64 = Self::PIXELS_PER_LINE * 16.0;
+    /// Smooth movement per click in pixels, and the smallest notch: the
+    /// threshold of `Guacamole.Mouse`, about the three lines of text one
+    /// click scrolls on most remote hosts.
+    const STEP_PIXELS: f64 = 53.0;
+    /// Pixels per notch to count the notches of one event by: between the
+    /// 100 px of a notch in Chrome and Edge on Windows and the 120 px on
+    /// Linux, so that a few notches at once count right on both, and one
+    /// notch still counts once at 150 px (a page zoomed out to 67%, as
+    /// Chrome divides by the page zoom).
+    const NOTCH_PIXELS: f64 = 110.0;
+    /// One notch at the usual system setting, and smooth movement per
+    /// click.
+    const NOTCH_LINES: f64 = 3.0;
 
-    /// Returns the number of clicks: negative = up, positive = down.
+    /// Takes a wheel event's `deltaY` and `deltaMode` and returns the
+    /// clicks to send: negative = up, positive = down.
     pub fn push(&mut self, delta_y: f64, delta_mode: u32) -> i32 {
-        let px = match delta_mode {
-            1 => delta_y * Self::PIXELS_PER_LINE,
-            2 => delta_y * Self::PIXELS_PER_PAGE,
-            _ => delta_y,
-        };
-        // A fresh gesture in the opposite direction should react immediately.
-        if px.signum() != self.delta.signum() {
-            self.delta = 0.0;
+        if delta_y == 0.0 || !delta_y.is_finite() {
+            return 0;
         }
-        self.delta += px;
-        let clicks = (self.delta / Self::THRESHOLD).trunc();
-        self.delta -= clicks * Self::THRESHOLD;
+        // The smallest notch, the size of a notch and the smooth movement
+        // per click, in the unit of the event.
+        let (smallest_notch, notch, step) = match delta_mode {
+            DOM_DELTA_LINE => (1.0, Self::NOTCH_LINES, Self::NOTCH_LINES),
+            DOM_DELTA_PAGE => (1.0, 1.0, 1.0),
+            _ => (Self::STEP_PIXELS, Self::NOTCH_PIXELS, Self::STEP_PIXELS),
+        };
+        if delta_y.abs() >= smallest_notch {
+            self.pending = 0.0;
+            let notches = (delta_y.abs() / notch).round().max(1.0);
+            return notches.copysign(delta_y) as i32;
+        }
+        // Movement the other way reacts at once.
+        if self.pending.signum() != delta_y.signum() {
+            self.pending = 0.0;
+        }
+        self.pending += delta_y / step;
+        let clicks = self.pending.trunc();
+        self.pending -= clicks;
         clicks as i32
     }
 }
@@ -947,16 +986,99 @@ mod tests {
         );
     }
 
+    /// The clicks each event (`deltaY`, `deltaMode`) makes.
+    fn wheel(w: &mut WheelAccumulator, events: &[(f64, u32)]) -> Vec<i32> {
+        events
+            .iter()
+            .map(|&(delta, mode)| w.push(delta, mode))
+            .collect()
+    }
+
+    const PIXELS: u32 = 0;
+    const LINES: u32 = DOM_DELTA_LINE;
+    const PAGES: u32 = DOM_DELTA_PAGE;
+
     #[test]
-    fn wheel_accumulates() {
+    fn a_notch_in_pixels_is_one_click() {
+        // Chrome and Edge: 100 px a notch on Windows, 120 px on Linux. What
+        // a notch has beyond one click is not carried over to the next.
         let mut w = WheelAccumulator::default();
-        assert_eq!(w.push(120.0, 0), 2);
-        assert_eq!(w.push(-3.0, 1), -1);
-        // Tiny trackpad deltas accumulate until they reach one click.
+        assert_eq!(wheel(&mut w, &[(100.0, PIXELS); 3]), [1, 1, 1]);
+        assert_eq!(wheel(&mut w, &[(120.0, PIXELS); 3]), [1, 1, 1]);
+        assert_eq!(
+            wheel(&mut w, &[(-100.0, PIXELS), (-120.0, PIXELS)]),
+            [-1, -1]
+        );
+        assert_eq!(WheelAccumulator::default().push(120.0, PIXELS), 1);
+        // Chrome divides by the page zoom: 175%, 150% and 67%.
+        let notches = [(57.1, PIXELS), (66.7, PIXELS), (150.0, PIXELS)];
+        assert_eq!(wheel(&mut w, &notches), [1, 1, 1]);
+    }
+
+    #[test]
+    fn a_notch_in_lines_is_one_click() {
+        // Firefox: 3 lines a notch, or 1 with the system set to one line.
         let mut w = WheelAccumulator::default();
-        let total: i32 = (0..13).map(|_| w.push(4.0, 0)).sum();
-        assert_eq!(total, 0);
-        assert_eq!(w.push(4.0, 0), 1);
+        assert_eq!(wheel(&mut w, &[(1.0, LINES); 3]), [1, 1, 1]);
+        assert_eq!(wheel(&mut w, &[(3.0, LINES); 3]), [1, 1, 1]);
+        assert_eq!(wheel(&mut w, &[(-1.0, LINES), (-3.0, LINES)]), [-1, -1]);
+    }
+
+    #[test]
+    fn a_notch_in_pages_is_one_click() {
+        // Windows set to scroll one screen at a time.
+        let mut w = WheelAccumulator::default();
+        let notches = [(1.0, PAGES), (1.0, PAGES), (-1.0, PAGES)];
+        assert_eq!(wheel(&mut w, &notches), [1, 1, -1]);
+    }
+
+    #[test]
+    fn notches_turned_at_once_click_once_each() {
+        let mut w = WheelAccumulator::default();
+        let windows = [(200.0, PIXELS), (300.0, PIXELS), (-400.0, PIXELS)];
+        assert_eq!(wheel(&mut w, &windows), [2, 3, -4]);
+        let linux = [(240.0, PIXELS), (360.0, PIXELS), (-480.0, PIXELS)];
+        assert_eq!(wheel(&mut w, &linux), [2, 3, -4]);
+        let others = [(-6.0, LINES), (9.0, LINES), (-2.0, PAGES)];
+        assert_eq!(wheel(&mut w, &others), [-2, 3, -2]);
+    }
+
+    #[test]
+    fn smooth_movement_adds_up() {
+        // A trackpad: 4 events of 15 px are a click (53 px), 7 px left over.
+        let mut w = WheelAccumulator::default();
+        assert_eq!(wheel(&mut w, &[(15.0, PIXELS); 4]), [0, 0, 0, 1]);
+        // 13 events of 4 px are 52 px: no click until the 14th.
+        let mut w = WheelAccumulator::default();
+        assert_eq!(wheel(&mut w, &[(4.0, PIXELS); 13]), [0; 13]);
+        assert_eq!(w.push(4.0, PIXELS), 1);
+        // A high-resolution wheel in Firefox: eighths of a notch of 3 lines.
+        let mut w = WheelAccumulator::default();
+        let eighths = wheel(&mut w, &[(0.375, LINES); 8]);
+        assert_eq!(eighths, [0, 0, 0, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn a_notch_drops_what_smooth_movement_left_over() {
+        let mut w = WheelAccumulator::default();
+        let events = [(50.0, PIXELS), (100.0, PIXELS), (50.0, PIXELS)];
+        assert_eq!(wheel(&mut w, &events), [0, 1, 0]);
+    }
+
+    #[test]
+    fn movement_the_other_way_reacts_at_once() {
+        let mut w = WheelAccumulator::default();
+        let events = [(50.0, PIXELS), (-50.0, PIXELS), (-10.0, PIXELS)];
+        assert_eq!(wheel(&mut w, &events), [0, 0, -1]);
+    }
+
+    #[test]
+    fn events_without_vertical_movement_change_nothing() {
+        // Scrolling sideways reports a `deltaY` of 0.
+        let mut w = WheelAccumulator::default();
+        let events = [(-50.0, PIXELS), (0.0, PIXELS), (f64::NAN, PIXELS)];
+        assert_eq!(wheel(&mut w, &events), [0, 0, 0]);
+        assert_eq!(w.push(-10.0, PIXELS), -1);
     }
 
     #[test]
