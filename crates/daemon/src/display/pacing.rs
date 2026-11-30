@@ -18,12 +18,14 @@
 //! On top of that, a [`Pacing`] profile says how fast frames may go at best
 //! and what happens after a heavy frame:
 //!
-//! - [`Pacing::DESKTOP`] (RDP, VNC): up to ~60 fps. A heavy frame holds the
-//!   next one back only until the client has acknowledged it, so a link with
-//!   room is not slowed down, and a client that acknowledges quickly
-//!   ([`FAST_ACK`]) is sent the next one while one heavy frame is still on
-//!   its way. A byte budget caps what one session may take from a link that
-//!   would deliver even more.
+//! - [`Pacing::DESKTOP`] (RDP, VNC): up to ~60 fps. A client that reports
+//!   apply times paces heavy frames by its apply time, leaving round-trip
+//!   pipelining to the frame window and throughput to the byte budget. A
+//!   stock client holds the next frame back until the client has
+//!   acknowledged the heavy one, or while one heavy frame is still on its
+//!   way when acknowledgements arrive quickly ([`FAST_ACK`]). A byte budget
+//!   caps what one session may take from a link that would deliver even
+//!   more.
 //! - [`Pacing::TERMINAL`] (SSH): up to ~30 fps, and a fixed pause after
 //!   every heavy frame however fast it was acknowledged. A flood of terminal
 //!   output is not worth more frames, only more bytes.
@@ -36,13 +38,15 @@ const LARGE_FRAME_BYTES: usize = 32 * 1024;
 /// Longest pause after a heavy frame (~15 fps, similar to guacd under floods
 /// of output).
 const LARGE_FRAME_INTERVAL: Duration = Duration::from_millis(66);
-/// A client whose acknowledgements take no longer than this (smoothed) has
-/// a link and a decoder with room: the next frame may follow a heavy one
-/// that is not acknowledged yet, as long as it is the only one. Waiting for
-/// every acknowledgement adds that time to every frame: 4K video frames are
-/// all heavy (52 kB on average), and with 21 ms to encode one and 17 ms
-/// until its acknowledgement, 26 frames per second went out for 28 from the
-/// server. A client that takes longer keeps the frames one at a time.
+/// A stock client whose acknowledgements take no longer than this
+/// (smoothed) has a link and a decoder with room: the next frame may
+/// follow a heavy one that is not acknowledged yet, as long as it is the
+/// only one. Waiting for every acknowledgement adds that time to every
+/// frame: 4K video frames are all heavy (52 kB on average), and with 21 ms
+/// to encode one and 17 ms until its acknowledgement, 26 frames per second
+/// went out for 28 from the server. A stock client that takes longer keeps
+/// the frames one at a time. Reporting clients use their reported apply
+/// times and the frame window instead.
 const FAST_ACK: Duration = Duration::from_millis(33);
 /// Upper bound for waiting on a slow client (same as guacd), and for
 /// waiting on the byte budget: the screen never stands still for longer.
@@ -79,9 +83,11 @@ impl From<Instant> for SyncReply {
 pub struct Pacing {
     /// Shortest interval between frames while content keeps changing.
     min_interval: Duration,
-    /// Whether the pause after a heavy frame ends as soon as the client has
-    /// acknowledged that frame (and every frame before it), or, for a client
-    /// that acknowledges quickly ([`FAST_ACK`]), every frame before it.
+    /// Whether heavy frames follow the client instead of pausing for
+    /// `LARGE_FRAME_INTERVAL`: reporting clients are paced by their apply
+    /// time, the frame window and the byte budget, and stock clients wait
+    /// until the heavy frame (or, under [`FAST_ACK`], every frame before
+    /// it) is acknowledged.
     heavy_until_acked: bool,
     /// Encoded bytes per second that may be sent before further frames
     /// wait. Frames above the budget are spaced out evenly rather than sent
@@ -274,8 +280,8 @@ impl FrameClock {
         let mut interval = self
             .client_interval(last)
             .clamp(self.pacing.min_interval, MAX_LAG_COMPENSATION);
-        let delivered =
-            self.pacing.heavy_until_acked && self.pending.len() <= self.heavy_in_flight();
+        let delivered = self.pacing.heavy_until_acked
+            && (self.reports || self.pending.len() <= self.heavy_in_flight());
         if bytes > LARGE_FRAME_BYTES && !delivered {
             interval = interval.max(LARGE_FRAME_INTERVAL);
         }
@@ -283,8 +289,8 @@ impl FrameClock {
     }
 
     /// How many frames may be unacknowledged when the next one follows a
-    /// heavy frame: none, or one for a client that has been seen to
-    /// acknowledge quickly ([`FAST_ACK`]).
+    /// heavy frame for a stock client: none, or one for a client that has
+    /// been seen to acknowledge quickly ([`FAST_ACK`]).
     fn heavy_in_flight(&self) -> usize {
         usize::from(self.measured && self.lag <= FAST_ACK)
     }
@@ -937,17 +943,30 @@ mod tests {
     }
 
     #[test]
-    fn heavy_frames_still_wait_behind_another_unacknowledged_frame() {
+    fn reporting_desktop_heavy_frames_pace_by_apply_time_not_lag() {
         let t0 = Instant::now();
         let mut clock = FrameClock::new(Pacing::DESKTOP);
-        clock.frame_sent(1, t0, 2_000);
-        clock.acked(1, reply(t0 + 10 * MS, MS));
-        clock.frame_sent(2, t0 + 16 * MS, 100_000);
-        clock.frame_sent(3, t0 + 32 * MS, 100_000);
-        assert_eq!(
-            clock.next_frame_at(),
-            Some(t0 + 32 * MS + LARGE_FRAME_INTERVAL)
-        );
+        // Before the first reporting acknowledgement, a heavy frame waits.
+        clock.frame_sent(1, t0, 100_000);
+        assert_eq!(clock.next_frame_at(), Some(t0 + LARGE_FRAME_INTERVAL));
+        // Over a 50 ms RTT link with 20 ms apply time, smoothed lag grows
+        // beyond FAST_ACK after a few replies, yet apply time is fast.
+        let mut t = t0;
+        for ts in 1..=4 {
+            if ts > 1 {
+                clock.frame_sent(ts, t, 100_000);
+            }
+            clock.acked(ts, reply(t + 70 * MS, 20 * MS));
+            t += 70 * MS;
+        }
+        assert!(clock.lag() > FAST_ACK, "{:?}", clock.lag());
+        clock.frame_sent(5, t, 100_000);
+        assert_eq!(clock.next_frame_at(), Some(t + 20 * MS));
+        // A second unacknowledged heavy frame still paces by apply time,
+        // leaving the 3-frame round-trip window to MAX_UNACKED_FRAMES.
+        let t2 = t + 20 * MS;
+        clock.frame_sent(6, t2, 100_000);
+        assert_eq!(clock.next_frame_at(), Some(t2 + 20 * MS));
     }
 
     #[test]
