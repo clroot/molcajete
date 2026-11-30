@@ -65,6 +65,8 @@ self.onmessage = async ({ data }) => {
     files = new FileTransfers(client, emit);
     client.set_event_handler((event, detail) => {
       if (files.onEvent(event, detail)) return;
+      // The WebGL context is back, empty: the player draws its position again.
+      if (event === "context-lost" && !detail) player?.redraw();
       const transfer =
         event === "cursor" ? [detail.rgba.buffer] : event === "audio-data" ? [detail.data.buffer] : [];
       self.postMessage({ type: "event", event, detail }, transfer);

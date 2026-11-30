@@ -42,8 +42,10 @@ mod wasm_api {
     /// Events are delivered to the handler installed with
     /// [`MolcajeteClient::set_event_handler`] as `(type, detail)`:
     /// `state`, `error`, `name`, `clipboard`, `resize`, `required`,
-    /// `unstable`, `stats`, `msg`, `focus`, `modifiers`; for files `filesystem`,
-    /// `undefine`, `get-error`, `stream-start`, `stream-data`,
+    /// `unstable`, `stats`, `msg`, `focus`, `modifiers`, `context-lost`
+    /// (`true` when the browser lost the WebGL context, `false` once it is
+    /// restored and the display is being drawn again); for files
+    /// `filesystem`, `undefine`, `get-error`, `stream-start`, `stream-data`,
     /// `stream-end` and `stream-ack`.
     #[wasm_bindgen]
     pub struct MolcajeteClient {
@@ -383,6 +385,27 @@ mod wasm_api {
         /// the two (benchmarking aid).
         pub fn debug_set_early_composite(&self, enabled: bool) {
             self.run(|inner| inner.set_early_composite(enabled));
+        }
+
+        /// Loses the WebGL context through `WEBGL_lose_context`, as a GPU
+        /// reset would (testing aid). Returns whether the browser offers
+        /// the extension.
+        pub fn debug_lose_context(&self) -> bool {
+            self.inner
+                .borrow_mut()
+                .display()
+                .renderer_mut()
+                .debug_lose_context(false)
+        }
+
+        /// Has the browser restore a context lost with
+        /// [`MolcajeteClient::debug_lose_context`] (testing aid).
+        pub fn debug_restore_context(&self) -> bool {
+            self.inner
+                .borrow_mut()
+                .display()
+                .renderer_mut()
+                .debug_lose_context(true)
         }
 
         /// Number of display operations still waiting (e.g. image decodes).

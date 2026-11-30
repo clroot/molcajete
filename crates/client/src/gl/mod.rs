@@ -184,6 +184,14 @@ impl CanvasTarget {
         }
     }
 
+    /// Where the canvas's events (`webglcontextlost`, ...) are heard.
+    pub fn event_target(&self) -> web_sys::EventTarget {
+        match self {
+            Self::Element(c) => c.clone().into(),
+            Self::Offscreen(c) => c.clone().into(),
+        }
+    }
+
     fn context(&self, kind: &str, options: &JsValue) -> Result<Option<js_sys::Object>, JsValue> {
         match self {
             Self::Element(c) => c.get_context_with_context_options(kind, options),
@@ -345,10 +353,10 @@ impl ImageSource<'_> {
     }
 }
 
-pub struct Renderer {
-    gl: GL,
-    canvas: CanvasTarget,
-    pub max_texture_size: u32,
+/// What the renderer sets up once per context: shaders, buffers, the white
+/// texture and the samplers. A lost context takes all of it along.
+struct Resources {
+    max_texture_size: u32,
     programs: Programs,
     _vao: WebGlVertexArrayObject,
     vbo: WebGlBuffer,
@@ -356,6 +364,16 @@ pub struct Renderer {
     white: WebGlTexture,
     nearest: WebGlSampler,
     linear: WebGlSampler,
+}
+
+pub struct Renderer {
+    gl: GL,
+    canvas: CanvasTarget,
+    pub max_texture_size: u32,
+    res: Resources,
+    /// The context was lost and is not restored yet
+    /// ([`Renderer::context_lost`]): nothing is drawn or allocated.
+    lost: bool,
     scratch: [Option<ColorTarget>; 2],
     /// Off-screen targets for opacity groups, one per nesting depth.
     group_targets: Vec<ColorTarget>,
@@ -368,6 +386,9 @@ pub struct Renderer {
     verts: Vec<f32>,
     /// Number of draw calls issued since the last call to `take_draw_calls`.
     draw_calls: u32,
+    /// `WEBGL_lose_context`, kept from losing the context to restoring it:
+    /// a lost context offers no extensions (`debug_lose_context`).
+    lose_context: Option<web_sys::WebglLoseContext>,
 }
 
 #[derive(Debug)]
@@ -464,36 +485,17 @@ fn pairwise_disjoint(rects: &[Rect]) -> bool {
         .all(|(i, a)| rects[i + 1..].iter().all(|b| !a.overlaps(b)))
 }
 
-impl Renderer {
-    pub fn new(canvas: CanvasTarget) -> Result<Self, RendererError> {
-        let options = js_sys::Object::new();
-        for (key, value) in [
-            ("alpha", JsValue::FALSE),
-            ("antialias", JsValue::FALSE),
-            ("depth", JsValue::FALSE),
-            ("stencil", JsValue::FALSE),
-            ("premultipliedAlpha", JsValue::TRUE),
-            ("preserveDrawingBuffer", JsValue::FALSE),
-            // Low-latency canvas: lets Chrome bypass the compositor queue.
-            ("desynchronized", JsValue::TRUE),
-            ("powerPreference", JsValue::from_str("high-performance")),
-        ] {
-            js_sys::Reflect::set(&options, &JsValue::from_str(key), &value)?;
-        }
-        let gl: GL = canvas
-            .context("webgl2", &options)?
-            .ok_or_else(|| RendererError("WebGL2 is not available".into()))?
-            .dyn_into()
-            .map_err(|_| RendererError("unexpected context type".into()))?;
-
+impl Resources {
+    /// Sets up `gl`, a new context or one just restored.
+    fn create(gl: &GL) -> Result<Self, RendererError> {
         let max_texture_size = gl
             .get_parameter(GL::MAX_TEXTURE_SIZE)?
             .as_f64()
             .unwrap_or(4096.0) as u32;
 
-        let basic = link(&gl, shaders::BASIC_FRAGMENT)?;
-        let masked = link(&gl, shaders::MASKED_FRAGMENT)?;
-        let transfer = link(&gl, shaders::TRANSFER_FRAGMENT)?;
+        let basic = link(gl, shaders::BASIC_FRAGMENT)?;
+        let masked = link(gl, shaders::MASKED_FRAGMENT)?;
+        let transfer = link(gl, shaders::TRANSFER_FRAGMENT)?;
         let loc = |p: &WebGlProgram, n: &str| gl.get_uniform_location(p, n);
         let programs = Programs {
             basic_proj: loc(&basic, "u_proj"),
@@ -581,8 +583,6 @@ impl Renderer {
         gl.pixel_storei(GL::UNPACK_ALIGNMENT, 1);
 
         Ok(Self {
-            gl,
-            canvas,
             max_texture_size,
             programs,
             _vao: vao,
@@ -591,6 +591,38 @@ impl Renderer {
             white,
             nearest,
             linear,
+        })
+    }
+}
+
+impl Renderer {
+    pub fn new(canvas: CanvasTarget) -> Result<Self, RendererError> {
+        let options = js_sys::Object::new();
+        for (key, value) in [
+            ("alpha", JsValue::FALSE),
+            ("antialias", JsValue::FALSE),
+            ("depth", JsValue::FALSE),
+            ("stencil", JsValue::FALSE),
+            ("premultipliedAlpha", JsValue::TRUE),
+            ("preserveDrawingBuffer", JsValue::FALSE),
+            // Low-latency canvas: lets Chrome bypass the compositor queue.
+            ("desynchronized", JsValue::TRUE),
+            ("powerPreference", JsValue::from_str("high-performance")),
+        ] {
+            js_sys::Reflect::set(&options, &JsValue::from_str(key), &value)?;
+        }
+        let gl: GL = canvas
+            .context("webgl2", &options)?
+            .ok_or_else(|| RendererError("WebGL2 is not available".into()))?
+            .dyn_into()
+            .map_err(|_| RendererError("unexpected context type".into()))?;
+        let res = Resources::create(&gl)?;
+        Ok(Self {
+            gl,
+            canvas,
+            max_texture_size: res.max_texture_size,
+            res,
+            lost: false,
             scratch: [None, None],
             group_targets: Vec::new(),
             mask: None,
@@ -599,6 +631,7 @@ impl Renderer {
             staged_uploads: true,
             verts: Vec::with_capacity(1024),
             draw_calls: 0,
+            lose_context: None,
         })
     }
 
@@ -606,8 +639,59 @@ impl Renderer {
         &self.canvas
     }
 
+    /// Whether the context is lost: from the moment the browser lost it
+    /// (before `webglcontextlost` is handled, too) until it is restored.
     pub fn is_context_lost(&self) -> bool {
-        self.gl.is_context_lost()
+        self.lost || self.gl.is_context_lost()
+    }
+
+    /// The browser lost the context (`webglcontextlost`): everything in it
+    /// is gone. What the renderer allocated is let go of now, while
+    /// deleting it is still a silent no-op (after the context is restored
+    /// it would be an error), and nothing is drawn or allocated until
+    /// [`Renderer::restore`]. The caller drops its [`Surface`]s too.
+    pub fn context_lost(&mut self) {
+        self.lost = true;
+        self.scratch = [None, None];
+        self.group_targets.clear();
+        self.mask = None;
+        self.upload = None;
+        self.verts.clear();
+    }
+
+    /// The browser restored the context (`webglcontextrestored`), empty:
+    /// shaders, buffers and samplers are set up again. The caller creates
+    /// its surfaces again.
+    pub fn restore(&mut self) -> Result<(), RendererError> {
+        let res = Resources::create(&self.gl)?;
+        self.max_texture_size = res.max_texture_size;
+        self.res = res;
+        // A 2D context the GPU reset took along comes back with its state
+        // (the `copy` operation) reset: the staging canvas starts over.
+        self.staging = None;
+        self.lost = false;
+        Ok(())
+    }
+
+    /// Loses the context through `WEBGL_lose_context` as a GPU reset
+    /// would, or with `restore`, has the browser give back a context that
+    /// was lost that way (testing aid). `false` without the extension, or
+    /// when restoring a context not lost here.
+    pub fn debug_lose_context(&mut self, restore: bool) -> bool {
+        if restore {
+            let Some(extension) = self.lose_context.take() else {
+                return false;
+            };
+            extension.restore_context();
+            return true;
+        }
+        let Ok(Some(extension)) = self.gl.get_extension("WEBGL_lose_context") else {
+            return false;
+        };
+        let extension: web_sys::WebglLoseContext = extension.unchecked_into();
+        extension.lose_context();
+        self.lose_context = Some(extension);
+        true
     }
 
     /// Chooses between staged (2D canvas) and direct image uploads.
@@ -631,16 +715,26 @@ impl Renderer {
         )
     }
 
-    fn new_color_texture(&self, w: u32, h: u32, format: u32) -> (WebGlTexture, WebGlFramebuffer) {
+    /// A texture with a framebuffer, cleared, or `None` while the context
+    /// is lost (WebGL then creates nothing).
+    fn new_color_texture(
+        &self,
+        w: u32,
+        h: u32,
+        format: u32,
+    ) -> Option<(WebGlTexture, WebGlFramebuffer)> {
         let gl = &self.gl;
-        let tex = gl.create_texture().expect("createTexture");
+        let tex = gl.create_texture()?;
+        let Some(fbo) = gl.create_framebuffer() else {
+            gl.delete_texture(Some(&tex));
+            return None;
+        };
         gl.bind_texture(GL::TEXTURE_2D, Some(&tex));
         gl.tex_storage_2d(GL::TEXTURE_2D, 1, format, w as i32, h as i32);
         gl.tex_parameteri(GL::TEXTURE_2D, GL::TEXTURE_MIN_FILTER, GL::NEAREST as i32);
         gl.tex_parameteri(GL::TEXTURE_2D, GL::TEXTURE_MAG_FILTER, GL::NEAREST as i32);
         gl.tex_parameteri(GL::TEXTURE_2D, GL::TEXTURE_WRAP_S, GL::CLAMP_TO_EDGE as i32);
         gl.tex_parameteri(GL::TEXTURE_2D, GL::TEXTURE_WRAP_T, GL::CLAMP_TO_EDGE as i32);
-        let fbo = gl.create_framebuffer().expect("createFramebuffer");
         gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&fbo));
         gl.framebuffer_texture_2d(
             GL::FRAMEBUFFER,
@@ -652,12 +746,13 @@ impl Renderer {
         gl.disable(GL::SCISSOR_TEST);
         gl.clear_color(0.0, 0.0, 0.0, 0.0);
         gl.clear(GL::COLOR_BUFFER_BIT);
-        (tex, fbo)
+        Some((tex, fbo))
     }
 
     /// Creates (or re-creates) the storage of a layer so it can hold
     /// `w`×`h` pixels. The top-left `keep_w`×`keep_h` pixels of the old
-    /// surface are preserved. Returns `None` for an empty layer.
+    /// surface are preserved. Returns `None` for an empty layer, and while
+    /// the context is lost.
     pub fn resize_surface(
         &mut self,
         old: Option<Surface>,
@@ -666,7 +761,7 @@ impl Renderer {
         keep_w: u32,
         keep_h: u32,
     ) -> Option<Surface> {
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || self.lost {
             return None;
         }
         let (aw, ah) = self.alloc_size(w, h);
@@ -676,7 +771,7 @@ impl Renderer {
         {
             return old;
         }
-        let (tex, fbo) = self.new_color_texture(aw, ah, GL::RGBA8);
+        let (tex, fbo) = self.new_color_texture(aw, ah, GL::RGBA8)?;
         let surface = Surface {
             gl: self.gl.clone(),
             tex,
@@ -711,12 +806,13 @@ impl Renderer {
         Some(surface)
     }
 
-    fn ensure_mask(&mut self, w: u32, h: u32) {
+    /// The shared mask, at least `w`×`h` (`None` while the context is lost).
+    fn ensure_mask(&mut self, w: u32, h: u32) -> Option<&MaskTarget> {
         let fits = self.mask.as_ref().is_some_and(|m| m.w >= w && m.h >= h);
         if !fits {
             let (cw, ch) = self.mask.as_ref().map(|m| (m.w, m.h)).unwrap_or((0, 0));
             let (mw, mh) = self.alloc_size(w.max(cw), h.max(ch));
-            let (tex, fbo) = self.new_color_texture(mw, mh, GL::R8);
+            let (tex, fbo) = self.new_color_texture(mw, mh, GL::R8)?;
             self.mask = Some(MaskTarget {
                 gl: self.gl.clone(),
                 tex,
@@ -725,9 +821,12 @@ impl Renderer {
                 h: mh,
             });
         }
+        self.mask.as_ref()
     }
 
-    fn ensure_scratch(&mut self, index: usize, w: u32, h: u32) {
+    /// Scratch target `index`, at least `w`×`h` (`None` while the context
+    /// is lost).
+    fn ensure_scratch(&mut self, index: usize, w: u32, h: u32) -> Option<&ColorTarget> {
         let fits = self.scratch[index]
             .as_ref()
             .is_some_and(|s| s.w >= w && s.h >= h);
@@ -738,7 +837,7 @@ impl Renderer {
                 .unwrap_or((0, 0));
             let sw = round_up(w.max(cw), 256).min(self.max_texture_size);
             let sh = round_up(h.max(ch), 256).min(self.max_texture_size);
-            let (tex, fbo) = self.new_color_texture(sw, sh, GL::RGBA8);
+            let (tex, fbo) = self.new_color_texture(sw, sh, GL::RGBA8)?;
             self.scratch[index] = Some(ColorTarget {
                 gl: self.gl.clone(),
                 tex,
@@ -747,13 +846,20 @@ impl Renderer {
                 h: sh,
             });
         }
+        self.scratch[index].as_ref()
     }
 
-    /// Copies `region` of `src` into scratch target `index` at (0, 0).
-    fn copy_to_scratch(&mut self, index: usize, src_fbo: &WebGlFramebuffer, region: Rect) {
-        self.ensure_scratch(index, region.w as u32, region.h as u32);
-        let scratch = self.scratch[index].as_ref().expect("scratch allocated");
-        let gl = &self.gl;
+    /// Copies `region` of `src` into scratch target `index` at (0, 0), and
+    /// returns its texture, framebuffer and size (`None` while the context
+    /// is lost).
+    fn copy_to_scratch(
+        &mut self,
+        index: usize,
+        src_fbo: &WebGlFramebuffer,
+        region: Rect,
+    ) -> Option<(WebGlTexture, WebGlFramebuffer, u32, u32)> {
+        let gl = self.gl.clone();
+        let scratch = self.ensure_scratch(index, region.w as u32, region.h as u32)?;
         gl.disable(GL::SCISSOR_TEST);
         gl.bind_framebuffer(GL::READ_FRAMEBUFFER, Some(src_fbo));
         gl.bind_texture(GL::TEXTURE_2D, Some(&scratch.tex));
@@ -768,6 +874,12 @@ impl Renderer {
             region.h,
         );
         gl.bind_framebuffer(GL::READ_FRAMEBUFFER, None);
+        Some((
+            scratch.tex.clone(),
+            scratch.fbo.clone(),
+            scratch.w,
+            scratch.h,
+        ))
     }
 
     /// Copies an image into `tex` at (x, y).
@@ -906,7 +1018,9 @@ impl Renderer {
                 .unwrap_or((0, 0));
             let (aw, ah) = self.alloc_size(w.max(cw), h.max(ch));
             let gl = &self.gl;
-            let tex = gl.create_texture().expect("createTexture");
+            let tex = gl
+                .create_texture()
+                .ok_or_else(|| RendererError("createTexture failed".into()))?;
             gl.bind_texture(GL::TEXTURE_2D, Some(&tex));
             gl.tex_storage_2d(GL::TEXTURE_2D, 1, GL::RGBA8, aw as i32, ah as i32);
             gl.tex_parameteri(GL::TEXTURE_2D, GL::TEXTURE_MIN_FILTER, GL::NEAREST as i32);
@@ -918,7 +1032,9 @@ impl Renderer {
             }
             self.upload = Some((tex, aw, ah));
         }
-        let tex = self.upload.as_ref().expect("upload texture").0.clone();
+        let Some((tex, _, _)) = self.upload.clone() else {
+            return Err(RendererError("no upload texture".into()));
+        };
         self.upload_to(&tex, 0, 0, image)
     }
 
@@ -985,7 +1101,7 @@ impl Renderer {
             return;
         }
         let gl = &self.gl;
-        gl.bind_buffer(GL::ARRAY_BUFFER, Some(&self.vbo));
+        gl.bind_buffer(GL::ARRAY_BUFFER, Some(&self.res.vbo));
         gl.buffer_data_with_u8_array(
             GL::ARRAY_BUFFER,
             bytemuck::cast_slice(&self.verts),
@@ -1007,13 +1123,13 @@ impl Renderer {
                 .extend_from_slice(&[v[0], v[1], 0.0, 0.0, color[0], color[1], color[2], color[3]]);
         }
         let gl = &self.gl;
-        gl.bind_buffer(GL::ARRAY_BUFFER, Some(&self.vbo));
+        gl.bind_buffer(GL::ARRAY_BUFFER, Some(&self.res.vbo));
         gl.buffer_data_with_u8_array(
             GL::ARRAY_BUFFER,
             bytemuck::cast_slice(&self.verts),
             GL::STREAM_DRAW,
         );
-        gl.bind_buffer(GL::ELEMENT_ARRAY_BUFFER, Some(&self.ibo));
+        gl.bind_buffer(GL::ELEMENT_ARRAY_BUFFER, Some(&self.res.ibo));
         gl.buffer_data_with_u8_array(
             GL::ELEMENT_ARRAY_BUFFER,
             bytemuck::cast_slice(&mesh.indices),
@@ -1031,29 +1147,35 @@ impl Renderer {
 
     fn use_basic(&self, tex: &WebGlTexture, w: u32, h: u32, flip_y: bool) {
         let gl = &self.gl;
-        gl.use_program(Some(&self.programs.basic));
+        gl.use_program(Some(&self.res.programs.basic));
         gl.uniform_matrix3fv_with_f32_array(
-            self.programs.basic_proj.as_ref(),
+            self.res.programs.basic_proj.as_ref(),
             false,
             &projection(w, h, flip_y),
         );
         gl.active_texture(GL::TEXTURE0);
         gl.bind_texture(GL::TEXTURE_2D, Some(tex));
-        gl.uniform1i(self.programs.basic_tex.as_ref(), 0);
+        gl.uniform1i(self.res.programs.basic_tex.as_ref(), 0);
     }
 
     /// Rasterizes `shape` into the shared mask (1 inside, 0 outside), after
-    /// clearing `region` of the mask.
-    fn rasterize_mask(&mut self, shape: &Shape, w: u32, h: u32, region: Rect) {
-        self.ensure_mask(w, h);
-        let mask = self.mask.as_ref().expect("mask allocated");
-        let (mw, mh, mfbo) = (mask.w, mask.h, mask.fbo.clone());
+    /// clearing `region` of the mask, and returns the mask's texture and
+    /// size (`None` while the context is lost).
+    fn rasterize_mask(
+        &mut self,
+        shape: &Shape,
+        w: u32,
+        h: u32,
+        region: Rect,
+    ) -> Option<(WebGlTexture, u32, u32)> {
+        let mask = self.ensure_mask(w, h)?;
+        let (mw, mh, mfbo, mtex) = (mask.w, mask.h, mask.fbo.clone(), mask.tex.clone());
         self.bind_target(Some(&mfbo), mw, mh);
         self.scissor(Some(region));
         self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
         self.gl.clear(GL::COLOR_BUFFER_BIT);
         self.gl.disable(GL::BLEND);
-        let white = self.white.clone();
+        let white = self.res.white.clone();
         self.use_basic(&white, mw, mh, false);
         match shape {
             Shape::Rects(rects) => {
@@ -1064,6 +1186,7 @@ impl Renderer {
             }
             Shape::Mesh(mesh) => self.draw_mesh(mesh, [1.0; 4]),
         }
+        Some((mtex, mw, mh))
     }
 
     // ------------------------------------------------------------------
@@ -1080,6 +1203,9 @@ impl Renderer {
         mode: CompositeMode,
         clip: Clip,
     ) {
+        if self.lost {
+            return;
+        }
         let mut region = target.bounds();
         if let Some(r) = clip.rect {
             region = region.intersect(&r);
@@ -1113,7 +1239,7 @@ impl Renderer {
                 self.blend(mode);
                 match paint {
                     Paint::Solid(color) => {
-                        let white = self.white.clone();
+                        let white = self.res.white.clone();
                         self.use_basic(&white, target.alloc_w, target.alloc_h, false);
                         for r in rects {
                             self.push_rect(*r, [0.0; 4], *color);
@@ -1152,13 +1278,15 @@ impl Renderer {
             return;
         }
         let mask_region = if unbounded { region } else { shape_bounds };
-        self.rasterize_mask(shape, target.alloc_w, target.alloc_h, mask_region);
-
-        let mask_tex = self.mask.as_ref().expect("mask allocated").tex.clone();
+        let Some((mask_tex, _, _)) =
+            self.rasterize_mask(shape, target.alloc_w, target.alloc_h, mask_region)
+        else {
+            return;
+        };
         let gl = &self.gl;
         self.bind_target(Some(&target.fbo), target.alloc_w, target.alloc_h);
-        gl.use_program(Some(&self.programs.masked));
-        let p = &self.programs;
+        gl.use_program(Some(&self.res.programs.masked));
+        let p = &self.res.programs;
         gl.uniform_matrix3fv_with_f32_array(
             p.m_proj.as_ref(),
             false,
@@ -1174,12 +1302,12 @@ impl Renderer {
             Some(clip_mask) if use_clip_mask => {
                 gl.bind_texture(GL::TEXTURE_2D, Some(&clip_mask.tex))
             }
-            _ => gl.bind_texture(GL::TEXTURE_2D, Some(&self.white)),
+            _ => gl.bind_texture(GL::TEXTURE_2D, Some(&self.res.white)),
         }
         gl.uniform1i(p.m_clip.as_ref(), 2);
         gl.uniform1i(p.m_tex.as_ref(), 0);
         gl.active_texture(GL::TEXTURE0);
-        gl.bind_texture(GL::TEXTURE_2D, Some(&self.white));
+        gl.bind_texture(GL::TEXTURE_2D, Some(&self.res.white));
 
         if unbounded {
             gl.uniform1i(p.m_pass.as_ref(), 1);
@@ -1194,7 +1322,7 @@ impl Renderer {
         }
 
         let gl = &self.gl;
-        let p = &self.programs;
+        let p = &self.res.programs;
         gl.uniform1i(p.m_pass.as_ref(), 0);
         match paint {
             Paint::Solid(color) => {
@@ -1260,14 +1388,15 @@ impl Renderer {
         clip: Clip,
     ) {
         let region = region.intersect(&src.bounds());
-        if region.is_empty() {
+        if region.is_empty() || self.lost {
             return;
         }
         let same = std::ptr::eq(src, dst);
         let (tex, tex_w, tex_h, src_region) = if same {
-            self.copy_to_scratch(0, &src.fbo, region);
-            let s = self.scratch[0].as_ref().expect("scratch allocated");
-            (s.tex.clone(), s.w, s.h, Rect::new(0, 0, region.w, region.h))
+            let Some((tex, _, w, h)) = self.copy_to_scratch(0, &src.fbo, region) else {
+                return;
+            };
+            (tex, w, h, Rect::new(0, 0, region.w, region.h))
         } else {
             (src.tex.clone(), src.alloc_w, src.alloc_h, region)
         };
@@ -1286,6 +1415,10 @@ impl Renderer {
         ctm: &Affine,
         clip: Clip,
     ) -> Result<(), RendererError> {
+        // Also before `webglcontextlost` is handled: the upload would fail.
+        if self.is_context_lost() {
+            return Ok(());
+        }
         let (w, h) = image.size();
         let (w, h) = (w as i32, h as i32);
         let opaque = image.opaque();
@@ -1311,7 +1444,9 @@ impl Renderer {
         }
 
         self.upload_image(image)?;
-        let (tex, tw, th) = self.upload.clone().expect("upload texture");
+        let Some((tex, tw, th)) = self.upload.clone() else {
+            return Ok(());
+        };
         self.draw_textured(
             &tex,
             tw,
@@ -1379,7 +1514,7 @@ impl Renderer {
     /// transform, clip and composite mode like canvas `putImageData`.
     pub fn put(&mut self, src: &Surface, region: Rect, dst: &Surface, dx: i32, dy: i32) {
         let region = region.intersect(&src.bounds());
-        if region.is_empty() {
+        if region.is_empty() || self.lost {
             return;
         }
         let target = Rect::new(dx, dy, region.w, region.h).intersect(&dst.bounds());
@@ -1394,9 +1529,10 @@ impl Renderer {
         );
         let gl = self.gl.clone();
         if std::ptr::eq(src, dst) {
-            self.copy_to_scratch(0, &src.fbo, region);
-            let s = self.scratch[0].as_ref().expect("scratch allocated");
-            gl.bind_framebuffer(GL::READ_FRAMEBUFFER, Some(&s.fbo));
+            let Some((_, scratch_fbo, _, _)) = self.copy_to_scratch(0, &src.fbo, region) else {
+                return;
+            };
+            gl.bind_framebuffer(GL::READ_FRAMEBUFFER, Some(&scratch_fbo));
             gl.bind_framebuffer(GL::DRAW_FRAMEBUFFER, Some(&dst.fbo));
             gl.blit_framebuffer(
                 0,
@@ -1442,7 +1578,7 @@ impl Renderer {
         function: TransferFunction,
     ) {
         let region = region.intersect(&src.bounds());
-        if region.is_empty() {
+        if region.is_empty() || self.lost {
             return;
         }
         let target = Rect::new(dx, dy, region.w, region.h).intersect(&dst.bounds());
@@ -1457,23 +1593,23 @@ impl Renderer {
         );
 
         // Snapshot the destination (and the source, when it is the same surface).
-        self.copy_to_scratch(0, &dst.fbo, target);
+        let Some((dst_copy, _, _, _)) = self.copy_to_scratch(0, &dst.fbo, target) else {
+            return;
+        };
         let (src_tex, src_origin) = if std::ptr::eq(src, dst) {
-            self.copy_to_scratch(1, &src.fbo, region);
-            (
-                self.scratch[1].as_ref().expect("scratch").tex.clone(),
-                (0, 0),
-            )
+            let Some((tex, _, _, _)) = self.copy_to_scratch(1, &src.fbo, region) else {
+                return;
+            };
+            (tex, (0, 0))
         } else {
             (src.tex.clone(), (region.x, region.y))
         };
-        let dst_copy = self.scratch[0].as_ref().expect("scratch").tex.clone();
 
         self.bind_target(Some(&dst.fbo), dst.alloc_w, dst.alloc_h);
         self.scissor(Some(target));
         self.gl.disable(GL::BLEND);
         let gl = &self.gl;
-        let p = &self.programs;
+        let p = &self.res.programs;
         gl.use_program(Some(&p.transfer));
         gl.uniform_matrix3fv_with_f32_array(
             p.t_proj.as_ref(),
@@ -1497,13 +1633,18 @@ impl Renderer {
 
     /// Rebuilds the clip mask of `surface` as the intersection of `shapes`.
     pub fn build_clip_mask(&mut self, surface: &mut Surface, shapes: &[Shape]) {
+        if self.lost {
+            return;
+        }
         let (w, h) = (surface.alloc_w, surface.alloc_h);
         let needs_alloc = surface
             .clip_mask
             .as_ref()
             .is_none_or(|m| m.w != w || m.h != h);
         if needs_alloc {
-            let (tex, fbo) = self.new_color_texture(w, h, GL::R8);
+            let Some((tex, fbo)) = self.new_color_texture(w, h, GL::R8) else {
+                return;
+            };
             surface.clip_mask = Some(MaskTarget {
                 gl: self.gl.clone(),
                 tex,
@@ -1512,7 +1653,9 @@ impl Renderer {
                 h,
             });
         }
-        let cfbo = surface.clip_mask.as_ref().expect("clip mask").fbo.clone();
+        let Some(cfbo) = surface.clip_mask.as_ref().map(|m| m.fbo.clone()) else {
+            return;
+        };
         let full = Rect::new(0, 0, w as i32, h as i32);
 
         // Start fully visible, then multiply in each shape's coverage.
@@ -1521,9 +1664,9 @@ impl Renderer {
         self.gl.clear_color(1.0, 1.0, 1.0, 1.0);
         self.gl.clear(GL::COLOR_BUFFER_BIT);
         for shape in shapes {
-            self.rasterize_mask(shape, w, h, full);
-            let mask = self.mask.as_ref().expect("mask");
-            let (mtex, mw, mh) = (mask.tex.clone(), mask.w, mask.h);
+            let Some((mtex, mw, mh)) = self.rasterize_mask(shape, w, h, full) else {
+                return;
+            };
             self.bind_target(Some(&cfbo), w, h);
             self.scissor(None);
             self.gl.enable(GL::BLEND);
@@ -1541,7 +1684,7 @@ impl Renderer {
     /// Reads premultiplied RGBA pixels (top row first).
     pub fn read_pixels(&self, surface: &Surface, region: Rect) -> Option<Vec<u8>> {
         let region = region.intersect(&surface.bounds());
-        if region.is_empty() {
+        if region.is_empty() || self.lost {
             return None;
         }
         let mut data = vec![0u8; (region.w * region.h * 4) as usize];
@@ -1565,7 +1708,7 @@ impl Renderer {
     /// Starts an asynchronous read of premultiplied RGBA pixels.
     pub fn start_readback(&self, surface: &Surface, region: Rect) -> Option<Readback> {
         let region = region.intersect(&surface.bounds());
-        if region.is_empty() {
+        if region.is_empty() || self.lost {
             return None;
         }
         let gl = &self.gl;
@@ -1605,6 +1748,9 @@ impl Renderer {
     /// Reads one pixel of the canvas (top-left origin). Only meaningful in
     /// the same task as `composite`, before the browser presents the frame.
     pub fn read_canvas_pixel(&self, x: i32, y: i32) -> Option<[u8; 4]> {
+        if self.is_context_lost() {
+            return None;
+        }
         let h = self.canvas.height() as i32;
         let mut px = [0u8; 4];
         self.gl.bind_framebuffer(GL::FRAMEBUFFER, None);
@@ -1629,7 +1775,7 @@ impl Renderer {
     /// Draws the visible layer tree onto the canvas.
     pub fn composite(&mut self, nodes: &[CompositeNode], background: [f32; 3], smooth: bool) {
         let (cw, ch) = (self.canvas.width(), self.canvas.height());
-        if cw == 0 || ch == 0 {
+        if cw == 0 || ch == 0 || self.lost {
             return;
         }
         let gl = self.gl.clone();
@@ -1637,10 +1783,17 @@ impl Renderer {
         gl.disable(GL::SCISSOR_TEST);
         gl.clear_color(background[0], background[1], background[2], 1.0);
         gl.clear(GL::COLOR_BUFFER_BIT);
-        gl.bind_sampler(0, Some(if smooth { &self.linear } else { &self.nearest }));
+        gl.bind_sampler(
+            0,
+            Some(if smooth {
+                &self.res.linear
+            } else {
+                &self.res.nearest
+            }),
+        );
         self.composite_nodes(nodes, None, 0, cw, ch);
         gl.disable(GL::SCISSOR_TEST);
-        gl.bind_sampler(0, Some(&self.nearest));
+        gl.bind_sampler(0, Some(&self.res.nearest));
     }
 
     /// Canvas-pixel scissor (top-left origin) on a target with `ch` rows.
@@ -1706,7 +1859,9 @@ impl Renderer {
                     }
                     // Flatten the subtree into an off-screen target that uses
                     // exactly the canvas coordinate system.
-                    self.ensure_group_target(depth, cw, ch);
+                    if !self.ensure_group_target(depth, cw, ch) {
+                        return;
+                    }
                     let target = &self.group_targets[depth];
                     let (gfbo, gtex, gw, gh) =
                         (target.fbo.clone(), target.tex.clone(), target.w, target.h);
@@ -1721,7 +1876,7 @@ impl Renderer {
                     self.canvas_scissor(Some(bounds), ch);
                     self.gl.enable(GL::BLEND);
                     self.gl.blend_func(GL::ONE, GL::ONE_MINUS_SRC_ALPHA);
-                    self.gl.bind_sampler(0, Some(&self.nearest));
+                    self.gl.bind_sampler(0, Some(&self.res.nearest));
                     self.use_basic(&gtex, cw, ch, true);
                     let (x0, y0, x1, y1) = (bounds.x, bounds.y, bounds.right(), bounds.bottom());
                     // Rows of the group target are stored bottom-up like the canvas.
@@ -1744,9 +1899,13 @@ impl Renderer {
         }
     }
 
-    fn ensure_group_target(&mut self, depth: usize, w: u32, h: u32) {
+    /// Makes the target for opacity groups at `depth` at least `w`×`h`;
+    /// `false` while the context is lost.
+    fn ensure_group_target(&mut self, depth: usize, w: u32, h: u32) -> bool {
         while self.group_targets.len() <= depth {
-            let (tex, fbo) = self.new_color_texture(w, h, GL::RGBA8);
+            let Some((tex, fbo)) = self.new_color_texture(w, h, GL::RGBA8) else {
+                return false;
+            };
             self.group_targets.push(ColorTarget {
                 gl: self.gl.clone(),
                 tex,
@@ -1758,7 +1917,9 @@ impl Renderer {
         let current = &self.group_targets[depth];
         if current.w < w || current.h < h {
             let (nw, nh) = (w.max(current.w), h.max(current.h));
-            let (tex, fbo) = self.new_color_texture(nw, nh, GL::RGBA8);
+            let Some((tex, fbo)) = self.new_color_texture(nw, nh, GL::RGBA8) else {
+                return false;
+            };
             self.group_targets[depth] = ColorTarget {
                 gl: self.gl.clone(),
                 tex,
@@ -1767,5 +1928,6 @@ impl Renderer {
                 h: nh,
             };
         }
+        true
     }
 }

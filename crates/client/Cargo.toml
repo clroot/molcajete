@@ -81,6 +81,7 @@ features = [
     "WebGlUniformLocation",
     "WebGlVertexArrayObject",
     "WebSocket",
+    "WebglLoseContext",
     "WheelEvent",
     "Window",
     "console",

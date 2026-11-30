@@ -50,6 +50,8 @@ export class RecordingPlayer {
   #resume = false;
   #ticking = false;
   #load = null;
+  /** A recording is loaded into the client. */
+  #loaded = false;
 
   constructor(client, emit) {
     this.#client = client;
@@ -79,6 +81,7 @@ export class RecordingPlayer {
       if (abort.signal.aborted) return;
       this.#playing = false;
       this.#duration = this.#client.load_recording(bytes);
+      this.#loaded = true;
       this.#start = this.#client.playback_start();
       this.#time = 0;
       this.#ended = false;
@@ -155,11 +158,22 @@ export class RecordingPlayer {
     else this.#status(this.#ended ? "ended" : "paused");
   }
 
+  /**
+   * Draws the position the player is at again, after the client lost what
+   * it had drawn: when the browser restores a lost WebGL context, the
+   * client starts the recording over, and this seeks back to here.
+   */
+  redraw() {
+    if (!this.#loaded) return;
+    this.seek(this.#playing ? this.#now() : this.#time);
+  }
+
   /** Releases the recording. */
   close() {
     this.#load?.abort();
     this.#seek++;
     this.#playing = false;
+    this.#loaded = false;
     this.#client.unload_recording();
   }
 
