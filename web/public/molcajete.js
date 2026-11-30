@@ -250,6 +250,10 @@ export class MolcajeteSession {
   /** What the last `audio` event said: a stream is open but the browser holds the sound back. */
   #audioBlocked = false;
   #remoteComposition = false;
+  /** The local IME is composing in the input sink (worker mode). */
+  #composing = false;
+  /** The input sink gives up focus only to end a composition (see `#finishComposition`). */
+  #refocusing = false;
   /** Terminal copy, paste and link shortcuts are on (see `set_terminal_shortcuts`). */
   #terminal = false;
   /** Text the terminal selected last, until it says nothing is selected. */
@@ -567,6 +571,7 @@ export class MolcajeteSession {
         // A finger left over from a pinch does not start to scroll.
         gesture = touches.size > 0 ? { kind: "over" } : null;
         if (ended.kind === "pending" && type === "pointerup") {
+          this.#finishComposition();
           this.focus();
           pointer(ended.at, 1);
           pointer(ended.at, 0);
@@ -655,6 +660,7 @@ export class MolcajeteSession {
       e.preventDefault();
       this.#resumeAudio();
       canvas.setPointerCapture(e.pointerId);
+      this.#finishComposition();
       this.focus();
       pointer(e);
     });
@@ -679,7 +685,9 @@ export class MolcajeteSession {
       e.preventDefault();
       this.#post("key_up", e.key, e.code, e.location, e.getModifierState("CapsLock"), modifierFlags(e));
     });
+    this.#listen(sink, "compositionstart", () => (this.#composing = true));
     this.#listen(sink, "compositionend", (e) => {
+      this.#composing = false;
       if (e.data && !this.#remoteComposition) this.#post("type_text", e.data);
       sink.value = "";
     });
@@ -688,11 +696,32 @@ export class MolcajeteSession {
       if (e.inputType === "insertText" && e.data && !this.#remoteComposition) this.#post("type_text", e.data);
       if (e.inputType !== "insertCompositionText") sink.value = "";
     });
-    this.#listen(sink, "blur", () => this.#post("release_keys"));
+    this.#listen(sink, "blur", () => {
+      if (!this.#refocusing) this.#post("release_keys");
+    });
     // The page can be hidden while the sink keeps its focus.
     this.#listen(document, "visibilitychange", () => {
       if (document.visibilityState === "hidden") this.#post("release_keys");
     });
+  }
+
+  /**
+   * Ends a composition the local IME has not finished and types its text,
+   * so that it goes out ahead of a click, which may move the remote caret
+   * elsewhere. Browsers finish a composition when its field loses focus
+   * (Chromium fires `compositionend` before `blur()` returns), so the input
+   * sink gives focus up and takes it back; the keys held meanwhile stay down.
+   */
+  #finishComposition() {
+    if (this.#client) {
+      this.#client.finish_composition?.();
+      return;
+    }
+    if (!this.#composing) return;
+    this.#refocusing = true;
+    this.#sink.blur();
+    this.#sink.focus();
+    this.#refocusing = false;
   }
 
   /**
@@ -781,7 +810,9 @@ export class MolcajeteSession {
     if (this.#sink) {
       // No input method starts on a read-only field; it still gets key events.
       this.#sink.readOnly = enabled;
+      // This drops a composition without a `compositionend`.
       this.#sink.value = "";
+      this.#composing = false;
     }
     this.call("set_remote_composition", enabled, isMac());
   }

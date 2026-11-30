@@ -44,6 +44,8 @@ async function open(mode) {
     window.sent = [];
     window.mice = [];
     window.zooms = [];
+    // Keys and button masks together, in the order they went out.
+    window.wire = [];
     const keyIns = /3\.key,\d+\.(\d+),1\.([01]);/g;
     const mouseIns = /5\.mouse,\d+\.\d+,\d+\.\d+,\d+\.(\d+);/g;
     // Main-thread mode: `key` instructions on the tunnel.
@@ -58,10 +60,15 @@ async function open(mode) {
         }, 0);
       }
       send(data) {
-        for (const [, keysym, pressed] of data.matchAll(keyIns))
+        for (const [, keysym, pressed] of data.matchAll(keyIns)) {
           window.sent.push(`${keysym} ${pressed === "1" ? "down" : "up"}`);
+          window.wire.push(`${keysym} ${pressed === "1" ? "down" : "up"}`);
+        }
         // The button mask of each `mouse` instruction.
-        for (const [, mask] of data.matchAll(mouseIns)) window.mice.push(Number(mask));
+        for (const [, mask] of data.matchAll(mouseIns)) {
+          window.mice.push(Number(mask));
+          window.wire.push(Number(mask));
+        }
       }
       close() {}
     };
@@ -111,6 +118,7 @@ ${source}`,
       if (type === "test-key") window.sent.push(detail);
       if (type === "modifiers") window.modifiers = detail;
       if (type === "test-mouse") window.mice.push(detail);
+      if (type === "test-key" || type === "test-mouse") window.wire.push(detail);
       if (type === "zoom") window.zooms.push(detail.delta);
     });
     window.session.connect("ws://guac.test/tunnel");
@@ -348,6 +356,46 @@ for (const mode of ["worker", "main"]) {
     [LEFT, LEFT, LEFT, LEFT, LEFT, 0],
     `${mode}: outside terminals a drag is a drag`,
   );
+
+  // A click ends a composition the local IME has not finished: its text is
+  // typed once, before the button goes down, and a key held meanwhile stays
+  // down.
+  /** Runs `actions` and returns the keys and button masks sent meanwhile, in order. */
+  const wire = async (actions) => {
+    await page.evaluate(() => (window.wire = []));
+    await actions();
+    await page.waitForTimeout(100);
+    return page.evaluate(() => window.wire);
+  };
+  const click = async () => {
+    await page.mouse.down();
+    await page.mouse.up();
+  };
+  await page.evaluate(() => window.session.focus());
+  await page.mouse.move(100, 100);
+  assert.deepEqual(await sent(() => key("rawKeyDown", "Shift", "ShiftLeft", 8)), ["65505 down"]);
+  await compose("KeyR", "ㄱ");
+  await compose("KeyK", "가");
+  assert.deepEqual(await wire(click), [...tap(hangul("가")), LEFT, 0], `${mode}: a click types the syllable first`);
+  assert.deepEqual(await sent(() => key("keyUp", "Shift", "ShiftLeft")), ["65505 up"]);
+  // The next key starts a new composition, and 가 is not typed again.
+  assert.deepEqual(await sent(() => compose("KeyS", "ㄴ")), []);
+  assert.deepEqual(await sent(() => cdp.send("Input.insertText", { text: "ㄴ" })), tap(hangul("ㄴ")));
+  // A click with no composition types nothing.
+  assert.deepEqual(await wire(click), [LEFT, 0]);
+  // Likewise a tap in a terminal.
+  await terminal(true);
+  await compose("KeyR", "ㄱ");
+  await compose("KeyK", "가");
+  assert.deepEqual(
+    await wire(async () => {
+      await touch("touchStart", [100, 100]);
+      await touch("touchEnd");
+    }),
+    [...tap(hangul("가")), LEFT, 0],
+    `${mode}: a tap in a terminal types the syllable first`,
+  );
+  await terminal(false);
 
   console.log(`ok - ${mode} mode`);
   await page.close();
