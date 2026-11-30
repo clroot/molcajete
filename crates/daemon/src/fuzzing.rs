@@ -3,6 +3,7 @@
 //! from an untrusted party, and panics only on a bug.
 
 use std::pin::pin;
+use std::sync::OnceLock;
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
@@ -11,7 +12,19 @@ use crate::io::{GuacReader, GuacWriter, Output};
 use crate::session::{Input, InputDecoder};
 
 /// Runs a future that reads from memory, which never has to wait.
+///
+/// Entering a current-thread Tokio runtime with time enabled provides the time
+/// driver needed by [`GuacWriter::flush`] without spawning threads or running
+/// an event loop per fuzz input.
 fn run<F: Future>(future: F) -> F::Output {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("build current-thread tokio runtime for fuzzing")
+    });
+    let _guard = runtime.enter();
     let mut future = pin!(future);
     match future
         .as_mut()
