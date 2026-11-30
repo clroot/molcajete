@@ -634,15 +634,16 @@ A flush (`Display::flush`) runs these steps over the 64×64 tiles touched since 
 | up to 256 colours, otherwise | palette PNG (1/2/4/8 bit) |
 | more colours, otherwise (photographs, gradients) | RGB PNG (DEFLATE level 4, adaptive filter) |
 | any transparent pixel; the cursor; larger than the zstd type allows | PNG |
-| large, colourful and changing often, client takes JPEG, session not `force-lossless` | JPEG, re-sent losslessly by this table once the area calms down |
+| large (`>= 128×128` px), colourful and changing often, client takes JPEG, session not `force-lossless` | JPEG, re-sent losslessly by this table once the area calms down |
+| freshly updated (`heat > 0.25`), opaque, large (`>= 256×256` px), more than 256 colours and not flat (`is_flat`), client takes JPEG, session not `force-lossless` | JPEG, re-sent losslessly once the area calms down (GH-160) |
 
-The share of repeated pixels separates screen content from photographs well: it is 94 to 97% in windows and pages with more than 256 colours in recorded sessions and 3 to 15% in photographs. Without a row filter Zstandard needs 22 to 74% more bytes than PNG for a photograph and 37 to 45% fewer for those windows, so the rule keeps PNG exactly where its filters earn something. The check costs one look at a quarter of the rows of an image that already failed to fit a palette (0.17 ms on a 5120×512 photograph against 83 ms to encode it as PNG, `display::bench::zstd_images`).
+The share of repeated pixels separates screen content from photographs well: it is 94 to 97% in windows and pages with more than 256 colours in recorded sessions and 3 to 15% in photographs. Without a row filter Zstandard needs 22 to 74% more bytes than PNG for a photograph and 37 to 45% fewer for those windows, so the rule keeps PNG and zstd for flat screen content while sending freshly updated non-flat repaints (such as menus over textured or AVC444-compressed backgrounds) as JPEG and refining them losslessly once calm. Video-end refreshes and idle refinements have `heat <= 0.25` and stay lossless. The check costs one look at a quarter of the rows of an image that already failed to fit a palette (0.17 ms on a 5120×512 photograph against 83 ms to encode it as PNG, `display::bench::zstd_images`).
 
 Lossy refinement: each tile has a heat (about updates per second, decaying). Lossy tiles are re-sent losslessly once their heat falls below 0.25; the idle timer makes this happen without a new change. Adjacent cool tiles go out together, in images of up to 512×512 pixels encoded side by side, and at most 4 megapixels per flush: a screen that was busy as a whole (a video that stopped) cools down as a whole, and what is left follows in the next idle flushes. On the 5K benchmark (`display::bench::refine`, 5 encoding threads) refining a whole screen sent as JPEG took one flush of 290 ms with 3360 PNG images (108 ms as zstd images) when every tile was encoded on its own, and takes four flushes of at most 39 ms with 100 images.
 
 ### 6.3 Parallel encoding
 
-The rectangles of a frame are encoded side by side on a thread pool shared by all sessions (`display/pool.rs`, rayon): half the available cores, at most 8, set with `--encode-threads` (1 encodes on the session's thread). Regions do not overlap, so encoding only reads the framebuffer; the instructions are then written and the copy updated one rectangle after the other in the original order, so the output is the same instruction for instruction as encoding them one by one. Lossy refinement encodes on the pool too. Every pool thread keeps its own zstd context. The pool is bounded so that one busy session cannot take every core.
+The rectangles of a frame are encoded side by side on a thread pool shared by all sessions (`display/pool.rs`, rayon): half the available cores, at most 8, set with `--encode-threads` (1 encodes on the session's thread). Single rectangles above 512 Ki pixels (`MAX_ENCODE_PIXELS`) are split deterministically into balanced horizontal strips so that full-screen repaints encode across the pool instead of on one thread (GH-160). Regions do not overlap, so encoding only reads the framebuffer; the instructions are then written and the copy updated one rectangle after the other in the original order, so the output is the same instruction for instruction as encoding them one by one. Lossy refinement encodes on the pool too. Every pool thread keeps its own zstd context. The pool is bounded so that one busy session cannot take every core.
 
 The frame is still built on the connection's task, so input, audio and remote updates wait until it is done, only for a shorter time (section 7.5).
 
@@ -937,6 +938,13 @@ The binary stream is 0.2–3% larger than the encoded images themselves. These w
 - zstd images cost 7.0% fewer image bytes than PNG on `page`, 2.7% on `scroll`, and about the same elsewhere; on `drag` the wallpaper stays PNG.
 
 Earlier, sampling the move search instead of sliding over the bounding box of every change took two small changes in opposite corners of this screen from 77.8 ms to 3.8 ms per flush, and a deployed 5120×2654 RDP session from about 50 ms to 12 ms per flush on average.
+
+`display::bench::repaint` on a 1920×1080 desktop (cold non-flat repaints, 10 runs each, pool threads):
+
+| Scenario | Lossless flush avg / p50 / max (kB) | JPEG flush avg / p50 / max (kB) | Images |
+|---|---:|---:|---:|
+| `menu` (640×700) | 12.22 / 12.19 / 13.19 ms (473.0 kB) | 3.36 / 3.30 / 3.86 ms (40.8 kB) | 1.0 |
+| `full` (1920×1080) | 17.70 / 17.80 / 19.44 ms (1933.6 kB) | 7.36 / 7.27 / 8.34 ms (180.2 kB) | 4.0 |
 
 ### 7.6 Pacing by apply time
 
