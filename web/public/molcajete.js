@@ -689,6 +689,10 @@ export class MolcajeteSession {
       if (e.inputType !== "insertCompositionText") sink.value = "";
     });
     this.#listen(sink, "blur", () => this.#post("release_keys"));
+    // The page can be hidden while the sink keeps its focus.
+    this.#listen(document, "visibilitychange", () => {
+      if (document.visibilityState === "hidden") this.#post("release_keys");
+    });
   }
 
   /**
