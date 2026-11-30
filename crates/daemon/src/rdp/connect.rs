@@ -212,7 +212,7 @@ fn build_connector(
             GraphicsChannel::new(video::h264_decoder())
         });
     }
-    let clipboard = GuacClipboard::new(!settings.disable_copy);
+    let clipboard = GuacClipboard::new(!settings.disable_copy, settings.line_endings);
     let mut connector = ClientConnector::new(connector_config(settings), client_addr)
         .with_static_channel(drdynvc)
         .with_static_channel(ironrdp_cliprdr::Cliprdr::new(Box::new(clipboard)));

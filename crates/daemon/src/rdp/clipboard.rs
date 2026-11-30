@@ -5,6 +5,10 @@
 //! records what has to happen ([`Action`]s); the session loop drains them
 //! after each call into the active stage, turns them into channel messages
 //! and forwards remote text to the Guacamole client.
+//!
+//! CLIPRDR's text formats end lines with CRLF, as Windows' clipboard does,
+//! while the browser's clipboard uses LF. The backend converts line breaks
+//! in both directions as [`LineEndings`] says (`normalize-clipboard`).
 
 use ironrdp_cliprdr::Client;
 use ironrdp_cliprdr::backend::CliprdrBackend;
@@ -29,15 +33,101 @@ pub enum Action {
     RemoteText(String),
 }
 
+/// Line breaks of clipboard text, set by `normalize-clipboard` (guacd's
+/// name and values).
+///
+/// CRLF, and a CR or LF on its own, each count as one line break, as in
+/// HTML's newline normalization and in FreeRDP's clipboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LineEndings {
+    /// `preserve`: text passes unchanged in both directions. guacd's
+    /// default.
+    Preserve,
+    /// `unix`: line breaks become LF in both directions.
+    Unix,
+    /// `windows`, the default: line breaks become CRLF for the server, as
+    /// CLIPRDR's text formats have them, and LF for the Guacamole client.
+    #[default]
+    Windows,
+}
+
+impl LineEndings {
+    /// Reads `normalize-clipboard`; a missing or unknown value is the
+    /// default.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("preserve") => Self::Preserve,
+            Some("unix") => Self::Unix,
+            _ => Self::Windows,
+        }
+    }
+
+    /// Text from the Guacamole client, with the line breaks the server
+    /// gets.
+    pub fn for_server(self, text: String) -> String {
+        match self {
+            Self::Preserve => text,
+            Self::Unix => replace_line_breaks(text, "\n"),
+            Self::Windows => replace_line_breaks(text, "\r\n"),
+        }
+    }
+
+    /// Text from the server, with the line breaks the Guacamole client
+    /// gets.
+    pub fn for_client(self, text: String) -> String {
+        match self {
+            Self::Preserve => text,
+            Self::Unix | Self::Windows => replace_line_breaks(text, "\n"),
+        }
+    }
+}
+
+/// Replaces every line break (CRLF, or a CR or LF on its own) with
+/// `line_break`. Text whose line breaks are all `line_break` already comes
+/// back as it is, without a copy.
+fn replace_line_breaks(text: String, line_break: &str) -> String {
+    let mut replaced = String::new();
+    // End of the part of `text` that is in `replaced`; 0 until the first
+    // line break that has to change.
+    let mut copied = 0;
+    let mut next = 0;
+    // CR and LF are ASCII, so every index here is a character boundary.
+    while let Some(offset) = text[next..].find(['\r', '\n']) {
+        let start = next + offset;
+        let end = if text[start..].starts_with("\r\n") {
+            start + 2
+        } else {
+            start + 1
+        };
+        if &text[start..end] != line_break {
+            if copied == 0 {
+                replaced.reserve(text.len());
+            }
+            replaced.push_str(&text[copied..start]);
+            replaced.push_str(line_break);
+            copied = end;
+        }
+        next = end;
+    }
+    if copied == 0 {
+        return text;
+    }
+    replaced.push_str(&text[copied..]);
+    replaced
+}
+
 /// Clipboard backend bridging CLIPRDR and the Guacamole clipboard.
 #[derive(Debug, Default)]
 pub struct GuacClipboard {
-    /// Latest text received from the Guacamole client.
+    /// Latest text received from the Guacamole client, with the line
+    /// breaks the server gets.
     local_text: Option<String>,
     /// Format of the outstanding data request, to decode the response.
     requested: Option<ClipboardFormatId>,
     /// Whether remote clipboard contents may be fetched (`disable-copy`).
     fetch_remote: bool,
+    /// Line breaks of the text in either direction.
+    line_endings: LineEndings,
     /// Whether the channel finished its initialization.
     ready: bool,
     actions: Vec<Action>,
@@ -46,9 +136,10 @@ pub struct GuacClipboard {
 ironrdp_core::impl_as_any!(GuacClipboard);
 
 impl GuacClipboard {
-    pub fn new(fetch_remote: bool) -> Self {
+    pub fn new(fetch_remote: bool, line_endings: LineEndings) -> Self {
         Self {
             fetch_remote,
+            line_endings,
             ..Self::default()
         }
     }
@@ -61,7 +152,7 @@ impl GuacClipboard {
     /// Stores new local text and, once the channel is up, announces it to
     /// the server (which then requests the data when it needs it).
     pub fn set_local_text(&mut self, text: String) {
-        self.local_text = Some(text);
+        self.local_text = Some(self.line_endings.for_server(text));
         if self.ready {
             self.actions.push(Action::Advertise(self.local_formats()));
         }
@@ -141,6 +232,7 @@ impl CliprdrBackend for GuacClipboard {
             response.to_string()
         };
         if let Ok(text) = text {
+            let text = self.line_endings.for_client(text);
             self.actions.push(Action::RemoteText(text));
         }
     }
@@ -182,7 +274,7 @@ mod tests {
 
     #[test]
     fn initialization_advertises_local_text() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         cb.on_request_format_list();
         assert!(matches!(&cb.take_actions()[..], [Action::Advertise(f)] if f.is_empty()));
         cb.set_local_text("hi".into());
@@ -194,7 +286,7 @@ mod tests {
 
     #[test]
     fn local_text_is_advertised_once_ready() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         // Before initialization completes, the text is only stored.
         cb.set_local_text("early".into());
         assert!(cb.take_actions().is_empty());
@@ -205,7 +297,7 @@ mod tests {
 
     #[test]
     fn remote_copy_fetches_text() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         let formats = [ClipboardFormat::new(ClipboardFormatId::CF_TEXT), unicode()];
         cb.on_remote_copy(&formats);
         assert!(matches!(
@@ -224,7 +316,7 @@ mod tests {
 
     #[test]
     fn ansi_text_is_decoded_too() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         cb.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_TEXT)]);
         cb.take_actions();
         cb.on_format_data_response(FormatDataResponse::new_string("plain"));
@@ -233,14 +325,14 @@ mod tests {
 
     #[test]
     fn disable_copy_never_fetches() {
-        let mut cb = GuacClipboard::new(false);
+        let mut cb = GuacClipboard::new(false, LineEndings::default());
         cb.on_remote_copy(&[unicode()]);
         assert!(cb.take_actions().is_empty());
     }
 
     #[test]
     fn data_requests_are_answered_from_local_text() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         cb.on_format_data_request(FormatDataRequest {
             format: ClipboardFormatId::CF_UNICODETEXT,
         });
@@ -257,12 +349,154 @@ mod tests {
 
     #[test]
     fn unrequested_or_failed_responses_are_dropped() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         cb.on_format_data_response(FormatDataResponse::new_unicode_string("x"));
         assert!(cb.take_actions().is_empty());
         cb.on_remote_copy(&[unicode()]);
         cb.take_actions();
         cb.on_format_data_response(FormatDataResponse::new_error());
         assert!(cb.take_actions().is_empty());
+    }
+
+    /// Text from the browser as the server gets it, by default.
+    fn for_server(text: &str) -> String {
+        LineEndings::default().for_server(text.to_owned())
+    }
+
+    /// Text from the server as the browser gets it, by default.
+    fn for_client(text: &str) -> String {
+        LineEndings::default().for_client(text.to_owned())
+    }
+
+    #[test]
+    fn line_breaks_become_crlf_for_the_server() {
+        assert_eq!(for_server("line1\nline2\nline3"), "line1\r\nline2\r\nline3");
+        // CRLFs stay as they are, not doubled.
+        assert_eq!(for_server("a\r\nb\r\nc"), "a\r\nb\r\nc");
+        assert_eq!(for_server("a\nb\r\nc\nd"), "a\r\nb\r\nc\r\nd");
+        // A CR on its own is a line break of its own.
+        assert_eq!(for_server("a\rb"), "a\r\nb");
+        assert_eq!(for_server("a\r\r\nb"), "a\r\n\r\nb");
+        assert_eq!(for_server("a\n\rb"), "a\r\n\r\nb");
+        assert_eq!(for_server("end\n"), "end\r\n");
+        assert_eq!(for_server("\nstart\n\n"), "\r\nstart\r\n\r\n");
+        assert_eq!(for_server("\r"), "\r\n");
+        assert_eq!(for_server(""), "");
+        assert_eq!(for_server("one line"), "one line");
+        assert_eq!(for_server("안녕\n세상\ré😀\n"), "안녕\r\n세상\r\né😀\r\n");
+    }
+
+    #[test]
+    fn line_breaks_become_lf_for_the_client() {
+        assert_eq!(for_client("win1\r\nwin2\r\nwin3"), "win1\nwin2\nwin3");
+        assert_eq!(for_client("a\nb\r\nc"), "a\nb\nc");
+        assert_eq!(for_client("a\rb"), "a\nb");
+        assert_eq!(for_client("a\r\r\nb"), "a\n\nb");
+        assert_eq!(for_client("end\r\n"), "end\n");
+        assert_eq!(for_client("\r\nstart\r\n\r\n"), "\nstart\n\n");
+        assert_eq!(for_client("\r"), "\n");
+        assert_eq!(for_client(""), "");
+        assert_eq!(for_client("one line"), "one line");
+        assert_eq!(for_client("안녕\r\n世界\r🇰🇷\r\n"), "안녕\n世界\n🇰🇷\n");
+    }
+
+    #[test]
+    fn copying_back_and_forth_keeps_the_text() {
+        for text in ["a\r\nb", "\r\n\r\na\r\n", "", "x"] {
+            assert_eq!(for_server(&for_client(text)), text);
+        }
+        for text in ["a\nb", "\n\na\n", "", "x"] {
+            assert_eq!(for_client(&for_server(text)), text);
+        }
+    }
+
+    #[test]
+    fn text_with_the_right_line_breaks_is_not_copied() {
+        let text = String::from("a\r\nb\r\n");
+        let data = text.as_ptr();
+        let kept = LineEndings::default().for_server(text);
+        assert_eq!(kept.as_ptr(), data);
+        let text = String::from("a\nb\n");
+        let data = text.as_ptr();
+        let kept = LineEndings::default().for_client(text);
+        assert_eq!(kept.as_ptr(), data);
+    }
+
+    #[test]
+    fn unix_and_preserve_line_endings() {
+        let unix = LineEndings::Unix;
+        assert_eq!(unix.for_server("a\r\nb\rc\n".into()), "a\nb\nc\n");
+        assert_eq!(unix.for_client("a\r\nb\rc\n".into()), "a\nb\nc\n");
+        let preserve = LineEndings::Preserve;
+        assert_eq!(preserve.for_server("a\nb\r\nc\r".into()), "a\nb\r\nc\r");
+        assert_eq!(preserve.for_client("a\nb\r\nc\r".into()), "a\nb\r\nc\r");
+    }
+
+    #[test]
+    fn normalize_clipboard_values() {
+        assert_eq!(LineEndings::parse(None), LineEndings::Windows);
+        assert_eq!(LineEndings::parse(Some("windows")), LineEndings::Windows);
+        assert_eq!(LineEndings::parse(Some("unix")), LineEndings::Unix);
+        assert_eq!(LineEndings::parse(Some("preserve")), LineEndings::Preserve);
+        assert_eq!(LineEndings::parse(Some("mac")), LineEndings::Windows);
+    }
+
+    #[test]
+    fn browser_text_reaches_the_server_with_crlf() {
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
+        cb.set_local_text("line1\nline2\nline3".into());
+        for format in [
+            ClipboardFormatId::CF_UNICODETEXT,
+            ClipboardFormatId::CF_TEXT,
+        ] {
+            cb.on_format_data_request(FormatDataRequest { format });
+            let text = match &cb.take_actions()[..] {
+                [Action::Respond(r)] if format == ClipboardFormatId::CF_TEXT => r.to_string(),
+                [Action::Respond(r)] => r.to_unicode_string(),
+                other => panic!("unexpected actions: {other:?}"),
+            };
+            assert_eq!(text.unwrap(), "line1\r\nline2\r\nline3", "{format:?}");
+        }
+    }
+
+    #[test]
+    fn server_text_reaches_the_client_with_lf() {
+        let text = "win1\r\nwin2\r\nwin3";
+        for (format, response) in [
+            (
+                ClipboardFormatId::CF_UNICODETEXT,
+                FormatDataResponse::new_unicode_string(text),
+            ),
+            (
+                ClipboardFormatId::CF_TEXT,
+                FormatDataResponse::new_string(text),
+            ),
+        ] {
+            let mut cb = GuacClipboard::new(true, LineEndings::default());
+            cb.on_remote_copy(&[ClipboardFormat::new(format)]);
+            cb.take_actions();
+            cb.on_format_data_response(response);
+            match &cb.take_actions()[..] {
+                [Action::RemoteText(text)] => assert_eq!(text, "win1\nwin2\nwin3", "{format:?}"),
+                other => panic!("unexpected actions: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn preserve_passes_text_unchanged() {
+        let mut cb = GuacClipboard::new(true, LineEndings::Preserve);
+        cb.set_local_text("a\nb".into());
+        cb.on_format_data_request(FormatDataRequest {
+            format: ClipboardFormatId::CF_UNICODETEXT,
+        });
+        match &cb.take_actions()[..] {
+            [Action::Respond(r)] => assert_eq!(r.to_unicode_string().unwrap(), "a\nb"),
+            other => panic!("unexpected actions: {other:?}"),
+        }
+        cb.on_remote_copy(&[unicode()]);
+        cb.take_actions();
+        cb.on_format_data_response(FormatDataResponse::new_unicode_string("c\r\nd"));
+        assert!(matches!(&cb.take_actions()[..], [Action::RemoteText(t)] if t == "c\r\nd"));
     }
 }

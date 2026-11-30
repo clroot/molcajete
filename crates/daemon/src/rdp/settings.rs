@@ -1,11 +1,14 @@
 //! RDP connection parameters, parsed from the values sent with `connect`.
 //!
 //! Parameter names and defaults follow guacd's RDP plugin so the same
-//! connection configuration works with both daemons.
+//! connection configuration works with both daemons. The exception is
+//! `normalize-clipboard`, whose default converts line breaks instead of
+//! preserving them (see [`LineEndings`]).
 
 use ironrdp_pdu::rdp::client_info::PerformanceFlags;
 
 use super::audio::AudioEncoding;
+use super::clipboard::LineEndings;
 use crate::handshake::{ClientInfo, Params};
 
 /// Read access to connection parameters (lets tests avoid a handshake).
@@ -161,24 +164,6 @@ impl KeyboardLayout {
     }
 }
 
-/// Line ending normalization applied to clipboard text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineEndings {
-    Preserve,
-    Unix,
-    Windows,
-}
-
-impl LineEndings {
-    pub fn apply(self, text: &str) -> String {
-        match self {
-            Self::Preserve => text.to_owned(),
-            Self::Unix => text.replace("\r\n", "\n"),
-            Self::Windows => text.replace("\r\n", "\n").replace('\n', "\r\n"),
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SettingsError {
     #[error(
@@ -210,6 +195,7 @@ pub struct Settings {
     pub read_only: bool,
     pub disable_copy: bool,
     pub disable_paste: bool,
+    /// Line breaks of clipboard text (`normalize-clipboard`).
     pub line_endings: LineEndings,
     pub resize_method: ResizeMethod,
     pub performance_flags: PerformanceFlags,
@@ -264,11 +250,7 @@ impl Settings {
             Some("ko-kr-qwerty") => KeyboardLayout::KoKrQwerty,
             _ => KeyboardLayout::EnUsQwerty,
         };
-        let line_endings = match params.value("normalize-clipboard") {
-            Some("unix") => LineEndings::Unix,
-            Some("windows") => LineEndings::Windows,
-            _ => LineEndings::Preserve,
-        };
+        let line_endings = LineEndings::parse(params.value("normalize-clipboard"));
 
         let color_depth = color_depth(params.number("color-depth"));
         let force_lossless = params.flag("force-lossless");
@@ -429,6 +411,19 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_line_breaks_are_converted_unless_preserved() {
+        // guacd preserves them by default.
+        let s = Settings::parse(&params(&[("hostname", "win")]), &info()).unwrap();
+        assert_eq!(s.line_endings, LineEndings::Windows);
+        let s = Settings::parse(
+            &params(&[("hostname", "win"), ("normalize-clipboard", "preserve")]),
+            &info(),
+        )
+        .unwrap();
+        assert_eq!(s.line_endings, LineEndings::Preserve);
+    }
+
+    #[test]
     fn explicit_values_override_client_info() {
         let s = Settings::parse(
             &params(&[
@@ -448,7 +443,7 @@ mod tests {
                 ("read-only", "true"),
                 ("enable-wallpaper", "true"),
                 ("enable-font-smoothing", "true"),
-                ("normalize-clipboard", "windows"),
+                ("normalize-clipboard", "unix"),
             ]),
             &info(),
         )
@@ -467,7 +462,7 @@ mod tests {
         assert_eq!(s.color_depth, 16);
         assert_eq!(s.layout, KeyboardLayout::Failsafe);
         assert_eq!(s.resize_method, ResizeMethod::DisplayUpdate);
-        assert_eq!(s.line_endings, LineEndings::Windows);
+        assert_eq!(s.line_endings, LineEndings::Unix);
         assert!(
             !s.performance_flags
                 .contains(PerformanceFlags::DISABLE_WALLPAPER)
@@ -578,12 +573,5 @@ mod tests {
         assert_eq!(desktop_scale_factor(48), 100);
         assert_eq!(desktop_scale_factor(1200), 500);
         assert_eq!(desktop_scale_factor(u32::MAX), 500);
-    }
-
-    #[test]
-    fn line_endings() {
-        assert_eq!(LineEndings::Windows.apply("a\nb\r\nc"), "a\r\nb\r\nc");
-        assert_eq!(LineEndings::Unix.apply("a\r\nb\nc"), "a\nb\nc");
-        assert_eq!(LineEndings::Preserve.apply("a\r\nb\n"), "a\r\nb\n");
     }
 }
