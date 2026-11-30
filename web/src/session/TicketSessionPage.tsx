@@ -24,8 +24,18 @@ export default function TicketSessionPage({ticket}: {ticket: string}) {
         />
       );
     case 'ready': {
-      const {connectionId, name, protocol, dpi, resizeMethod, fontSize, readOnly, disableCopy, disablePaste} =
-        info.data;
+      const {
+        connectionId,
+        name,
+        protocol,
+        dpi,
+        resizeMethod,
+        fontSize,
+        readOnly,
+        disableCopy,
+        disablePaste,
+        desktopKeyBar,
+      } = info.data;
       return (
         <SessionPage
           connectionId={connectionId}
@@ -36,6 +46,7 @@ export default function TicketSessionPage({ticket}: {ticket: string}) {
               protocol,
               display: {dpi, resizeMethod, fontSize},
               restrictions: {readOnly, disableCopy, disablePaste},
+              desktopKeyBar: desktopKeyBar ?? false,
             },
           }}
         />

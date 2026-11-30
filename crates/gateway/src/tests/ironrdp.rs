@@ -131,6 +131,7 @@ async fn ironrdp_tunnel_relays_bytes_with_a_one_time_credential() {
         .unwrap();
     assert_eq!(desk["ironrdpDefault"], true);
     assert_eq!(desk["ironrdpSwitch"], false);
+    assert_eq!(desk["desktopKeyBar"], false);
 
     let issued = grant(&app, &admin, "desk", StatusCode::OK).await;
     let token = issued["token"].as_str().unwrap();

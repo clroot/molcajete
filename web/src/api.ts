@@ -82,6 +82,8 @@ export type ConnectionSummary = {
   ironrdpDefault?: boolean;
   /** The session menu switches between molcajete's client and IronRDP's. */
   ironrdpSwitch?: boolean;
+  /** Desktop sessions show the bottom key bar by default; older gateways leave it out. */
+  desktopKeyBar?: boolean;
 };
 
 /** A one-time credential for IronRDP's client (`POST /api/connections/{id}/ironrdp`). */
@@ -120,6 +122,7 @@ export const ATTRIBUTES = {
   recordOnDemand: 'record-on-demand',
   ironrdpDefault: 'ironrdp-default',
   ironrdpSwitch: 'ironrdp-switch',
+  desktopKeyBar: 'desktop-key-bar',
 } as const;
 
 /** A recorded session (`/api/recordings`). */
@@ -193,6 +196,7 @@ export type TicketInfo = {
   readOnly: boolean;
   disableCopy: boolean;
   disablePaste: boolean;
+  desktopKeyBar?: boolean;
   expiresAt: number;
 };
 

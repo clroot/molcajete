@@ -44,8 +44,8 @@ export type SessionStats = {
 /** How a modifier is held from the page: for the next key, or until it is turned off. */
 export type Hold = 'off' | 'once' | 'locked';
 
-/** Ctrl and Alt as the terminal key bar holds them. */
-export type HeldModifiers = {ctrl: Hold; alt: Hold};
+/** Modifiers held from the key bar. */
+export type HeldModifiers = {ctrl: Hold; alt: Hold; shift: Hold; meta: Hold};
 
 /** How a session finds what to send as video (molcajeted's `video-mode`). */
 export type VideoMode = 'auto' | 'full-screen';
@@ -79,7 +79,7 @@ export type SessionEvent =
   | {type: 'selection'; detail: boolean}
   /** Two fingers moved apart (1) or together (-1) on a terminal: one step of text size. */
   | {type: 'zoom'; detail: {delta: 1 | -1}}
-  /** Ctrl and Alt held with `hold_modifier`, after every change. */
+  /** Modifiers held with `hold_modifier`, after every change. */
   | {type: 'modifiers'; detail: HeldModifiers}
   /** The copy shortcut wrote the selection to the local clipboard, or could not. */
   | {type: 'copy'; detail: {ok: boolean}}
@@ -133,7 +133,7 @@ export interface MolcajeteSession {
   send_ctrl_alt_del(): void;
   /** Presses and releases a key (an X11 keysym) with the held modifiers. */
   press_key(keysym: number): void;
-  /** Holds Ctrl or Alt for the next key (`once`) or until `off` (`locked`); answered by `modifiers` events. */
+  /** Holds a modifier for the next key (`once`) or until `off` (`locked`); answered by `modifiers` events. */
   hold_modifier(name: keyof HeldModifiers, hold: Hold): void;
   /** Pastes text into a terminal, as its paste shortcut does. */
   paste_text(text: string): void;

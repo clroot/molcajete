@@ -9,7 +9,10 @@ import {ArrowUpTrayIcon} from '@heroicons/react/24/outline';
 const styles = stylex.create({
   overlay: {
     position: 'fixed',
-    inset: 16,
+    top: 'calc(env(safe-area-inset-top, 0px) + 16px)',
+    right: 16,
+    bottom: 16,
+    left: 16,
     pointerEvents: 'none',
     display: 'flex',
     alignItems: 'center',

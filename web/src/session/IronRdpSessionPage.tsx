@@ -16,6 +16,7 @@ import StatusOverlay from './StatusOverlay';
 import SessionMenuButton from './SessionMenuButton';
 import {useMenuShortcut} from './useMenuShortcut';
 import type {ConnectionStatus} from './useSessionEvents';
+import {useSessionSurface} from './useSessionSurface';
 import {describeIronRdpError, ironRdpTunnelUrl, remoteDesktop} from './ironrdp';
 import {effectiveDisplay, readDisplayChoices, type ConnectionDisplay} from './displaySettings';
 import {blockPageScroll, installIronRdpTouch} from './ironrdpTouch';
@@ -27,6 +28,7 @@ const styles = stylex.create({
   frame: {
     position: 'fixed',
     inset: 0,
+    paddingTop: 'env(safe-area-inset-top, 0px)',
     backgroundColor: 'black',
     touchAction: 'none',
     overscrollBehavior: 'none',
@@ -85,6 +87,7 @@ export default function IronRdpSessionPage({
   onLeave,
   onSwitchClient,
 }: Props) {
+  useSessionSurface();
   const [rdp, setRdp] = useState<RdpModule | null>(null);
   const [ui, setUi] = useState<UserInteraction | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>({kind: 'connecting'});

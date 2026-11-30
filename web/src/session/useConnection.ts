@@ -15,6 +15,8 @@ export type ConnectionInfo = {
   restrictions: Restrictions;
   /** Older gateways, and one-time links, give molcajete's client only. */
   rdpClient?: RdpClientChoice;
+  /** Desktop sessions show the bottom key bar by default. */
+  desktopKeyBar?: boolean;
 };
 
 /**
@@ -63,6 +65,7 @@ export function useConnection(
               client: found.ironrdpDefault ? 'ironrdp' : 'molcajete',
               canSwitch: found.ironrdpSwitch ?? false,
             },
+            desktopKeyBar: found.desktopKeyBar ?? false,
           });
         }
         if (isCurrent) setIsLoaded(true);

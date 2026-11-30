@@ -52,7 +52,7 @@ type Props = {
   /** The text size of a terminal, in points; `null` for a desktop. */
   textSize: number | null;
   onTextSizeChange: (size: number) => void;
-  /** Whether the terminal key bar shows; `null` when the session has none to show. */
+  /** Whether the session key bar shows; `null` when the session has none to show. */
   keyBar: boolean | null;
   onKeyBarChange: (shows: boolean) => void;
   /** Whether the whole screen goes as video; `null` when the session streams no video. */
@@ -256,6 +256,14 @@ export default function SessionMenu(props: Props) {
                     />
                   )}
                 </VStack>
+              )}
+              {!props.isTerminal && props.keyBar !== null && (
+                <Switch
+                  label="Show key bar"
+                  description="Esc, Tab, Cmd, Ctrl, Alt, Shift and the arrow keys in a bar under the screen, for this session only."
+                  value={props.keyBar}
+                  onChange={props.onKeyBarChange}
+                />
               )}
               {props.remoteComposition !== null && (
                 <Switch

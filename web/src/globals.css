@@ -5,8 +5,49 @@
 
 @layer app {
   html,
+  body {
+    background-color: light-dark(#f1f1f1, #1b1b1b);
+  }
+
+  html,
   body,
   #root {
     height: 100%;
+  }
+
+  html[data-session-view='true'],
+  html[data-session-view='true'] body {
+    background-color: #000000;
+  }
+
+  .standalone-status-bar {
+    display: none;
+  }
+
+  @media (display-mode: standalone) {
+    html,
+    body {
+      overscroll-behavior-y: none;
+    }
+
+    #root {
+      padding-top: env(safe-area-inset-top, 0px);
+    }
+
+    .standalone-status-bar {
+      display: block;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: env(safe-area-inset-top, 0px);
+      background-color: light-dark(#f1f1f1, #1b1b1b);
+      pointer-events: none;
+      z-index: 2147483647;
+    }
+
+    html[data-session-view='true'] .standalone-status-bar {
+      background-color: #000000;
+    }
   }
 }

@@ -236,9 +236,9 @@ mod wasm_api {
             self.run(|inner| inner.press_key(keysym));
         }
 
-        /// Holds `ctrl` or `alt` as if its key were down: `once` for the
-        /// next key, `locked` until it is turned `off`. Each change arrives
-        /// as a `modifiers` event with the state of both.
+        /// Holds `ctrl`, `alt`, `shift` or `meta` as if its key were down:
+        /// `once` for the next key, `locked` until it is turned `off`. Each
+        /// change arrives as a `modifiers` event with the state of all four.
         pub fn hold_modifier(&self, name: &str, hold: &str) {
             self.run(|inner| inner.hold_modifier(name, hold));
         }

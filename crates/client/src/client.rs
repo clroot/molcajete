@@ -241,7 +241,7 @@ pub struct Inner {
     /// What the local IME is composing in the input sink, as of its last
     /// `compositionupdate`, until the composition ends.
     composition: Option<String>,
-    /// Ctrl and Alt held from the page (see [`Inner::hold_modifier`]).
+    /// Modifiers held from the page (see [`Inner::hold_modifier`]).
     held: HeldModifiers,
     wheel: WheelAccumulator,
     mouse: (i32, i32, MouseButtons),
@@ -2018,11 +2018,10 @@ impl Inner {
         }
     }
 
-    /// Holds Ctrl or Alt (`name`: `ctrl`, `alt`) as if its key were down,
-    /// for devices whose keyboard has neither: `once` until the next key
-    /// has gone out, `locked` until it is turned `off`. The page hears of
-    /// every change, the release after a key included, as a `modifiers`
-    /// event (`{ctrl, alt}`).
+    /// Holds a modifier (`name`: `ctrl`, `alt`, `shift`, `meta`) as if its
+    /// key were down: `once` until the next key has gone out, `locked` until
+    /// it is turned `off`. The page hears of every change, the release after
+    /// a key included, as a `modifiers` event (`{ctrl, alt, shift, meta}`).
     pub fn hold_modifier(&mut self, name: &str, hold: &str) {
         let Some(hold) = Hold::parse(hold) else {
             return;
@@ -2031,14 +2030,14 @@ impl Inner {
         if hold != Hold::Off && !self.is_connected() {
             return;
         }
-        let before = (self.held.ctrl(), self.held.alt());
+        let before = self.held.state();
         let Some(events) = self.held.set(name, hold) else {
             return;
         };
         for (keysym, pressed) in events {
             self.send_key(keysym, pressed);
         }
-        if before != (self.held.ctrl(), self.held.alt()) {
+        if before != self.held.state() {
             self.emit_modifiers();
         }
     }
@@ -2067,6 +2066,8 @@ impl Inner {
         let detail = object(&[
             ("ctrl", JsValue::from_str(self.held.ctrl().as_str())),
             ("alt", JsValue::from_str(self.held.alt().as_str())),
+            ("shift", JsValue::from_str(self.held.shift().as_str())),
+            ("meta", JsValue::from_str(self.held.meta().as_str())),
         ]);
         self.emit("modifiers", detail);
     }
