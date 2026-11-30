@@ -3,8 +3,9 @@
 
 use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags as FastKeyboardFlags};
 use ironrdp_pdu::input::scan_code::KeyboardFlags as ScanCodeFlags;
+use ironrdp_pdu::input::sync::SyncToggleFlags;
 use ironrdp_pdu::input::unicode::KeyboardFlags as UnicodeFlags;
-use ironrdp_pdu::input::{InputEvent, ScanCodePdu, UnicodePdu};
+use ironrdp_pdu::input::{InputEvent, ScanCodePdu, SyncPdu, UnicodePdu};
 
 /// Converts a fast-path input event into its slow-path equivalent.
 pub fn input_event(event: &FastPathInputEvent) -> Option<InputEvent> {
@@ -36,13 +37,18 @@ pub fn input_event(event: &FastPathInputEvent) -> Option<InputEvent> {
         FastPathInputEvent::MouseEvent(pdu) => InputEvent::Mouse(pdu),
         FastPathInputEvent::MouseEventEx(pdu) => InputEvent::MouseX(pdu),
         FastPathInputEvent::MouseEventRel(pdu) => InputEvent::MouseRel(pdu),
-        FastPathInputEvent::QoeEvent(_) | FastPathInputEvent::SyncEvent(_) => return None,
+        // The toggle flags have the same bits in both forms.
+        FastPathInputEvent::SyncEvent(flags) => InputEvent::Sync(SyncPdu {
+            flags: SyncToggleFlags::from_bits_retain(u32::from(flags.bits())),
+        }),
+        FastPathInputEvent::QoeEvent(_) => return None,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use ironrdp_pdu::input::MousePdu;
+    use ironrdp_pdu::input::fast_path::SynchronizeFlags;
     use ironrdp_pdu::input::mouse::PointerFlags;
 
     use super::*;
@@ -66,6 +72,18 @@ mod tests {
             Some(InputEvent::Unicode(UnicodePdu {
                 flags: UnicodeFlags::empty(),
                 unicode_code: 0xD55C,
+            }))
+        );
+    }
+
+    #[test]
+    fn sync_events_keep_their_toggle_flags() {
+        let sync =
+            FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK | SynchronizeFlags::CAPS_LOCK);
+        assert_eq!(
+            input_event(&sync),
+            Some(InputEvent::Sync(SyncPdu {
+                flags: SyncToggleFlags::NUM_LOCK | SyncToggleFlags::CAPS_LOCK,
             }))
         );
     }

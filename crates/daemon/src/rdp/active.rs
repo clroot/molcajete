@@ -685,6 +685,7 @@ impl<'a> Session<'a> {
                     self.fastpath_input = supports_fastpath(input_flags);
                     self.keyboard
                         .set_unicode_support(input_flags.contains(InputFlags::UNICODE));
+                    self.keyboard.forget_locks();
                     self.refresh_rect_support = refresh_rect_support;
                     self.suppress_output_support = suppress_output_support;
                     // What was asked of the previous activation does not
