@@ -346,13 +346,15 @@ impl Hold {
     }
 }
 
-/// Ctrl and Alt held with a button of the page instead of a key: an
-/// on-screen keyboard has neither, so the page holds one for the next key
-/// typed, or until it is turned off.
+/// Modifiers held with a button of the page instead of a key: an
+/// on-screen keyboard or browser-reserved shortcut lacks them, so the page
+/// holds them for the next key typed, or until turned off.
 #[derive(Default)]
 pub struct HeldModifiers {
     ctrl: Hold,
     alt: Hold,
+    shift: Hold,
+    meta: Hold,
 }
 
 impl HeldModifiers {
@@ -360,13 +362,24 @@ impl HeldModifiers {
         match name {
             "ctrl" => Some((&mut self.ctrl, keysym::CONTROL_L)),
             "alt" => Some((&mut self.alt, keysym::ALT_L)),
+            "shift" => Some((&mut self.shift, keysym::SHIFT_L)),
+            "meta" => Some((&mut self.meta, keysym::SUPER_L)),
             _ => None,
         }
     }
 
-    /// Sets how the modifier `name` (`ctrl` or `alt`) is held. Returns
-    /// the press or release that makes the remote side follow, or `None`
-    /// for a name that is not one of the two.
+    fn slots(&mut self) -> [(&mut Hold, u32); 4] {
+        [
+            (&mut self.ctrl, keysym::CONTROL_L),
+            (&mut self.alt, keysym::ALT_L),
+            (&mut self.shift, keysym::SHIFT_L),
+            (&mut self.meta, keysym::SUPER_L),
+        ]
+    }
+
+    /// Sets how the modifier `name` (`ctrl`, `alt`, `shift` or `meta`) is
+    /// held. Returns the press or release that makes the remote side
+    /// follow, or `None` for an unknown name.
     pub fn set(&mut self, name: &str, hold: Hold) -> Option<Vec<KeyEvent>> {
         let (slot, keysym) = self.slot(name)?;
         let was_held = std::mem::replace(slot, hold) != Hold::Off;
@@ -386,11 +399,25 @@ impl HeldModifiers {
         self.alt
     }
 
+    pub fn shift(&self) -> Hold {
+        self.shift
+    }
+
+    pub fn meta(&self) -> Hold {
+        self.meta
+    }
+
+    pub fn state(&self) -> (Hold, Hold, Hold, Hold) {
+        (self.ctrl, self.alt, self.shift, self.meta)
+    }
+
     /// Whether the modifier with this keysym is held.
     pub fn is_held(&self, keysym: u32) -> bool {
         match keysym {
             keysym::CONTROL_L => self.ctrl != Hold::Off,
             keysym::ALT_L => self.alt != Hold::Off,
+            keysym::SHIFT_L => self.shift != Hold::Off,
+            keysym::SUPER_L => self.meta != Hold::Off,
             _ => false,
         }
     }
@@ -399,10 +426,7 @@ impl HeldModifiers {
     /// those that were held for one key.
     pub fn after_key(&mut self) -> Vec<KeyEvent> {
         let mut events = Vec::new();
-        for (slot, keysym) in [
-            (&mut self.ctrl, keysym::CONTROL_L),
-            (&mut self.alt, keysym::ALT_L),
-        ] {
+        for (slot, keysym) in self.slots() {
             if *slot == Hold::Once {
                 *slot = Hold::Off;
                 events.push((keysym, false));
@@ -411,13 +435,10 @@ impl HeldModifiers {
         events
     }
 
-    /// Releases both (on disconnect).
+    /// Releases all held modifiers (on disconnect).
     pub fn release_all(&mut self) -> Vec<KeyEvent> {
         let mut events = Vec::new();
-        for (slot, keysym) in [
-            (&mut self.ctrl, keysym::CONTROL_L),
-            (&mut self.alt, keysym::ALT_L),
-        ] {
+        for (slot, keysym) in self.slots() {
             if std::mem::take(slot) != Hold::Off {
                 events.push((keysym, false));
             }
@@ -845,7 +866,30 @@ mod tests {
             held.set("alt", Hold::Off),
             Some(vec![(keysym::ALT_L, false)])
         );
-        assert_eq!(held.set("shift", Hold::Once), None);
+        assert_eq!(held.set("hyper", Hold::Once), None);
+    }
+
+    #[test]
+    fn held_shift_and_meta_work_like_ctrl_and_alt() {
+        let mut held = HeldModifiers::default();
+        assert_eq!(
+            held.set("meta", Hold::Once),
+            Some(vec![(keysym::SUPER_L, true)])
+        );
+        assert_eq!(
+            held.set("shift", Hold::Locked),
+            Some(vec![(keysym::SHIFT_L, true)])
+        );
+        assert!(held.is_held(keysym::SUPER_L));
+        assert!(held.is_held(keysym::SHIFT_L));
+        assert_eq!(held.after_key(), vec![(keysym::SUPER_L, false)]);
+        assert_eq!(held.meta(), Hold::Off);
+        assert_eq!(held.shift(), Hold::Locked);
+        assert_eq!(
+            held.set("shift", Hold::Off),
+            Some(vec![(keysym::SHIFT_L, false)])
+        );
+        assert!(!held.is_held(keysym::SHIFT_L));
     }
 
     #[test]
@@ -853,11 +897,18 @@ mod tests {
         let mut held = HeldModifiers::default();
         held.set("ctrl", Hold::Locked);
         held.set("alt", Hold::Once);
+        held.set("shift", Hold::Once);
+        held.set("meta", Hold::Locked);
         assert_eq!(
             held.release_all(),
-            vec![(keysym::CONTROL_L, false), (keysym::ALT_L, false)]
+            vec![
+                (keysym::CONTROL_L, false),
+                (keysym::ALT_L, false),
+                (keysym::SHIFT_L, false),
+                (keysym::SUPER_L, false),
+            ]
         );
-        assert_eq!((held.ctrl(), held.alt()), (Hold::Off, Hold::Off));
+        assert_eq!(held.state(), (Hold::Off, Hold::Off, Hold::Off, Hold::Off));
         assert_eq!(Hold::parse("locked"), Some(Hold::Locked));
         assert_eq!(Hold::parse("held"), None);
         assert_eq!(Hold::Once.as_str(), "once");

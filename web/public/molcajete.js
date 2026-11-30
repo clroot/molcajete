@@ -856,10 +856,11 @@ export class MolcajeteSession {
   }
 
   /**
-   * Holds `"ctrl"` or `"alt"` as if its key were down: `"once"` until the
-   * next key has gone out, from a button or from the keyboard, `"locked"`
-   * until it is turned `"off"`. Every change, the release after a key
-   * included, arrives as a `modifiers` event (`{ctrl, alt}`).
+   * Holds `"ctrl"`, `"alt"`, `"shift"` or `"meta"` as if its key were down:
+   * `"once"` until the next key has gone out, from a button or from the
+   * keyboard, `"locked"` until it is turned `"off"`. Every change, the
+   * release after a key included, arrives as a `modifiers` event
+   * (`{ctrl, alt, shift, meta}`).
    */
   hold_modifier(name, hold) {
     this.call("hold_modifier", name, hold);
