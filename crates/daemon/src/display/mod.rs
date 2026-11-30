@@ -2095,6 +2095,31 @@ impl Display {
         }
     }
 
+    /// The client lost what it had drawn and asks for all of it again
+    /// ([`molcajete_protocol::refresh`]): the next flush sends the whole
+    /// framebuffer, and the cursor goes to `out` now. A video stream ends
+    /// (`out` tells the client), since its layer is lost as well. Frames on
+    /// their way keep their place in the window of unacknowledged frames:
+    /// the client still answers them.
+    pub fn refresh(&mut self, out: &mut Output) {
+        if self.detached {
+            return;
+        }
+        self.stop_video(out);
+        // The client's layer is transparent black again.
+        self.sent.fill(0);
+        self.dirty.fill(true);
+        self.lossy.fill(false);
+        if let Some((hx, hy, w, h, rgba)) = self.last_cursor.take() {
+            self.set_cursor(hx, hy, w, h, &rgba, out);
+        }
+        tracing::info!(
+            width = self.width,
+            height = self.height,
+            "client asked for the whole screen"
+        );
+    }
+
     /// Frames sent but not yet acknowledged by the client.
     pub fn unacked_frames(&self) -> u32 {
         self.clock.unacked() as u32

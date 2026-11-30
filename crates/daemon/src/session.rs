@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use molcajete_protocol::video::VideoCodec;
-use molcajete_protocol::{Instruction, InstructionBuilder, Status, apply_time};
+use molcajete_protocol::{Instruction, InstructionBuilder, Status, apply_time, refresh};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::info;
@@ -58,6 +58,9 @@ pub enum ClientEvent {
         timestamp: i64,
         received: SyncReply,
     },
+    /// The client lost what it had drawn and asks for the whole screen
+    /// again ([`molcajete_protocol::refresh`]).
+    Refresh,
     /// The client acknowledged (or rejected) data of an outbound stream.
     Ack {
         stream: i32,
@@ -186,6 +189,7 @@ impl InputDecoder {
                 status: Status::parse(ins.arg(2))?,
             }),
             "disconnect" => Some(ClientEvent::Disconnect),
+            refresh::OPCODE => Some(ClientEvent::Refresh),
             "clipboard" => {
                 let stream = int(0)? as i32;
                 if !self.may_open(stream, out) {

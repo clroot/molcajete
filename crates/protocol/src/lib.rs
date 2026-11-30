@@ -15,6 +15,7 @@ pub mod apply_time;
 pub mod binary;
 mod instruction;
 mod parser;
+pub mod refresh;
 pub mod resume;
 pub mod server;
 mod status;

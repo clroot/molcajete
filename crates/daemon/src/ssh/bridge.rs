@@ -386,6 +386,10 @@ impl Bridge {
                     files.ack(stream, status);
                 }
             }
+            ClientEvent::Refresh => {
+                self.display.refresh(self.writer.buffer());
+                self.mark_dirty();
+            }
             ClientEvent::Disconnect => return false,
             ClientEvent::Detached => self.detached(),
             _ => {}

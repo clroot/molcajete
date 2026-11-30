@@ -330,6 +330,11 @@ async fn run_session(
                     Some(ClientEvent::Argv { name, value }) if name == VIDEO_MODE => {
                         display.set_video_mode(VideoMode::from_param(Some(&value)), writer.buffer());
                     }
+                    Some(ClientEvent::Refresh) => {
+                        display.refresh(writer.buffer());
+                        frame_pending = true;
+                        frame_timer.as_mut().reset(tokio::time::Instant::now());
+                    }
                     Some(ClientEvent::Disconnect) => break Ok(()),
                     Some(ClientEvent::Detached) => {
                         detach_client(&mut held, &mut rfb_writer, &mut display).await?;
