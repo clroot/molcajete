@@ -469,6 +469,13 @@ mod tests {
         FastPathInputEvent::UnicodeKeyboardEvent(flags, unit)
     }
 
+    fn sync(flags: SynchronizeFlags) -> FastPathInputEvent {
+        FastPathInputEvent::SyncEvent(flags)
+    }
+
+    const NUM_LOCK: SynchronizeFlags = SynchronizeFlags::NUM_LOCK;
+    const CAPS_LOCK: SynchronizeFlags = SynchronizeFlags::CAPS_LOCK;
+
     #[test]
     fn special_keys_map_to_scancodes() {
         assert_eq!(special_scancode(0xFF0D), Some(key(0x1C)));
@@ -478,6 +485,7 @@ mod tests {
         assert_eq!(special_scancode(0xFFC9), Some(key(0x58))); // F12
         assert_eq!(special_scancode(0xFF52), Some(ext(0x48))); // Up
         assert_eq!(special_scancode(0xFFFF), Some(ext(0x53))); // Delete
+        assert_eq!(special_scancode(0xFF61), Some(ext(0x37))); // Print
         assert_eq!(special_scancode(SUPER_L), Some(ext(0x5B)));
         assert_eq!(special_scancode(CONTROL_R), Some(ext(0x1D)));
         assert_eq!(special_scancode(0xFF31), Some(key(0x72))); // Hangul
@@ -619,5 +627,87 @@ mod tests {
         let mut k = Keyboard::new(KeyboardLayout::Failsafe, true);
         assert_eq!(k.key(0x61, true), vec![uni('a' as u16, true)]);
         assert_eq!(k.key(0xFF0D, true), vec![down(0x1C)]);
+        // Keypad digits are keys of every layout.
+        assert_eq!(k.key(0xFFB5, true), vec![sync(NUM_LOCK), down(0x4C)]);
+    }
+
+    #[test]
+    fn keypad_digits_use_keypad_scancodes() {
+        let mut k = kb();
+        // The first one turns Num Lock on at the server.
+        assert_eq!(k.key(0xFFB0, true), vec![sync(NUM_LOCK), down(0x52)]);
+        assert_eq!(k.key(0xFFB0, false), vec![up(0x52)]);
+        let keypad = [
+            (0xFFB0, 0x52), // KP_0
+            (0xFFB1, 0x4F),
+            (0xFFB2, 0x50),
+            (0xFFB3, 0x51),
+            (0xFFB4, 0x4B),
+            (0xFFB5, 0x4C),
+            (0xFFB6, 0x4D),
+            (0xFFB7, 0x47),
+            (0xFFB8, 0x48),
+            (0xFFB9, 0x49), // KP_9
+            (0xFFAE, 0x53), // KP_Decimal
+        ];
+        for (keysym, code) in keypad {
+            assert_eq!(k.key(keysym, true), vec![down(code)], "{keysym:#X}");
+            assert_eq!(k.key(keysym, true), vec![down(code)], "{keysym:#X}");
+            assert_eq!(k.key(keysym, false), vec![up(code)], "{keysym:#X}");
+        }
+        // Alt codes: Alt and keypad digits.
+        k.key(ALT_L, true);
+        assert_eq!(k.key(0xFFB6, true), vec![down(0x4D)]);
+        assert_eq!(k.key(0xFFB6, false), vec![up(0x4D)]);
+    }
+
+    #[test]
+    fn shift_is_let_go_of_around_keypad_digits() {
+        let mut k = kb();
+        k.key(SHIFT_L, true);
+        assert_eq!(
+            k.key(0xFFB7, true),
+            vec![sync(NUM_LOCK), up(0x2A), down(0x47), down(0x2A)]
+        );
+        k.key(SHIFT_L, false);
+        // Released after Shift: still the keypad key.
+        assert_eq!(k.key(0xFFB7, false), vec![up(0x47)]);
+    }
+
+    #[test]
+    fn other_keypad_keys_are_unchanged() {
+        let mut k = kb();
+        assert_eq!(k.key(0xFFAB, true), vec![down(0x4E)]); // KP_Add
+        assert_eq!(k.key(0xFF8D, true), vec![ext_down(0x1C)]); // KP_Enter
+        assert_eq!(k.key(0xFF9C, true), vec![ext_down(0x4F)]); // KP_End
+        // Keys no layout agrees on type their characters.
+        assert_eq!(k.key(0xFFBD, true), vec![down(0x0D)]); // KP_Equal
+        assert_eq!(k.key(0xFFAC, true), vec![down(0x33)]); // KP_Separator
+        assert_eq!(k.key(0xFF80, true), vec![down(0x39)]); // KP_Space
+    }
+
+    #[test]
+    fn lock_keys_change_the_synchronized_state() {
+        let mut k = kb();
+        // Before the first Synchronize event the state is unknown.
+        k.key(0xFFE5, true);
+        k.key(0xFFE5, false);
+        assert_eq!(k.key(0xFFB1, true), vec![sync(NUM_LOCK), down(0x4F)]);
+        k.key(0xFFB1, false);
+        // Caps Lock on, held long enough to repeat: one toggle.
+        assert_eq!(k.key(0xFFE5, true), vec![down(0x3A)]);
+        assert_eq!(k.key(0xFFE5, true), vec![down(0x3A)]);
+        assert_eq!(k.key(0xFFE5, false), vec![up(0x3A)]);
+        // Num Lock off: the next keypad digit turns it on again and keeps
+        // Caps Lock on.
+        assert_eq!(k.key(0xFF7F, true), vec![down(0x45)]);
+        assert_eq!(k.key(0xFF7F, false), vec![up(0x45)]);
+        assert_eq!(
+            k.key(0xFFB1, true),
+            vec![sync(NUM_LOCK | CAPS_LOCK), down(0x4F)]
+        );
+        // A reactivation may have brought another session's state.
+        k.forget_locks();
+        assert_eq!(k.key(0xFFB2, true), vec![sync(NUM_LOCK), down(0x50)]);
     }
 }

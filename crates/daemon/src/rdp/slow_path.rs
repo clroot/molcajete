@@ -48,6 +48,7 @@ pub fn input_event(event: &FastPathInputEvent) -> Option<InputEvent> {
 #[cfg(test)]
 mod tests {
     use ironrdp_pdu::input::MousePdu;
+    use ironrdp_pdu::input::fast_path::SynchronizeFlags;
     use ironrdp_pdu::input::mouse::PointerFlags;
 
     use super::*;
@@ -71,6 +72,18 @@ mod tests {
             Some(InputEvent::Unicode(UnicodePdu {
                 flags: UnicodeFlags::empty(),
                 unicode_code: 0xD55C,
+            }))
+        );
+    }
+
+    #[test]
+    fn sync_events_keep_their_toggle_flags() {
+        let sync =
+            FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK | SynchronizeFlags::CAPS_LOCK);
+        assert_eq!(
+            input_event(&sync),
+            Some(InputEvent::Sync(SyncPdu {
+                flags: SyncToggleFlags::NUM_LOCK | SyncToggleFlags::CAPS_LOCK,
             }))
         );
     }
