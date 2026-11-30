@@ -2,7 +2,7 @@
 
 pub mod rfb;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use molcajete_protocol::Status;
 use tokio::sync::mpsc;
@@ -332,15 +332,7 @@ async fn run_session(
                     }
                     Some(ClientEvent::Disconnect) => break Ok(()),
                     Some(ClientEvent::Detached) => {
-                        for keysym in std::mem::take(&mut held.keys) {
-                            rfb_writer.key(keysym, false).await?;
-                        }
-                        let (x, y, mask) = held.pointer;
-                        if mask != 0 {
-                            held.pointer.2 = 0;
-                            rfb_writer.pointer(x, y, 0).await?;
-                        }
-                        display.detach();
+                        detach_client(&mut held, &mut rfb_writer, &mut display).await?;
                     }
                     Some(ClientEvent::Attached(attach))
                         if crate::resume::take_over(writer, &attach).await =>
@@ -372,11 +364,34 @@ async fn run_session(
                 send_frame(&mut display, writer).await?;
             }
             _ = keepalive.tick() => {
-                // A stalled client must not stall the session forever.
-                let ask = requests.retry(looked_at(&display), true);
-                request_update(&mut rfb_writer, &display, ask).await?;
-                writer.push("3.nop;");
-                writer.flush().await?;
+                if !display.is_detached()
+                    && display
+                        .oldest_unacked_age(Instant::now())
+                        .is_some_and(|age| age >= session::CLIENT_ACK_TIMEOUT)
+                {
+                    let unacked = display.unacked_frames();
+                    warn!(
+                        unacked,
+                        timeout_s = session::CLIENT_ACK_TIMEOUT.as_secs(),
+                        "client stopped acknowledging frames; dropping the connection"
+                    );
+                    match crate::resume::detach_current(writer) {
+                        crate::resume::Detach::Detached => {
+                            detach_client(&mut held, &mut rfb_writer, &mut display).await?;
+                        }
+                        crate::resume::Detach::Expired => {
+                            detach_client(&mut held, &mut rfb_writer, &mut display).await?;
+                            break Ok(());
+                        }
+                        crate::resume::Detach::NotResumable => break Ok(()),
+                    }
+                } else {
+                    // A stalled client must not stall the session forever.
+                    let ask = requests.retry(looked_at(&display), true);
+                    request_update(&mut rfb_writer, &display, ask).await?;
+                    writer.push("3.nop;");
+                    writer.flush().await?;
+                }
             }
         }
     };
@@ -385,6 +400,25 @@ async fn run_session(
     let _ = writer.flush().await;
     rfb_task.abort();
     result
+}
+
+/// Releases any keys or pointer buttons the client left pressed and detaches
+/// the display.
+async fn detach_client(
+    held: &mut Held,
+    rfb_writer: &mut rfb::RfbWriter,
+    display: &mut Display,
+) -> anyhow::Result<()> {
+    for keysym in std::mem::take(&mut held.keys) {
+        rfb_writer.key(keysym, false).await?;
+    }
+    let (x, y, mask) = held.pointer;
+    if mask != 0 {
+        held.pointer.2 = 0;
+        rfb_writer.pointer(x, y, 0).await?;
+    }
+    display.detach();
+    Ok(())
 }
 
 /// Keys and buttons the client holds down.

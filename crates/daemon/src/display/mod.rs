@@ -2100,6 +2100,11 @@ impl Display {
         self.clock.unacked() as u32
     }
 
+    /// How long the oldest unacknowledged frame has been waiting, if any.
+    pub fn oldest_unacked_age(&self, now: Instant) -> Option<Duration> {
+        self.clock.oldest_unacked_age(now)
+    }
+
     /// Smoothed time between sending a frame and the client acknowledging it.
     pub fn processing_lag(&self) -> Duration {
         self.clock.lag()

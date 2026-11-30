@@ -114,6 +114,10 @@ const MAX_INBOUND_STREAMS: usize = 64;
 /// otherwise grow until the daemon runs out of memory.
 const MAX_INBOUND_BYTES: usize = 16 * 1024 * 1024;
 
+/// How long the oldest unacknowledged frame may go unanswered before the
+/// client is considered stalled and dropped.
+pub const CLIENT_ACK_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Turns raw client instructions into [`ClientEvent`]s.
 #[derive(Default)]
 pub struct InputDecoder {

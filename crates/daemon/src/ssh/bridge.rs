@@ -13,7 +13,7 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb as VteRgb};
 use molcajete_protocol::{InstructionBuilder, Status};
 use russh::{ChannelMsg, ChannelReadHalf};
 use tokio::sync::mpsc;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::client::{Outgoing, PtySize};
 use super::keys::{self, KeyOptions, Modifiers};
@@ -195,11 +195,32 @@ impl Bridge {
                 }
                 _ = sleep_until(deadline), if deadline.is_some() => {}
                 _ = keepalive.tick() => {
-                    // A stalled client must not freeze the screen forever.
-                    if self.dirty && self.display.unacked_frames() >= MAX_UNACKED_FRAMES {
-                        self.render_frame();
+                    if !self.display.is_detached()
+                        && self
+                            .display
+                            .oldest_unacked_age(Instant::now())
+                            .is_some_and(|age| age >= session::CLIENT_ACK_TIMEOUT)
+                    {
+                        warn!(
+                            unacked = self.display.unacked_frames(),
+                            timeout_s = session::CLIENT_ACK_TIMEOUT.as_secs(),
+                            "client stopped acknowledging frames; dropping the connection"
+                        );
+                        match crate::resume::detach_current(&mut self.writer) {
+                            crate::resume::Detach::Detached => self.detached(),
+                            crate::resume::Detach::Expired => {
+                                self.detached();
+                                break;
+                            }
+                            crate::resume::Detach::NotResumable => break,
+                        }
+                    } else {
+                        // A stalled client must not freeze the screen forever.
+                        if self.dirty && self.display.unacked_frames() >= MAX_UNACKED_FRAMES {
+                            self.render_frame();
+                        }
+                        self.writer.push("3.nop;");
                     }
-                    self.writer.push("3.nop;");
                 }
             }
             self.settle().await?;

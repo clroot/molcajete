@@ -252,3 +252,90 @@ fn the_handshake_decides_whether_a_session_is_held() {
     let long = "k".repeat(MAX_KEY_LEN + 1);
     assert_eq!(wanted("vnc", &params(&[(HANDSHAKE_ARG, &long)])), None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detach_current_drops_the_client_and_lets_a_new_one_reattach() {
+    // Outside a held session: NotResumable.
+    let (_client, _reader, mut writer) = connection().await;
+    assert_eq!(detach_current(&mut writer), Detach::NotResumable);
+    assert!(!writer.is_attached());
+
+    let held = Held::register(
+        "$detach",
+        "ssh",
+        "detach-now".to_owned(),
+        Duration::from_millis(200),
+    );
+    let hub = held.0.clone();
+    let (mut client, reader, mut writer) = connection().await;
+    let session = tokio::spawn(async move {
+        held.run(async {
+            let (mut inputs, _task) = session::spawn_reader(reader);
+            let mut decoder = InputDecoder::default();
+            // Not established yet: NotResumable.
+            assert_eq!(detach_current(&mut writer), Detach::NotResumable);
+            let (_c2, _r2, mut writer) = connection().await;
+            establish(&mut writer);
+            assert_eq!(detach_current(&mut writer), Detach::Detached);
+            assert!(!writer.is_attached());
+
+            // A second client can attach while held, then disconnect.
+            let ins = tokio::time::timeout(Duration::from_secs(5), inputs.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let Some(ClientEvent::Attached(attach)) = decoder.decode(&ins, writer.buffer()) else {
+                panic!("expected Attached event");
+            };
+            assert!(take_over(&mut writer, &attach).await);
+            writer.push(&InstructionBuilder::new("size").arg(1024).finish());
+            writer.flush().await.unwrap();
+
+            // Detaching again lets the grace period expire.
+            assert_eq!(detach_current(&mut writer), Detach::Detached);
+            let ins = tokio::time::timeout(Duration::from_secs(5), inputs.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(ins.opcode, "disconnect");
+        })
+        .await;
+        drop(held);
+    });
+
+    // Wait for establishment, then verify the first socket closes on detach.
+    wait_established("detach-now").await;
+    let mut buf = [0u8; 64];
+    let closed = tokio::time::timeout(Duration::from_secs(5), client.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(closed, 0);
+
+    // Reattach as a new client.
+    let (mut second, reader2, writer2) = connection().await;
+    assert!(hub.attach(reader2, writer2.into_inner(), info(1024)).await);
+    assert_eq!(read_until(&mut second, "size").await.args, ["1024"]);
+
+    session.await.unwrap();
+    assert!(find("ssh", "detach-now").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detach_current_returns_expired_when_max_detached_is_exceeded() {
+    let held = Held::register(
+        "$expired",
+        "ssh",
+        "detach-expired".to_owned(),
+        Duration::from_secs(30),
+    );
+    let (_client, reader, mut writer) = connection().await;
+    held.run(async {
+        let (_inputs, _task) = session::spawn_reader(reader);
+        establish(&mut writer);
+        assert_eq!(detach_current_with_limit(&mut writer, 0), Detach::Expired);
+        assert!(!writer.is_attached());
+    })
+    .await;
+    drop(held);
+}

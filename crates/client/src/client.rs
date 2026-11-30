@@ -268,6 +268,9 @@ pub struct Inner {
     raf_closure: Option<Closure<dyn FnMut(f64)>>,
     timer: Option<(i32, Closure<dyn FnMut()>)>,
     last_received: f64,
+    /// When the last instruction or binary record from the daemon arrived
+    /// (gateway `ping` replies do not count).
+    last_server_received: f64,
     last_nop: f64,
     ping_sent_at: Option<f64>,
     rtt_ms: Option<f64>,
@@ -517,6 +520,7 @@ impl Inner {
                 raf_closure: None,
                 timer: None,
                 last_received: now(),
+                last_server_received: now(),
                 last_nop: now(),
                 ping_sent_at: None,
                 rtt_ms: None,
@@ -715,7 +719,9 @@ impl Inner {
             TunnelHandlers {
                 on_open: Box::new(move || {
                     with_inner(&weak_open, |inner| {
-                        inner.last_received = now();
+                        let t = now();
+                        inner.last_received = t;
+                        inner.last_server_received = t;
                         inner.set_state(State::Waiting);
                     })
                 }),
@@ -731,7 +737,9 @@ impl Inner {
             },
         )?;
         self.tunnel = Some(tunnel);
-        self.last_received = now();
+        let t = now();
+        self.last_received = t;
+        self.last_server_received = t;
         self.keepalive = self.self_ref.upgrade();
         Ok(())
     }
@@ -805,6 +813,9 @@ impl Inner {
         self.free_out_streams.clear();
         self.next_out_stream = 0;
         self.uploads.clear();
+        self.ping_sent_at = None;
+        self.rtt_ms = None;
+        self.unstable = false;
         if self.state != State::Idle {
             self.set_state(State::Disconnected);
         }
@@ -869,7 +880,9 @@ impl Inner {
             BLOB_HEADER_LEN, HEADER_LEN, TAG_BLOB, TAG_INSTRUCTIONS, parse_header,
         };
 
-        self.last_received = now();
+        let now = now();
+        self.last_received = now;
+        self.last_server_received = now;
         let bytes = js_sys::Uint8Array::new(&message);
         let total = bytes.length() as usize;
         self.counters.bytes += total as u64;
@@ -947,6 +960,7 @@ impl Inner {
                     continue;
                 }
                 "required" => {
+                    self.last_server_received = now();
                     let names = js_sys::Array::new();
                     for name in raw.args() {
                         names.push(&JsValue::from_str(name));
@@ -954,7 +968,9 @@ impl Inner {
                     self.emit("required", names.into());
                     continue;
                 }
-                _ => {}
+                _ => {
+                    self.last_server_received = now();
+                }
             }
             match S::decode(&raw) {
                 Ok(ins) => self.handle(ins),
@@ -2325,14 +2341,15 @@ impl Inner {
                         .finish(),
                 );
             }
-            let silence = t - self.last_received;
-            if silence > 15_000.0 {
+            let tunnel_silence = t - self.last_received;
+            let server_silence = t - self.last_server_received;
+            if tunnel_silence > 15_000.0 || server_silence > 15_000.0 {
                 self.emit_error(Status::UPSTREAM_TIMEOUT, "connection timed out");
                 self.emit_interrupted(Status::UPSTREAM_TIMEOUT);
                 self.disconnect_internal(None);
                 return;
             }
-            let unstable = silence > 1_500.0;
+            let unstable = tunnel_silence > 1_500.0 || server_silence > 7_000.0;
             if unstable != self.unstable {
                 self.unstable = unstable;
                 self.emit("unstable", JsValue::from_bool(unstable));
@@ -2434,8 +2451,10 @@ impl Inner {
             self.parser = Some(Parser::new());
         }
         let last = self.last_received;
+        let last_server = self.last_server_received;
         self.receive(text.to_owned());
         self.last_received = last;
+        self.last_server_received = last_server;
     }
 
     // ------------------------------------------------------------------

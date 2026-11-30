@@ -331,12 +331,36 @@ impl<'a> Session<'a> {
                     self.update_display_control();
                     // The last user who joined may have left.
                     self.update_display_suppression().await?;
-                    // A stalled client must not hold back changes forever.
-                    if self.pacer.is_dirty() {
-                        self.send_frame().await?;
+                    if !self.display.is_detached()
+                        && self
+                            .display
+                            .oldest_unacked_age(Instant::now())
+                            .is_some_and(|age| age >= session::CLIENT_ACK_TIMEOUT)
+                    {
+                        warn!(
+                            unacked = self.display.unacked_frames(),
+                            timeout_s = session::CLIENT_ACK_TIMEOUT.as_secs(),
+                            "client stopped acknowledging frames; dropping the connection"
+                        );
+                        match crate::resume::detach_current(self.writer) {
+                            crate::resume::Detach::Detached => {
+                                self.client_detached().await?;
+                                Flow::Continue
+                            }
+                            crate::resume::Detach::Expired => {
+                                self.client_detached().await?;
+                                Flow::End
+                            }
+                            crate::resume::Detach::NotResumable => Flow::End,
+                        }
+                    } else {
+                        // A stalled client must not hold back changes forever.
+                        if self.pacer.is_dirty() {
+                            self.send_frame().await?;
+                        }
+                        self.writer.push("3.nop;");
+                        Flow::Continue
                     }
-                    self.writer.push("3.nop;");
-                    Flow::Continue
                 }
             };
             if self.writer.pending() > 0 {
