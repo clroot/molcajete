@@ -890,7 +890,6 @@ impl<'a> Session<'a> {
     }
 
     async fn client_clipboard(&mut self, text: String) -> anyhow::Result<()> {
-        let text = self.settings.line_endings.apply(&text);
         if let Some(backend) = self.clipboard_backend() {
             backend.set_local_text(text);
         }

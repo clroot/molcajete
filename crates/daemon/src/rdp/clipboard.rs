@@ -5,6 +5,10 @@
 //! records what has to happen ([`Action`]s); the session loop drains them
 //! after each call into the active stage, turns them into channel messages
 //! and forwards remote text to the Guacamole client.
+//!
+//! CLIPRDR's text formats end lines with CRLF, as Windows' clipboard does,
+//! while the browser's clipboard uses LF. The backend converts line breaks
+//! in both directions as [`LineEndings`] says (`normalize-clipboard`).
 
 use ironrdp_cliprdr::Client;
 use ironrdp_cliprdr::backend::CliprdrBackend;
@@ -29,15 +33,101 @@ pub enum Action {
     RemoteText(String),
 }
 
+/// Line breaks of clipboard text, set by `normalize-clipboard` (guacd's
+/// name and values).
+///
+/// CRLF, and a CR or LF on its own, each count as one line break, as in
+/// HTML's newline normalization and in FreeRDP's clipboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LineEndings {
+    /// `preserve`: text passes unchanged in both directions. guacd's
+    /// default.
+    Preserve,
+    /// `unix`: line breaks become LF in both directions.
+    Unix,
+    /// `windows`, the default: line breaks become CRLF for the server, as
+    /// CLIPRDR's text formats have them, and LF for the Guacamole client.
+    #[default]
+    Windows,
+}
+
+impl LineEndings {
+    /// Reads `normalize-clipboard`; a missing or unknown value is the
+    /// default.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("preserve") => Self::Preserve,
+            Some("unix") => Self::Unix,
+            _ => Self::Windows,
+        }
+    }
+
+    /// Text from the Guacamole client, with the line breaks the server
+    /// gets.
+    pub fn for_server(self, text: String) -> String {
+        match self {
+            Self::Preserve => text,
+            Self::Unix => replace_line_breaks(text, "\n"),
+            Self::Windows => replace_line_breaks(text, "\r\n"),
+        }
+    }
+
+    /// Text from the server, with the line breaks the Guacamole client
+    /// gets.
+    pub fn for_client(self, text: String) -> String {
+        match self {
+            Self::Preserve => text,
+            Self::Unix | Self::Windows => replace_line_breaks(text, "\n"),
+        }
+    }
+}
+
+/// Replaces every line break (CRLF, or a CR or LF on its own) with
+/// `line_break`. Text whose line breaks are all `line_break` already comes
+/// back as it is, without a copy.
+fn replace_line_breaks(text: String, line_break: &str) -> String {
+    let mut replaced = String::new();
+    // End of the part of `text` that is in `replaced`; 0 until the first
+    // line break that has to change.
+    let mut copied = 0;
+    let mut next = 0;
+    // CR and LF are ASCII, so every index here is a character boundary.
+    while let Some(offset) = text[next..].find(['\r', '\n']) {
+        let start = next + offset;
+        let end = if text[start..].starts_with("\r\n") {
+            start + 2
+        } else {
+            start + 1
+        };
+        if &text[start..end] != line_break {
+            if copied == 0 {
+                replaced.reserve(text.len());
+            }
+            replaced.push_str(&text[copied..start]);
+            replaced.push_str(line_break);
+            copied = end;
+        }
+        next = end;
+    }
+    if copied == 0 {
+        return text;
+    }
+    replaced.push_str(&text[copied..]);
+    replaced
+}
+
 /// Clipboard backend bridging CLIPRDR and the Guacamole clipboard.
 #[derive(Debug, Default)]
 pub struct GuacClipboard {
-    /// Latest text received from the Guacamole client.
+    /// Latest text received from the Guacamole client, with the line
+    /// breaks the server gets.
     local_text: Option<String>,
     /// Format of the outstanding data request, to decode the response.
     requested: Option<ClipboardFormatId>,
     /// Whether remote clipboard contents may be fetched (`disable-copy`).
     fetch_remote: bool,
+    /// Line breaks of the text in either direction.
+    line_endings: LineEndings,
     /// Whether the channel finished its initialization.
     ready: bool,
     actions: Vec<Action>,
@@ -46,9 +136,10 @@ pub struct GuacClipboard {
 ironrdp_core::impl_as_any!(GuacClipboard);
 
 impl GuacClipboard {
-    pub fn new(fetch_remote: bool) -> Self {
+    pub fn new(fetch_remote: bool, line_endings: LineEndings) -> Self {
         Self {
             fetch_remote,
+            line_endings,
             ..Self::default()
         }
     }
@@ -61,7 +152,7 @@ impl GuacClipboard {
     /// Stores new local text and, once the channel is up, announces it to
     /// the server (which then requests the data when it needs it).
     pub fn set_local_text(&mut self, text: String) {
-        self.local_text = Some(text);
+        self.local_text = Some(self.line_endings.for_server(text));
         if self.ready {
             self.actions.push(Action::Advertise(self.local_formats()));
         }
@@ -141,6 +232,7 @@ impl CliprdrBackend for GuacClipboard {
             response.to_string()
         };
         if let Ok(text) = text {
+            let text = self.line_endings.for_client(text);
             self.actions.push(Action::RemoteText(text));
         }
     }
@@ -182,7 +274,7 @@ mod tests {
 
     #[test]
     fn initialization_advertises_local_text() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         cb.on_request_format_list();
         assert!(matches!(&cb.take_actions()[..], [Action::Advertise(f)] if f.is_empty()));
         cb.set_local_text("hi".into());
@@ -194,7 +286,7 @@ mod tests {
 
     #[test]
     fn local_text_is_advertised_once_ready() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         // Before initialization completes, the text is only stored.
         cb.set_local_text("early".into());
         assert!(cb.take_actions().is_empty());
@@ -205,7 +297,7 @@ mod tests {
 
     #[test]
     fn remote_copy_fetches_text() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         let formats = [ClipboardFormat::new(ClipboardFormatId::CF_TEXT), unicode()];
         cb.on_remote_copy(&formats);
         assert!(matches!(
@@ -224,7 +316,7 @@ mod tests {
 
     #[test]
     fn ansi_text_is_decoded_too() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         cb.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_TEXT)]);
         cb.take_actions();
         cb.on_format_data_response(FormatDataResponse::new_string("plain"));
@@ -233,14 +325,14 @@ mod tests {
 
     #[test]
     fn disable_copy_never_fetches() {
-        let mut cb = GuacClipboard::new(false);
+        let mut cb = GuacClipboard::new(false, LineEndings::default());
         cb.on_remote_copy(&[unicode()]);
         assert!(cb.take_actions().is_empty());
     }
 
     #[test]
     fn data_requests_are_answered_from_local_text() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         cb.on_format_data_request(FormatDataRequest {
             format: ClipboardFormatId::CF_UNICODETEXT,
         });
@@ -257,7 +349,7 @@ mod tests {
 
     #[test]
     fn unrequested_or_failed_responses_are_dropped() {
-        let mut cb = GuacClipboard::new(true);
+        let mut cb = GuacClipboard::new(true, LineEndings::default());
         cb.on_format_data_response(FormatDataResponse::new_unicode_string("x"));
         assert!(cb.take_actions().is_empty());
         cb.on_remote_copy(&[unicode()]);
