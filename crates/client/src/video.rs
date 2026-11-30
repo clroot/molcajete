@@ -69,10 +69,10 @@ pub fn decoder_available() -> bool {
     js_sys::Reflect::has(&js_sys::global(), &"VideoDecoder".into()).unwrap_or(false)
 }
 
-type Pending = Rc<RefCell<VecDeque<ImageSlot>>>;
+type Pending = Rc<RefCell<VecDeque<(ImageSlot, f64)>>>;
 
 fn fail_all(pending: &Pending) {
-    for slot in pending.borrow_mut().drain(..) {
+    for (slot, _) in pending.borrow_mut().drain(..) {
         slot.finish(ImageState::Failed);
     }
 }
@@ -100,9 +100,12 @@ impl VideoStream {
         let output_pending = pending.clone();
         let output_weak = weak.clone();
         let output = Closure::<dyn FnMut(JsValue)>::new(move |frame: JsValue| {
-            let slot = output_pending.borrow_mut().pop_front();
-            match slot {
-                Some(slot) => {
+            let entry = output_pending.borrow_mut().pop_front();
+            let elapsed = entry
+                .as_ref()
+                .map(|(_, submitted)| crate::scope::performance_now() - *submitted);
+            match entry {
+                Some((slot, _)) => {
                     let image = DecodedImage {
                         width: number(&frame, "displayWidth"),
                         height: number(&frame, "displayHeight"),
@@ -122,7 +125,12 @@ impl VideoStream {
                     image.close();
                 }
             }
-            with_inner(&output_weak, |inner| inner.display().process());
+            with_inner(&output_weak, |inner| {
+                if let Some(ms) = elapsed {
+                    inner.display().video_decoded(ms);
+                }
+                inner.display().process();
+            });
         });
 
         let error_pending = pending.clone();
@@ -218,7 +226,10 @@ impl VideoStream {
         set(&init, "data", payload);
         let chunk = JsEncodedVideoChunk::new(&init).map_err(|e| format!("{e:?}"))?;
         let slot = ImageSlot::pending();
-        self.pending.borrow_mut().push_back(slot.clone());
+        let submitted = crate::scope::performance_now();
+        self.pending
+            .borrow_mut()
+            .push_back((slot.clone(), submitted));
         if let Err(err) = self.decoder.decode(chunk.unchecked_ref()) {
             self.pending.borrow_mut().pop_back();
             slot.finish(ImageState::Failed);

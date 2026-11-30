@@ -10,6 +10,8 @@ const forceMainThread = new URLSearchParams(location.search).has('main');
 const forceTextTunnel = new URLSearchParams(location.search).has('text');
 // `?png` does not announce the zstd image type: lossless updates are PNG.
 const forcePngImages = new URLSearchParams(location.search).has('png');
+// `?direct` skips the 2D OffscreenCanvas staging step and uploads directly to WebGL.
+const forceDirectUploads = new URLSearchParams(location.search).has('direct');
 
 type Options = {
   displayRef: RefObject<HTMLDivElement | null>;
@@ -70,6 +72,7 @@ export function useMolcajeteClient({
           worker: forceMainThread ? false : undefined,
           binary: forceTextTunnel ? false : undefined,
           zstd: forcePngImages ? false : undefined,
+          staged: forceDirectUploads ? false : undefined,
           // Usually already running: made by the click that opened the session.
           audioContext: unlockAudio(),
         });

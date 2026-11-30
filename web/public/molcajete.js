@@ -203,11 +203,13 @@ function timezone() {
 export class MolcajeteSession {
   /**
    * @param {HTMLElement} container element the display is placed in
-   * @param {{worker?: boolean, binary?: boolean, zstd?: boolean}} options
+   * @param {{worker?: boolean, binary?: boolean, zstd?: boolean, staged?: boolean}} options
    *   `worker: false` forces main-thread mode; `binary: false` keeps the
    *   tunnel on the Guacamole text protocol instead of offering the gateway
    *   raw image, video and audio data; `zstd: false` does not announce the
    *   zstd image type, so that lossless updates arrive as PNG;
+   *   `staged: false` uploads decoded images straight to WebGL instead of
+   *   staging them through a 2D OffscreenCanvas;
    *   `playback: true` makes a player of session recordings (see `playback`),
    *   which takes no input; `audioContext` is the context audio streams play
    *   in, best created during the click that opened the session so that the
@@ -228,6 +230,7 @@ export class MolcajeteSession {
       session.#zstd = false;
       session.call("set_zstd_images", false);
     }
+    if (options.staged === false) session.call("debug_set_staged_uploads", false);
     return session;
   }
 

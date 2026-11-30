@@ -180,6 +180,30 @@ struct Sample {
     image_decode_ms_avg: Option<f64>,
     #[serde(default)]
     image_decode_ms_max: f64,
+    #[serde(default)]
+    browser_images_per_second: f64,
+    #[serde(default)]
+    browser_image_decode_ms_avg: Option<f64>,
+    #[serde(default)]
+    browser_image_decode_ms_max: f64,
+    #[serde(default)]
+    wasm_images_per_second: f64,
+    #[serde(default)]
+    wasm_image_decode_ms_avg: Option<f64>,
+    #[serde(default)]
+    wasm_image_decode_ms_max: f64,
+    #[serde(default)]
+    video_frames_per_second: f64,
+    #[serde(default)]
+    video_decode_ms_avg: Option<f64>,
+    #[serde(default)]
+    video_decode_ms_max: f64,
+    #[serde(default)]
+    image_uploads_per_second: f64,
+    #[serde(default)]
+    image_upload_ms_avg: Option<f64>,
+    #[serde(default)]
+    image_upload_ms_max: f64,
     /// Time from applying a frame to having drawn it to the canvas. Absent
     /// from older clients, null for a second in which no frame was drawn.
     #[serde(default)]
@@ -256,6 +280,10 @@ pub async fn receive(
     let received = histogram!("molcajete_client_receive_rate_bytes", &labels);
     let frame_receive = histogram!("molcajete_client_frame_receive_seconds", &labels);
     let decode = histogram!("molcajete_client_image_decode_seconds", &labels);
+    let browser_decode = histogram!("molcajete_client_browser_image_decode_seconds", &labels);
+    let wasm_decode = histogram!("molcajete_client_wasm_image_decode_seconds", &labels);
+    let video_decode = histogram!("molcajete_client_video_decode_seconds", &labels);
+    let image_upload = histogram!("molcajete_client_image_upload_seconds", &labels);
     let images = histogram!("molcajete_client_images_ops", &labels);
     let present = histogram!("molcajete_client_frame_present_seconds", &labels);
 
@@ -271,6 +299,30 @@ pub async fn receive(
         if let Some(v) = s.image_decode_ms_avg.filter(|_| s.images_per_second > 0.0) {
             decode.record(ms(v));
             images.record(clean(s.images_per_second));
+        }
+        if let Some(v) = s
+            .browser_image_decode_ms_avg
+            .filter(|_| s.browser_images_per_second > 0.0)
+        {
+            browser_decode.record(ms(v));
+        }
+        if let Some(v) = s
+            .wasm_image_decode_ms_avg
+            .filter(|_| s.wasm_images_per_second > 0.0)
+        {
+            wasm_decode.record(ms(v));
+        }
+        if let Some(v) = s
+            .video_decode_ms_avg
+            .filter(|_| s.video_frames_per_second > 0.0)
+        {
+            video_decode.record(ms(v));
+        }
+        if let Some(v) = s
+            .image_upload_ms_avg
+            .filter(|_| s.image_uploads_per_second > 0.0)
+        {
+            image_upload.record(ms(v));
         }
         if let Some(v) = s.frame_present_ms_avg {
             present.record(ms(v));
@@ -308,6 +360,15 @@ pub async fn receive(
         frame_receive_ms_max = sum.receive_max,
         images_per_s = sum.images / n,
         image_decode_ms_max = sum.decode_max,
+        browser_images_per_s = sum.browser_images / n,
+        browser_decode_ms_max = sum.browser_decode_max,
+        wasm_images_per_s = sum.wasm_images / n,
+        wasm_decode_ms_max = sum.wasm_decode_max,
+        video_fps_avg = sum.video_fps / n,
+        video_decode_ms_avg = (sum.video_decode_n > 0).then(|| sum.video_decode / sum.video_decode_n as f64),
+        video_decode_ms_max = sum.video_decode_max,
+        image_upload_ms_avg = (sum.image_upload_n > 0).then(|| sum.image_upload / sum.image_upload_n as f64),
+        image_upload_ms_max = sum.image_upload_max,
         frame_present_ms_avg = (sum.present_n > 0).then(|| sum.present / sum.present_n as f64),
         frame_present_ms_max = sum.present_max,
         rtt_ms_avg = (sum.rtt_n > 0).then(|| sum.rtt / sum.rtt_n as f64),
@@ -333,6 +394,17 @@ struct Summary {
     receive_max: f64,
     images: f64,
     decode_max: f64,
+    browser_images: f64,
+    browser_decode_max: f64,
+    wasm_images: f64,
+    wasm_decode_max: f64,
+    video_fps: f64,
+    video_decode: f64,
+    video_decode_n: u32,
+    video_decode_max: f64,
+    image_upload: f64,
+    image_upload_n: u32,
+    image_upload_max: f64,
     present: f64,
     present_n: u32,
     present_max: f64,
@@ -359,6 +431,29 @@ impl Summary {
         self.receive_max = self.receive_max.max(clean(s.frame_receive_ms_max));
         self.images += clean(s.images_per_second);
         self.decode_max = self.decode_max.max(clean(s.image_decode_ms_max));
+        self.browser_images += clean(s.browser_images_per_second);
+        self.browser_decode_max = self
+            .browser_decode_max
+            .max(clean(s.browser_image_decode_ms_max));
+        self.wasm_images += clean(s.wasm_images_per_second);
+        self.wasm_decode_max = self.wasm_decode_max.max(clean(s.wasm_image_decode_ms_max));
+        self.video_fps += clean(s.video_frames_per_second);
+        if let Some(v) = s
+            .video_decode_ms_avg
+            .filter(|_| s.video_frames_per_second > 0.0)
+        {
+            self.video_decode += clean(v);
+            self.video_decode_n += 1;
+        }
+        self.video_decode_max = self.video_decode_max.max(clean(s.video_decode_ms_max));
+        if let Some(v) = s
+            .image_upload_ms_avg
+            .filter(|_| s.image_uploads_per_second > 0.0)
+        {
+            self.image_upload += clean(v);
+            self.image_upload_n += 1;
+        }
+        self.image_upload_max = self.image_upload_max.max(clean(s.image_upload_ms_max));
         if let Some(v) = s.frame_present_ms_avg {
             self.present += clean(v);
             self.present_n += 1;
@@ -457,5 +552,67 @@ mod tests {
         }
         assert_eq!((sum.present, sum.present_n), (8.5, 1));
         assert_eq!(sum.present_max, 16.2);
+    }
+
+    #[test]
+    fn split_decode_and_upload_timings_are_optional_and_ignore_idle_seconds() {
+        let old = sample(r#"{"framesPerSecond": 30, "frameLagMs": 1.5}"#);
+        assert_eq!(old.browser_image_decode_ms_avg, None);
+        assert_eq!(old.wasm_image_decode_ms_avg, None);
+        assert_eq!(old.video_decode_ms_avg, None);
+        assert_eq!(old.image_upload_ms_avg, None);
+
+        let idle = sample(
+            r#"{
+                "framesPerSecond": 0,
+                "frameLagMs": 0,
+                "browserImagesPerSecond": 0,
+                "browserImageDecodeMsAvg": 0,
+                "wasmImagesPerSecond": 0,
+                "wasmImageDecodeMsAvg": 0,
+                "videoFramesPerSecond": 0,
+                "videoDecodeMsAvg": 99,
+                "videoDecodeMsMax": 0,
+                "imageUploadsPerSecond": 0,
+                "imageUploadMsAvg": 99,
+                "imageUploadMsMax": 0
+            }"#,
+        );
+        let active = sample(
+            r#"{
+                "framesPerSecond": 30,
+                "frameLagMs": 4,
+                "browserImagesPerSecond": 5,
+                "browserImageDecodeMsAvg": 12.5,
+                "browserImageDecodeMsMax": 30.0,
+                "wasmImagesPerSecond": 20,
+                "wasmImageDecodeMsAvg": 1.2,
+                "wasmImageDecodeMsMax": 3.4,
+                "videoFramesPerSecond": 30,
+                "videoDecodeMsAvg": 8.0,
+                "videoDecodeMsMax": 14.0,
+                "imageUploadsPerSecond": 55,
+                "imageUploadMsAvg": 0.4,
+                "imageUploadMsMax": 2.1
+            }"#,
+        );
+
+        let mut sum = Summary::default();
+        for s in [&old, &idle, &active] {
+            sum.add(s);
+        }
+        assert_eq!(sum.browser_images, 5.0);
+        assert_eq!(sum.browser_decode_max, 30.0);
+        assert_eq!(sum.wasm_images, 20.0);
+        assert_eq!(sum.wasm_decode_max, 3.4);
+        assert_eq!(
+            (sum.video_fps, sum.video_decode, sum.video_decode_n),
+            (30.0, 8.0, 1)
+        );
+        assert_eq!(sum.video_decode_max, 14.0);
+        assert_eq!(
+            (sum.image_upload, sum.image_upload_n, sum.image_upload_max),
+            (0.4, 1, 2.1)
+        );
     }
 }

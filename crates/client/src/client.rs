@@ -1307,6 +1307,12 @@ impl Inner {
                     slot: slot.clone(),
                 });
                 let bytes = B64.decode(data.as_bytes()).unwrap_or_default();
+                if matches!(ins, S::Png { .. })
+                    && (!self.presenting || !crate::image::has_image_decoder())
+                {
+                    slot.finish(ImageState::Ready(QueuedImage::Png(bytes)));
+                    return;
+                }
                 let opaque = crate::image::is_opaque(&bytes, mimetype);
                 let data = js_sys::Uint8Array::from(bytes.as_slice());
                 self.decode_image(data, opaque, mimetype, slot);
@@ -1529,9 +1535,13 @@ impl Inner {
                     slot.finish(ImageState::Ready(QueuedImage::Zstd(data.into_vec())));
                     return;
                 }
-                if mimetype == "image/png" && !self.presenting {
-                    // Seeking: nothing is shown, and decoding here costs a
-                    // fifth of the browser's decoder and staging canvas.
+                if mimetype == "image/png"
+                    && (!self.presenting || !crate::image::has_image_decoder())
+                {
+                    // Seeking skips the browser decoder to avoid staging costs;
+                    // browsers without WebCodecs ImageDecoder (such as Safari)
+                    // also decode PNG directly in wasm instead of falling back
+                    // to Blob + createImageBitmap + 2D staging.
                     slot.finish(ImageState::Ready(QueuedImage::Png(data.into_vec())));
                     return;
                 }
@@ -2540,6 +2550,54 @@ impl Inner {
                     JsValue::from_f64(stats.decode.average_ms()),
                 ),
                 ("imageDecodeMsMax", JsValue::from_f64(stats.decode.max_ms)),
+                (
+                    "browserImagesPerSecond",
+                    JsValue::from_f64(stats.decode_browser.count as f64 / elapsed),
+                ),
+                (
+                    "browserImageDecodeMsAvg",
+                    JsValue::from_f64(stats.decode_browser.average_ms()),
+                ),
+                (
+                    "browserImageDecodeMsMax",
+                    JsValue::from_f64(stats.decode_browser.max_ms),
+                ),
+                (
+                    "wasmImagesPerSecond",
+                    JsValue::from_f64(stats.decode_wasm.count as f64 / elapsed),
+                ),
+                (
+                    "wasmImageDecodeMsAvg",
+                    JsValue::from_f64(stats.decode_wasm.average_ms()),
+                ),
+                (
+                    "wasmImageDecodeMsMax",
+                    JsValue::from_f64(stats.decode_wasm.max_ms),
+                ),
+                (
+                    "videoFramesPerSecond",
+                    JsValue::from_f64(stats.video_decode.count as f64 / elapsed),
+                ),
+                (
+                    "videoDecodeMsAvg",
+                    JsValue::from_f64(stats.video_decode.average_ms()),
+                ),
+                (
+                    "videoDecodeMsMax",
+                    JsValue::from_f64(stats.video_decode.max_ms),
+                ),
+                (
+                    "imageUploadsPerSecond",
+                    JsValue::from_f64(stats.image_upload.count as f64 / elapsed),
+                ),
+                (
+                    "imageUploadMsAvg",
+                    JsValue::from_f64(stats.image_upload.average_ms()),
+                ),
+                (
+                    "imageUploadMsMax",
+                    JsValue::from_f64(stats.image_upload.max_ms),
+                ),
                 // No frame was drawn to the canvas in this second: no value.
                 (
                     "framePresentMsAvg",
