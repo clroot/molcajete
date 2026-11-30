@@ -179,6 +179,38 @@ for (const mode of ["worker", "main"]) {
     `${mode}: Ctrl is let go for a key that does not report it`,
   );
 
+  // A page can be hidden while the input sink keeps its focus, and its keys
+  // held then are let go as on blur. Headless Chromium stays visible, so the
+  // page reports `hidden` itself.
+  const hide = (hidden) =>
+    page.evaluate((h) => {
+      if (h) {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      } else {
+        delete document.visibilityState;
+        delete document.hidden;
+      }
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  assert.deepEqual(
+    await sent(async () => {
+      await key("rawKeyDown", "Shift", "ShiftLeft", 8);
+      await hide(true);
+    }),
+    ["65505 down", "65505 up"],
+    `${mode}: a held key is let go when the page is hidden`,
+  );
+  assert.equal(
+    await page.evaluate(() => document.activeElement.className),
+    "guac-input-sink",
+    `${mode}: the input sink kept its focus`,
+  );
+  await hide(false);
+  // Shift's own `keyup`, once the page is shown again.
+  await sent(() => key("keyUp", "Shift", "ShiftLeft"));
+  assert.deepEqual(await sent(() => press("a", "KeyA")), typed("a"), `${mode}: nothing is held after the page is shown`);
+
   // Remote composition: every key goes out as it is pressed.
   await remote(true);
   assert.equal(await page.evaluate(() => document.querySelector("textarea").readOnly), true);
