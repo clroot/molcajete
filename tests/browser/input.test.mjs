@@ -326,15 +326,22 @@ for (const mode of ["worker", "main"]) {
   );
   assert.deepEqual(await held(), { ctrl: "off", alt: "off" });
   // Text from an on-screen keyboard: the modifier goes with its first character.
-  await hold("ctrl", "once");
   assert.deepEqual(
-    await sent(() => cdp.send("Input.insertText", { text: "ab" })),
-    [...typed("a"), `${CTRL} up`, ...typed("b")],
+    await sent(async () => {
+      await hold("ctrl", "once");
+      await cdp.send("Input.insertText", { text: "ab" });
+    }),
+    [`${CTRL} down`, ...typed("a"), `${CTRL} up`, ...typed("b")],
     `${mode}: Ctrl applies to the first character of typed text`,
   );
   // A key of the bar takes the held modifier with it as well.
-  await hold("ctrl", "once");
-  assert.deepEqual(await sent(() => pressKey(TAB)), [...tap(TAB), `${CTRL} up`]);
+  assert.deepEqual(
+    await sent(async () => {
+      await hold("ctrl", "once");
+      await pressKey(TAB);
+    }),
+    [`${CTRL} down`, ...tap(TAB), `${CTRL} up`],
+  );
   // A locked modifier stays down until it is turned off.
   assert.deepEqual(await sent(() => hold("alt", "once")), [`${ALT} down`]);
   assert.deepEqual(await sent(() => hold("alt", "locked")), [], `${mode}: locking sends nothing more`);
