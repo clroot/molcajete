@@ -11,8 +11,20 @@ import {formatStats, type SessionStats} from './client';
 import {terminalKeys} from './terminal';
 
 const styles = stylex.create({
-  topLeft: {position: 'fixed', top: 8, left: 8, pointerEvents: 'none', whiteSpace: 'pre'},
-  topCenter: {position: 'fixed', top: 8, left: '50%', transform: 'translateX(-50%)', pointerEvents: 'none'},
+  topLeft: {
+    position: 'fixed',
+    top: 'calc(env(safe-area-inset-top, 0px) + 8px)',
+    left: 8,
+    pointerEvents: 'none',
+    whiteSpace: 'pre',
+  },
+  topCenter: {
+    position: 'fixed',
+    top: 'calc(env(safe-area-inset-top, 0px) + 8px)',
+    left: '50%',
+    transform: 'translateX(-50%)',
+    pointerEvents: 'none',
+  },
   bottomCenter: {
     position: 'fixed',
     bottom: 8,
@@ -20,7 +32,12 @@ const styles = stylex.create({
     transform: 'translateX(-50%)',
     pointerEvents: 'none',
   },
-  topRight: {position: 'fixed', top: 8, right: 8, pointerEvents: 'none'},
+  topRight: {
+    position: 'fixed',
+    top: 'calc(env(safe-area-inset-top, 0px) + 8px)',
+    right: 8,
+    pointerEvents: 'none',
+  },
   bottomLeft: {
     position: 'fixed',
     bottom: 8,

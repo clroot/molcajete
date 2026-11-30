@@ -26,6 +26,7 @@ import SessionMenuButton from './SessionMenuButton';
 import SessionKeyBar from './SessionKeyBar';
 import {isKeyboardOpen, showsDesktopKeyBar, showsKeyBar} from './keyBar';
 import {useVisibleFrame} from './useVisibleFrame';
+import {useSessionSurface} from './useSessionSurface';
 import SessionGuide from './SessionGuide';
 import {readPreference, writePreference} from './storage';
 import {
@@ -56,6 +57,7 @@ const styles = stylex.create({
   frame: {
     position: 'fixed',
     inset: 0,
+    paddingTop: 'env(safe-area-inset-top, 0px)',
     display: 'flex',
     flexDirection: 'column',
     backgroundColor: 'black',
@@ -91,6 +93,7 @@ type Props = {
 };
 
 export default function SessionPage({connectionId, ticket, connection, onSwitchClient}: Props) {
+  useSessionSurface();
   const displayRef = useRef<HTMLDivElement>(null);
   const [session, dispatch] = useSessionEvents();
   const [files, dispatchFiles] = useFiles();

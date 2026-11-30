@@ -15,6 +15,7 @@ import {href, navigate} from '../route';
 import {sessionsApi} from '../activity/api';
 import type {SessionEvent} from './client';
 import {useSessionEvents} from './useSessionEvents';
+import {useSessionSurface} from './useSessionSurface';
 import {useMolcajeteClient} from './useMolcajeteClient';
 import {useMenuShortcut} from './useMenuShortcut';
 import StatusOverlay from './StatusOverlay';
@@ -24,7 +25,15 @@ import {CornerBadges, RecordingBadge} from './SessionBadges';
 import {REFRESH_MS, sharingApi} from './sharing';
 
 const styles = stylex.create({
-  display: {position: 'fixed', inset: 0, backgroundColor: 'black', overflow: 'hidden'},
+  frame: {
+    position: 'fixed',
+    inset: 0,
+    paddingTop: 'env(safe-area-inset-top, 0px)',
+    display: 'flex',
+    flexDirection: 'column',
+    backgroundColor: 'black',
+  },
+  display: {position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'hidden'},
 });
 
 /** A share link's token, or the tunnel id of the session an administrator watches. */
@@ -116,6 +125,7 @@ function useRecordingNotice(isRecorded: boolean) {
 }
 
 export default function JoinedSessionPage({kind, id}: JoinTarget) {
+  useSessionSurface();
   const displayRef = useRef<HTMLDivElement>(null);
   const [session, dispatch] = useSessionEvents();
   const joined = useJoined({kind, id});
@@ -183,7 +193,9 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
 
   return (
     <>
-      <div ref={displayRef} {...stylex.props(styles.display)} />
+      <div {...stylex.props(styles.frame)}>
+        <div ref={displayRef} {...stylex.props(styles.display)} />
+      </div>
       {status.kind !== 'connected' && (
         <StatusOverlay
           status={status}
