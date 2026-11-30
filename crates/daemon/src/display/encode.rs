@@ -33,7 +33,7 @@ pub fn solid_color(region: &Region) -> Option<[u8; 4]> {
 
 /// Builds a palette (RGB triplets) and the index image, or `None` when the
 /// region has more than 256 colours.
-fn palettize(region: &Region) -> Option<(Vec<u8>, Vec<u8>)> {
+pub(super) fn palettize(region: &Region) -> Option<(Vec<u8>, Vec<u8>)> {
     // Open-addressed table of the colours seen so far. Anti-aliased text
     // changes colour at nearly every pixel, so the lookup has to be cheap.
     const SLOTS: usize = 1024;
@@ -97,48 +97,103 @@ pub fn encode_png_with(
     region: &Region,
     compression: png::DeflateCompression,
 ) -> Result<Vec<u8>, png::EncodingError> {
-    let mut out = Vec::with_capacity(region.rgba.len() / 4);
-    let mut encoder = png::Encoder::new(&mut out, region.width, region.height);
-    encoder.set_deflate_compression(compression);
-    let opaque = super::is_opaque(region.rgba);
-    if !opaque {
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_filter(png::Filter::Adaptive);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(region.rgba)?;
-        writer.finish()?;
-        return Ok(out);
+    if !super::is_opaque(region.rgba) {
+        return encode_png_rgba_with(region, compression);
     }
     if let Some((palette, indices)) = palettize(region) {
-        let colors = palette.len() / 3;
-        let bits: u8 = match colors {
-            0..=2 => 1,
-            3..=4 => 2,
-            5..=16 => 4,
-            _ => 8,
-        };
-        encoder.set_color(png::ColorType::Indexed);
-        encoder.set_depth(match bits {
-            1 => png::BitDepth::One,
-            2 => png::BitDepth::Two,
-            4 => png::BitDepth::Four,
-            _ => png::BitDepth::Eight,
-        });
-        encoder.set_palette(palette);
-        // Filtering rarely helps palette data and costs time.
-        encoder.set_filter(png::Filter::NoFilter);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(&pack_indices(&indices, region.width, region.height, bits))?;
-        writer.finish()?;
+        encode_png_indexed_with(region.width, region.height, &palette, &indices, compression)
     } else {
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_filter(png::Filter::Adaptive);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(&rgb_of(region))?;
-        writer.finish()?;
+        encode_png_rgb_with(region, compression)
     }
+}
+
+pub(super) fn encode_png_rgba(region: &Region) -> Result<Vec<u8>, png::EncodingError> {
+    encode_png_rgba_with(region, PNG_COMPRESSION)
+}
+
+pub(super) fn encode_png_indexed(
+    width: u32,
+    height: u32,
+    palette: &[u8],
+    indices: &[u8],
+) -> Result<Vec<u8>, png::EncodingError> {
+    encode_png_indexed_with(width, height, palette, indices, PNG_COMPRESSION)
+}
+
+pub(super) fn encode_png_rgb(region: &Region) -> Result<Vec<u8>, png::EncodingError> {
+    encode_png_rgb_with(region, PNG_COMPRESSION)
+}
+
+fn png_encoder<'a>(
+    out: &'a mut Vec<u8>,
+    width: u32,
+    height: u32,
+    compression: png::DeflateCompression,
+) -> png::Encoder<'a, &'a mut Vec<u8>> {
+    let mut encoder = png::Encoder::new(out, width, height);
+    encoder.set_deflate_compression(compression);
+    encoder
+}
+
+fn encode_png_rgba_with(
+    region: &Region,
+    compression: png::DeflateCompression,
+) -> Result<Vec<u8>, png::EncodingError> {
+    let mut out = Vec::with_capacity(region.rgba.len() / 4);
+    let mut encoder = png_encoder(&mut out, region.width, region.height, compression);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_filter(png::Filter::Adaptive);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(region.rgba)?;
+    writer.finish()?;
+    Ok(out)
+}
+
+fn encode_png_indexed_with(
+    width: u32,
+    height: u32,
+    palette: &[u8],
+    indices: &[u8],
+    compression: png::DeflateCompression,
+) -> Result<Vec<u8>, png::EncodingError> {
+    let colors = palette.len() / 3;
+    let bits: u8 = match colors {
+        0..=2 => 1,
+        3..=4 => 2,
+        5..=16 => 4,
+        _ => 8,
+    };
+    let mut out = Vec::with_capacity((width as usize * height as usize) / 2);
+    let mut encoder = png_encoder(&mut out, width, height, compression);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_depth(match bits {
+        1 => png::BitDepth::One,
+        2 => png::BitDepth::Two,
+        4 => png::BitDepth::Four,
+        _ => png::BitDepth::Eight,
+    });
+    encoder.set_palette(palette);
+    // Filtering rarely helps palette data and costs time.
+    encoder.set_filter(png::Filter::NoFilter);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&pack_indices(indices, width, height, bits))?;
+    writer.finish()?;
+    Ok(out)
+}
+
+fn encode_png_rgb_with(
+    region: &Region,
+    compression: png::DeflateCompression,
+) -> Result<Vec<u8>, png::EncodingError> {
+    let mut out = Vec::with_capacity(region.rgba.len() / 4);
+    let mut encoder = png_encoder(&mut out, region.width, region.height, compression);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_filter(png::Filter::Adaptive);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&rgb_of(region))?;
+    writer.finish()?;
     Ok(out)
 }
 
@@ -168,7 +223,7 @@ const FLAT_ROW_STEP: usize = 4;
 
 /// Whether an RGB region looks like screen content rather than a
 /// photograph.
-fn is_flat(region: &Region) -> bool {
+pub(super) fn is_flat(region: &Region) -> bool {
     let row = region.width as usize * 4;
     let (mut same, mut pairs) = (0usize, 0usize);
     for line in region.rgba.chunks_exact(row).step_by(FLAT_ROW_STEP) {
@@ -195,29 +250,58 @@ impl ZstdEncoder {
     /// Encodes an opaque region, or returns `None` where PNG is the better
     /// choice: for a photograph ([`FLAT_SHARE`]) and for a size the format
     /// cannot carry. A region of up to 256 colours is always encoded.
+    #[cfg(test)]
     pub fn encode(&mut self, region: &Region) -> Option<Vec<u8>> {
         if !zimage::fits(region.width, region.height) {
             return None;
         }
-        let mut out = Vec::with_capacity(region.rgba.len() / 16 + 64);
-        let raw = if let Some((palette, indices)) = palettize(region) {
-            zimage::write_header(&mut out, region.width, region.height, Some(&palette));
-            let bits = zimage::index_bits(palette.len() / 3);
-            pack_indices(&indices, region.width, region.height, bits)
+        if let Some((palette, indices)) = palettize(region) {
+            self.encode_indexed(region.width, region.height, &palette, &indices)
         } else if is_flat(region) {
-            zimage::write_header(&mut out, region.width, region.height, None);
-            rgb_of(region)
+            self.encode_rgb(region)
         } else {
+            None
+        }
+    }
+
+    pub(super) fn encode_indexed(
+        &mut self,
+        width: u32,
+        height: u32,
+        palette: &[u8],
+        indices: &[u8],
+    ) -> Option<Vec<u8>> {
+        if !zimage::fits(width, height) {
             return None;
-        };
+        }
+        let bits = zimage::index_bits(palette.len() / 3);
+        let raw = pack_indices(indices, width, height, bits);
+        let mut out = Vec::with_capacity(raw.len() / 4 + palette.len() + 64);
+        zimage::write_header(&mut out, width, height, Some(palette));
+        self.compress_frame(&mut out, &raw)?;
+        Some(out)
+    }
+
+    pub(super) fn encode_rgb(&mut self, region: &Region) -> Option<Vec<u8>> {
+        if !zimage::fits(region.width, region.height) {
+            return None;
+        }
+        let raw = rgb_of(region);
+        let mut out = Vec::with_capacity(region.rgba.len() / 16 + 64);
+        zimage::write_header(&mut out, region.width, region.height, None);
+        self.compress_frame(&mut out, &raw)?;
+        Some(out)
+    }
+
+    fn compress_frame(&mut self, out: &mut Vec<u8>, raw: &[u8]) -> Option<()> {
         let header = out.len();
         out.resize(header + zstd::zstd_safe::compress_bound(raw.len()), 0);
         let written = self
             .context
-            .compress_to_buffer(&raw, &mut out[header..])
+            .compress_to_buffer(raw, &mut out[header..])
             .ok()?;
         out.truncate(header + written);
-        Some(out)
+        Some(())
     }
 }
 

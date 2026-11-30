@@ -89,6 +89,15 @@ const HASH_B: u64 = 0x9e37_79b9_7f4a_7c15;
 const HOT: f32 = 3.0;
 /// Heat below which lossy areas are re-sent losslessly.
 const COOL: f32 = 0.25;
+/// Smallest busy area sent as JPEG while changing repeatedly.
+const HOT_JPEG_MIN_PIXELS: u64 = 128 * 128;
+/// Smallest freshly updated non-flat area sent as JPEG (refined losslessly
+/// once calm): avoids slow PNG compression and large transfers on repaints
+/// such as menus over textured or photographic backgrounds.
+const COLD_JPEG_MIN_PIXELS: u64 = 256 * 256;
+/// Single rectangles larger than this are split into horizontal strips so
+/// that full-screen repaints encode side by side on the thread pool.
+const MAX_ENCODE_PIXELS: u64 = 512 * 1024;
 /// Lossy areas are re-sent in images of at most this many tiles per side,
 /// which are encoded side by side.
 const REFINE_BLOCK_TILES: u32 = 8;
@@ -1024,14 +1033,14 @@ impl Display {
                 }
             }
         }
-        stats.add(self.emit_rects(rects, out));
-        for (motion, sent) in self.motion.iter_mut().zip(sent_tiles) {
+        stats.add(self.emit_rects(rects, out, true));
+        for (motion, &sent) in self.motion.iter_mut().zip(&sent_tiles) {
             if sent {
                 *motion += 1.0;
             }
         }
         phase_done(&mut self.metrics, Phase::Pixels);
-        stats.add(self.refine_lossy(out));
+        stats.add(self.refine_lossy(out, &sent_tiles));
         phase_done(&mut self.metrics, Phase::Refine);
         self.frame_bytes += stats.bytes;
         self.frame_images += stats.images;
@@ -1677,7 +1686,7 @@ impl Display {
     /// Adjacent tiles go out as one image: an area that was busy as a whole
     /// (a video that stopped) cools down as a whole, and one image per tile
     /// of it would be thousands, encoded one after the other.
-    fn refine_lossy(&mut self, out: &mut Output) -> FlushStats {
+    fn refine_lossy(&mut self, out: &mut Output, skip: &[bool]) -> FlushStats {
         if self.lossless {
             return FlushStats::default();
         }
@@ -1686,7 +1695,7 @@ impl Display {
         'tiles: for ty in 0..self.tile_rows {
             for tx in 0..self.tile_cols {
                 let i = (ty * self.tile_cols + tx) as usize;
-                if !self.lossy[i] || self.heat[i] > COOL || self.tile_in_video(tx, ty) {
+                if skip[i] || !self.lossy[i] || self.heat[i] > COOL || self.tile_in_video(tx, ty) {
                     continue;
                 }
                 if pixels >= REFINE_PIXELS_PER_FLUSH {
@@ -1725,34 +1734,46 @@ impl Display {
             })
             .collect();
         // Cool areas are below the heat of a lossy encoding.
-        self.emit_rects(rects, out)
+        self.emit_rects(rects, out, false)
     }
 
     /// Sends `rects` of the framebuffer, in this order, and records them in
     /// the mirror.
     ///
+    /// Oversized rectangles are split into horizontal strips so that a
+    /// full-screen repaint encodes across the pool rather than on one thread.
     /// The rectangles are encoded side by side on the encoding pool: that
     /// reads only the framebuffer. Writing the instructions and updating
     /// the mirror then happen here, one rectangle after the other in the
     /// original order, so the output is the same as encoding them one by
     /// one.
-    fn emit_rects(&mut self, rects: Vec<Rect>, out: &mut Output) -> FlushStats {
-        let jobs: Vec<(Rect, bool)> = rects
-            .into_iter()
-            .map(|rect| rect.clip(self.width, self.height))
-            .filter(|rect| !rect.is_empty())
-            .map(|rect| {
-                // JPEG only for large, busy, colourful, opaque areas (the
-                // last two are up to the encoding).
-                let jpeg = !self.lossless
-                    && self.formats.jpeg
-                    && rect.area() >= 128 * 128
-                    && self.average_heat(&rect) >= HOT;
-                (rect, jpeg)
-            })
-            .collect();
+    fn emit_rects(&mut self, rects: Vec<Rect>, out: &mut Output, allow_lossy: bool) -> FlushStats {
+        let mut jobs: Vec<(Rect, JpegPolicy)> = Vec::with_capacity(rects.len());
+        for rect in rects {
+            let rect = rect.clip(self.width, self.height);
+            if rect.is_empty() {
+                continue;
+            }
+            for strip in split_large_rect(rect) {
+                let jpeg = if !allow_lossy || self.lossless || !self.formats.jpeg {
+                    JpegPolicy::Off
+                } else {
+                    let area = strip.area();
+                    let heat = self.average_heat(&strip);
+                    if area >= HOT_JPEG_MIN_PIXELS && heat >= HOT {
+                        JpegPolicy::Hot
+                    } else if area >= COLD_JPEG_MIN_PIXELS && heat > COOL {
+                        JpegPolicy::NonFlat
+                    } else {
+                        JpegPolicy::Off
+                    }
+                };
+                jobs.push((strip, jpeg));
+            }
+        }
         let (pixels, width, zstd) = (&self.pixels[..], self.width, self.zstd);
-        let encode = |&(rect, jpeg): &(Rect, bool)| encode_rect(pixels, width, rect, jpeg, zstd);
+        let encode =
+            |&(rect, jpeg): &(Rect, JpegPolicy)| encode_rect(pixels, width, rect, jpeg, zstd);
         let encoded: Vec<EncodedRect> = match self.pool {
             Some(pool) if jobs.len() > 1 => pool.install(|| jobs.par_iter().map(encode).collect()),
             _ => self.on_pool(|| jobs.iter().map(encode).collect()),
@@ -2212,11 +2233,41 @@ fn extract(buf: &[u8], width: u32, rect: &Rect) -> Vec<u8> {
     data
 }
 
+/// When a rectangle may be encoded as JPEG.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JpegPolicy {
+    Off,
+    /// Busy areas: JPEG whenever opaque and more than 256 sampled colours.
+    Hot,
+    /// Freshly updated large areas: JPEG only when opaque, >256 colours and
+    /// not flat screen content (`encode::is_flat`).
+    NonFlat,
+}
+
+/// Splits rectangles above [`MAX_ENCODE_PIXELS`] into balanced horizontal
+/// strips so that large single-rect repaints encode in parallel.
+fn split_large_rect(rect: Rect) -> Vec<Rect> {
+    if rect.area() <= MAX_ENCODE_PIXELS || rect.h <= 1 {
+        return vec![rect];
+    }
+    let strips = rect.area().div_ceil(MAX_ENCODE_PIXELS).min(rect.h as u64) as u32;
+    let base = rect.h / strips;
+    let extra = rect.h % strips;
+    let mut out = Vec::with_capacity(strips as usize);
+    let mut y = rect.y;
+    for i in 0..strips {
+        let h = base + u32::from(i < extra);
+        out.push(Rect::new(rect.x, y, rect.w, h));
+        y += h;
+    }
+    out
+}
+
 /// Encodes `rect` of the framebuffer `pixels` (`width` pixels wide): as a
-/// fill if it is one opaque colour, as JPEG if `jpeg` allows it and it is
-/// opaque and colourful, otherwise losslessly. Reads nothing else, so that
-/// the rectangles of a frame can be encoded on several threads.
-fn encode_rect(pixels: &[u8], width: u32, rect: Rect, jpeg: bool, zstd: bool) -> EncodedRect {
+/// fill if it is one opaque colour, as JPEG when `jpeg` allows it and the
+/// content fits, otherwise losslessly. Reads nothing else, so that the
+/// rectangles of a frame can be encoded on several threads.
+fn encode_rect(pixels: &[u8], width: u32, rect: Rect, jpeg: JpegPolicy, zstd: bool) -> EncodedRect {
     let data = extract(pixels, width, &rect);
     let opaque = is_opaque(&data);
     let mut images = Vec::new();
@@ -2230,25 +2281,29 @@ fn encode_rect(pixels: &[u8], width: u32, rect: Rect, jpeg: bool, zstd: bool) ->
             && color[3] == 255
         {
             Content::Fill(color)
-        } else if jpeg
+        } else if jpeg == JpegPolicy::Hot
             && opaque
             && encode::color_complexity(&region) > 256
-            && let Some(bytes) = encode_image(ImageKind::Jpeg, &region, &mut images)
+            && let Some(bytes) = encode_jpeg(&region, &mut images)
         {
             Content::Image {
                 mimetype: "image/jpeg",
                 bytes,
                 lossy: true,
             }
-        } else if let Some((mimetype, bytes)) = encode_lossless(&region, opaque, zstd, &mut images)
-        {
-            Content::Image {
-                mimetype,
-                bytes,
-                lossy: false,
+        } else if !opaque {
+            match timed_image(ImageKind::Png, &mut images, || {
+                encode::encode_png_rgba(&region).ok()
+            }) {
+                Some(bytes) => Content::Image {
+                    mimetype: "image/png",
+                    bytes,
+                    lossy: false,
+                },
+                None => Content::Failed,
             }
         } else {
-            Content::Failed
+            encode_opaque(&region, jpeg, zstd, &mut images)
         }
     };
     EncodedRect {
@@ -2260,38 +2315,88 @@ fn encode_rect(pixels: &[u8], width: u32, rect: Rect, jpeg: bool, zstd: bool) ->
     }
 }
 
-/// Encodes `region` (timed, recorded in `images`), returning the bytes.
-fn encode_image(
+fn timed_image(
     kind: ImageKind,
-    region: &Region,
     images: &mut Vec<EncodedImage>,
+    f: impl FnOnce() -> Option<Vec<u8>>,
 ) -> Option<Vec<u8>> {
-    let (bytes, elapsed) = timed(|| match kind {
-        ImageKind::Png => encode::encode_png(region).ok(),
-        ImageKind::Jpeg => encode::encode_jpeg(region, 80).ok(),
-        ImageKind::Zstd => pool::with_zstd(|z| z.encode(region)),
-    });
+    let (bytes, elapsed) = timed(f);
     let bytes = bytes?;
     images.push((kind, elapsed, bytes.len()));
     Some(bytes)
 }
 
-/// Encodes `region` losslessly, returning the mimetype and the bytes: a
-/// zstd image if `zstd` images are sent, the region is opaque (the format
-/// has no alpha) and the encoder takes it, otherwise PNG.
-fn encode_lossless(
+fn encode_jpeg(region: &Region, images: &mut Vec<EncodedImage>) -> Option<Vec<u8>> {
+    timed_image(ImageKind::Jpeg, images, || {
+        encode::encode_jpeg(region, 80).ok()
+    })
+}
+
+/// Encodes an opaque region that did not take the hot-JPEG path, scanning
+/// for a palette and flatness at most once.
+fn encode_opaque(
     region: &Region,
-    opaque: bool,
+    jpeg: JpegPolicy,
     zstd: bool,
     images: &mut Vec<EncodedImage>,
-) -> Option<(&'static str, Vec<u8>)> {
-    if zstd
-        && opaque
-        && let Some(bytes) = encode_image(ImageKind::Zstd, region, images)
-    {
-        return Some((zimage::MIMETYPE, bytes));
+) -> Content {
+    let zstd_fits = zstd && zimage::fits(region.width, region.height);
+    if let Some((palette, indices)) = encode::palettize(region) {
+        if zstd_fits
+            && let Some(bytes) = timed_image(ImageKind::Zstd, images, || {
+                pool::with_zstd(|z| {
+                    z.encode_indexed(region.width, region.height, &palette, &indices)
+                })
+            })
+        {
+            return Content::Image {
+                mimetype: zimage::MIMETYPE,
+                bytes,
+                lossy: false,
+            };
+        }
+        return match timed_image(ImageKind::Png, images, || {
+            encode::encode_png_indexed(region.width, region.height, &palette, &indices).ok()
+        }) {
+            Some(bytes) => Content::Image {
+                mimetype: "image/png",
+                bytes,
+                lossy: false,
+            },
+            None => Content::Failed,
+        };
     }
-    encode_image(ImageKind::Png, region, images).map(|bytes| ("image/png", bytes))
+    if encode::is_flat(region) {
+        if zstd_fits
+            && let Some(bytes) = timed_image(ImageKind::Zstd, images, || {
+                pool::with_zstd(|z| z.encode_rgb(region))
+            })
+        {
+            return Content::Image {
+                mimetype: zimage::MIMETYPE,
+                bytes,
+                lossy: false,
+            };
+        }
+    } else if jpeg == JpegPolicy::NonFlat
+        && let Some(bytes) = encode_jpeg(region, images)
+    {
+        return Content::Image {
+            mimetype: "image/jpeg",
+            bytes,
+            lossy: true,
+        };
+    }
+    match timed_image(ImageKind::Png, images, || {
+        encode::encode_png_rgb(region).ok()
+    }) {
+        Some(bytes) => Content::Image {
+            mimetype: "image/png",
+            bytes,
+            lossy: false,
+        },
+        None => Content::Failed,
+    }
 }
 
 /// Merges `TILE`-aligned blocks (sorted by row, then column) into rectangles:
