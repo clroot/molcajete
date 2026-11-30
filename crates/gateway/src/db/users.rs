@@ -369,6 +369,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_user_update_waits_for_another_writer() {
+        let (db, _dir) = super::super::tests::sqlite().await;
+        let bob = db.create_user(new_user("bob", Role::User)).await.unwrap();
+        let mut writer = db.pool.begin().await.unwrap();
+        query!(
+            db,
+            "UPDATE molcajete_user SET username = 'robert' WHERE user_id = ?"
+        )
+        .bind(&bob.id)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+
+        let update = db.update_user(
+            &bob.id,
+            UserUpdate {
+                disabled: Some(true),
+                ..Default::default()
+            },
+        );
+        tokio::pin!(update);
+        if let Ok(result) =
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut update).await
+        {
+            panic!("update finished while the writer held the lock: {result:?}");
+        }
+        writer.commit().await.unwrap();
+        let updated = update.await.unwrap();
+        assert_eq!(updated.username, "robert");
+        assert!(updated.disabled);
+    }
+
+    #[tokio::test]
     async fn user_lifecycle() {
         for (db, _dir) in every_backend().await {
             let name = db.dialect().name();
