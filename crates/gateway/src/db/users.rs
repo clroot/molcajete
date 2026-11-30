@@ -7,7 +7,7 @@ use sqlx::Row as _;
 use sqlx::any::AnyRow;
 
 use super::grants::Principal;
-use super::{Database, DbError, DbResult, now_millis, query};
+use super::{Database, DbError, DbResult, Dialect, now_millis, query};
 
 /// What a user may do, from least to most. Stored per user and per group;
 /// a user's effective role is the highest of their own and their groups'.
@@ -222,17 +222,21 @@ impl Database {
     /// Fails with [`DbError::LastAdmin`] when the change would leave no
     /// enabled administrator.
     pub async fn update_user(&self, id: &str, update: UserUpdate<'_>) -> DbResult<User> {
-        let current = self.user(id).await?;
-        let mut tx = self.pool.begin().await?;
+        // Reserve the SQLite write lock before count_admins takes a read lock.
+        let mut tx = match self.dialect {
+            Dialect::Sqlite => self.pool.begin_with("BEGIN IMMEDIATE").await?,
+            _ => self.pool.begin().await?,
+        };
         let admins = self.count_admins(&mut tx).await?;
         let result = query!(
             self,
-            "UPDATE molcajete_user SET username = ?, role = ?, disabled = ?, updated_at = ? \
+            "UPDATE molcajete_user SET username = COALESCE(?, username), role = COALESCE(?, role), \
+             disabled = COALESCE(?, disabled), updated_at = ? \
              WHERE user_id = ?"
         )
-        .bind(update.username.unwrap_or(&current.username))
-        .bind(update.role.unwrap_or(current.role).as_str())
-        .bind(i64::from(update.disabled.unwrap_or(current.disabled)))
+        .bind(update.username)
+        .bind(update.role.map(Role::as_str))
+        .bind(update.disabled.map(i64::from))
         .bind(now_millis())
         .bind(id)
         .execute(&mut *tx)
@@ -362,6 +366,39 @@ mod tests {
             assert_eq!(Role::from_db(role.as_str()), role);
         }
         assert_eq!(Role::from_db("superuser"), Role::User);
+    }
+
+    #[tokio::test]
+    async fn sqlite_user_update_waits_for_another_writer() {
+        let (db, _dir) = super::super::tests::sqlite().await;
+        let bob = db.create_user(new_user("bob", Role::User)).await.unwrap();
+        let mut writer = db.pool.begin().await.unwrap();
+        query!(
+            db,
+            "UPDATE molcajete_user SET username = 'robert' WHERE user_id = ?"
+        )
+        .bind(&bob.id)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+
+        let update = db.update_user(
+            &bob.id,
+            UserUpdate {
+                disabled: Some(true),
+                ..Default::default()
+            },
+        );
+        tokio::pin!(update);
+        if let Ok(result) =
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut update).await
+        {
+            panic!("update finished while the writer held the lock: {result:?}");
+        }
+        writer.commit().await.unwrap();
+        let updated = update.await.unwrap();
+        assert_eq!(updated.username, "robert");
+        assert!(updated.disabled);
     }
 
     #[tokio::test]
