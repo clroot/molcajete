@@ -417,8 +417,17 @@ pub struct RenderStats {
     /// Per frame: from its `sync` to being applied (waiting for its images
     /// and for the frames before it).
     pub lag: Span,
-    /// Per image: from handing the bytes to the decoder to the decoded image.
+    /// Per image: from handing the bytes to the decoder to the decoded image
+    /// (both browser and wasm decoders).
     pub decode: Span,
+    /// Per browser-decoded image (`ImageDecoder` / `createImageBitmap`).
+    pub decode_browser: Span,
+    /// Per wasm-decoded image (zstd, PNG).
+    pub decode_wasm: Span,
+    /// Per video frame: from decoder submission to `output` callback.
+    pub video_decode: Span,
+    /// Per image or video frame: `Renderer::draw_image` (staging, upload, draw).
+    pub image_upload: Span,
     /// Per frame: from being applied to the layers to being drawn to the
     /// canvas (waiting for the next composite, and the composite itself).
     pub present: Span,
@@ -653,9 +662,15 @@ impl Display {
             .set_visible(visible, crate::scope::performance_now());
     }
 
-    /// Records how long decoding one image took.
+    /// Records how long decoding one image in the browser took.
     pub fn image_decoded(&mut self, ms: f64) {
         self.stats.decode.add(ms);
+        self.stats.decode_browser.add(ms);
+    }
+
+    /// Records how long decoding one video frame took.
+    pub fn video_decoded(&mut self, ms: f64) {
+        self.stats.video_decode.add(ms);
     }
 
     /// Executes every complete frame whose images are ready.
@@ -1136,9 +1151,9 @@ impl Display {
         let mut pixels = std::mem::take(&mut self.pixels);
         match self.zstd.decode(data, &mut pixels) {
             Ok((width, height)) => {
-                self.stats
-                    .decode
-                    .add(crate::scope::performance_now() - started);
+                let elapsed = crate::scope::performance_now() - started;
+                self.stats.decode.add(elapsed);
+                self.stats.decode_wasm.add(elapsed);
                 let image = ImageSource::Pixels {
                     rgba: &pixels,
                     width,
@@ -1161,9 +1176,9 @@ impl Display {
         let mut pixels = std::mem::take(&mut self.pixels);
         match crate::png::decode_premultiplied(data, &mut pixels) {
             Ok((width, height, opaque)) => {
-                self.stats
-                    .decode
-                    .add(crate::scope::performance_now() - started);
+                let elapsed = crate::scope::performance_now() - started;
+                self.stats.decode.add(elapsed);
+                self.stats.decode_wasm.add(elapsed);
                 let image = ImageSource::Pixels {
                     rgba: &pixels,
                     width,
@@ -1192,10 +1207,14 @@ impl Display {
             return;
         };
         let ctm = l.state.ctm;
-        if let Err(err) = self
+        let started = crate::scope::performance_now();
+        let result = self
             .renderer
-            .draw_image(image, target, x, y, mode, &ctm, clip)
-        {
+            .draw_image(image, target, x, y, mode, &ctm, clip);
+        self.stats
+            .image_upload
+            .add(crate::scope::performance_now() - started);
+        if let Err(err) = result {
             web_sys::console::warn_1(&format!("image upload failed: {err:?}").into());
         }
     }

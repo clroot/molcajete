@@ -18,6 +18,18 @@ export type SessionStats = {
   imagesPerSecond?: number;
   imageDecodeMsAvg?: number;
   imageDecodeMsMax?: number;
+  browserImagesPerSecond?: number;
+  browserImageDecodeMsAvg?: number;
+  browserImageDecodeMsMax?: number;
+  wasmImagesPerSecond?: number;
+  wasmImageDecodeMsAvg?: number;
+  wasmImageDecodeMsMax?: number;
+  videoFramesPerSecond?: number;
+  videoDecodeMsAvg?: number;
+  videoDecodeMsMax?: number;
+  imageUploadsPerSecond?: number;
+  imageUploadMsAvg?: number;
+  imageUploadMsMax?: number;
   /** Null for a second in which no frame was drawn to the canvas. */
   framePresentMsAvg?: number | null;
   framePresentMsMax?: number;
@@ -175,6 +187,7 @@ type ClientModule = {
         worker?: boolean;
         binary?: boolean;
         zstd?: boolean;
+        staged?: boolean;
         playback?: boolean;
         /** Where audio plays; made during a user gesture so that the browser lets it run. */
         audioContext?: AudioContext;

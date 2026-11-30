@@ -2540,6 +2540,54 @@ impl Inner {
                     JsValue::from_f64(stats.decode.average_ms()),
                 ),
                 ("imageDecodeMsMax", JsValue::from_f64(stats.decode.max_ms)),
+                (
+                    "browserImagesPerSecond",
+                    JsValue::from_f64(stats.decode_browser.count as f64 / elapsed),
+                ),
+                (
+                    "browserImageDecodeMsAvg",
+                    JsValue::from_f64(stats.decode_browser.average_ms()),
+                ),
+                (
+                    "browserImageDecodeMsMax",
+                    JsValue::from_f64(stats.decode_browser.max_ms),
+                ),
+                (
+                    "wasmImagesPerSecond",
+                    JsValue::from_f64(stats.decode_wasm.count as f64 / elapsed),
+                ),
+                (
+                    "wasmImageDecodeMsAvg",
+                    JsValue::from_f64(stats.decode_wasm.average_ms()),
+                ),
+                (
+                    "wasmImageDecodeMsMax",
+                    JsValue::from_f64(stats.decode_wasm.max_ms),
+                ),
+                (
+                    "videoFramesPerSecond",
+                    JsValue::from_f64(stats.video_decode.count as f64 / elapsed),
+                ),
+                (
+                    "videoDecodeMsAvg",
+                    JsValue::from_f64(stats.video_decode.average_ms()),
+                ),
+                (
+                    "videoDecodeMsMax",
+                    JsValue::from_f64(stats.video_decode.max_ms),
+                ),
+                (
+                    "imageUploadsPerSecond",
+                    JsValue::from_f64(stats.image_upload.count as f64 / elapsed),
+                ),
+                (
+                    "imageUploadMsAvg",
+                    JsValue::from_f64(stats.image_upload.average_ms()),
+                ),
+                (
+                    "imageUploadMsMax",
+                    JsValue::from_f64(stats.image_upload.max_ms),
+                ),
                 // No frame was drawn to the canvas in this second: no value.
                 (
                     "framePresentMsAvg",
