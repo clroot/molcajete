@@ -9,12 +9,21 @@
 //! example `@` typed with AltGr on a non-US client keyboard, or any non-ASCII
 //! character such as Hangul) a Unicode keyboard event is sent instead.
 //!
+//! The digits and the decimal point of the numeric keypad become keypad
+//! scancodes, as on a physical keyboard, so that the server sees
+//! `VK_NUMPAD0` rather than `0`. Those type digits only while Num Lock is on
+//! at the server: unless the daemon knows it to be on, a Synchronize event
+//! turns it on first. That event sets every toggle key, so the others get
+//! the state the daemon knows of, or are turned off before it knows any.
+//! Shift, with which Windows turns a keypad digit into its navigation key,
+//! is let go of around them.
+//!
 //! Every press is remembered so that its release matches it, even if the
 //! modifiers changed in between.
 
 use std::collections::{HashMap, HashSet};
 
-use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
+use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags, SynchronizeFlags};
 
 use super::settings::KeyboardLayout;
 
@@ -102,13 +111,34 @@ fn special_scancode(keysym: u32) -> Option<Scancode> {
     })
 }
 
+/// Scancodes of the keypad keys that type a digit or the decimal point
+/// while Num Lock is on.
+fn keypad_scancode(keysym: u32) -> Option<Scancode> {
+    // KP_0 to KP_9.
+    const DIGITS: [u8; 10] = [0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49];
+    match keysym {
+        0xFFB0..=0xFFB9 => Some(key(DIGITS[(keysym - 0xFFB0) as usize])),
+        0xFFAE => Some(key(0x53)), // KP_Decimal
+        _ => None,
+    }
+}
+
+/// The toggle key state that a lock key changes.
+fn lock_flag(keysym: u32) -> Option<SynchronizeFlags> {
+    Some(match keysym {
+        0xFF7F => SynchronizeFlags::NUM_LOCK,    // Num_Lock
+        0xFFE5 => SynchronizeFlags::CAPS_LOCK,   // Caps_Lock
+        0xFF14 => SynchronizeFlags::SCROLL_LOCK, // Scroll_Lock
+        _ => return None,
+    })
+}
+
 /// The character typed by a keysym, if it is printable.
 fn keysym_char(keysym: u32) -> Option<char> {
     let code = match keysym {
         0x20..=0x7E | 0xA0..=0xFF => keysym,
-        // Keypad keys that produce text (with Num Lock on).
-        0xFFB0..=0xFFB9 => '0' as u32 + (keysym - 0xFFB0),
-        0xFFAE => '.' as u32,
+        // Keypad keys with no scancode that types them on common layouts
+        // (KP_Separator, KP_Equal, KP_Space), sent as their characters.
         0xFFAC => ',' as u32,
         0xFFBD => '=' as u32,
         0xFF80 => ' ' as u32,
@@ -225,6 +255,10 @@ pub struct Keyboard {
     pressed: HashMap<u32, Sent>,
     /// Modifier keysyms currently held.
     modifiers: HashSet<u32>,
+    /// The server's toggle keys as the last Synchronize event set them and
+    /// the lock keys pressed since changed them; `None` before the first
+    /// one. (IronRDP drops the server's Set Keyboard Indicators PDU.)
+    locks: Option<SynchronizeFlags>,
 }
 
 impl Keyboard {
@@ -234,6 +268,7 @@ impl Keyboard {
             unicode,
             pressed: HashMap::new(),
             modifiers: HashSet::new(),
+            locks: None,
         }
     }
 
@@ -241,6 +276,12 @@ impl Keyboard {
     /// after a reactivation).
     pub fn set_unicode_support(&mut self, unicode: bool) {
         self.unicode = unicode;
+    }
+
+    /// Forgets the state of the server's toggle keys, which a reactivation
+    /// may have replaced (with that of another session, for example).
+    pub fn forget_locks(&mut self) {
+        self.locks = None;
     }
 
     fn held(&self, keysyms: &[u32]) -> bool {
@@ -289,13 +330,23 @@ impl Keyboard {
         };
         // A repeated press (auto-repeat) is sent again; if the mapping
         // changed meanwhile, the earlier press is released first.
-        if let Some(previous) = self.pressed.insert(keysym, sent)
+        let previous = self.pressed.insert(keysym, sent);
+        if let Some(previous) = previous
             && previous != sent
         {
             sent_events(previous, false, out);
         }
         if is_modifier(keysym) {
             self.modifiers.insert(keysym);
+        }
+        // A lock key toggles on its first press only.
+        if previous.is_none()
+            && let (Some(flag), Some(locks)) = (lock_flag(keysym), &mut self.locks)
+        {
+            locks.toggle(flag);
+        }
+        if keypad_scancode(keysym).is_some() {
+            self.require_num_lock(out);
         }
         match fake_shift {
             None => sent_events(sent, true, out),
@@ -319,6 +370,20 @@ impl Keyboard {
         }
     }
 
+    /// Turns Num Lock on at the server, unless it is known to be on, so that
+    /// keypad scancodes type digits instead of moving the cursor.
+    fn require_num_lock(&mut self, out: &mut Vec<FastPathInputEvent>) {
+        if self
+            .locks
+            .is_some_and(|locks| locks.contains(SynchronizeFlags::NUM_LOCK))
+        {
+            return;
+        }
+        let locks = self.locks.unwrap_or(SynchronizeFlags::empty()) | SynchronizeFlags::NUM_LOCK;
+        out.push(FastPathInputEvent::SyncEvent(locks));
+        self.locks = Some(locks);
+    }
+
     fn held_shift_scancodes(&self) -> Vec<Scancode> {
         [SHIFT_L, SHIFT_R]
             .iter()
@@ -330,10 +395,15 @@ impl Keyboard {
     }
 
     /// Decides how a pressed keysym is sent. The second value asks for a
-    /// synthesized Shift state (only when Unicode events are unavailable).
+    /// synthesized Shift state (for keypad digits, and for characters when
+    /// Unicode events are unavailable).
     fn translate(&self, keysym: u32) -> Option<(Sent, Option<bool>)> {
         if let Some(sc) = special_scancode(keysym) {
             return Some((Sent::Scancode(sc), None));
+        }
+        if let Some(sc) = keypad_scancode(keysym) {
+            // Shift+Numpad7 is Home on Windows; the client asked for a 7.
+            return Some((Sent::Scancode(sc), Some(false)));
         }
         let ch = keysym_char(keysym)?;
         let us = match self.layout {
@@ -437,7 +507,7 @@ mod tests {
         assert_eq!(keysym_char(0xE9), Some('é'));
         assert_eq!(keysym_char(0x0100_D55C), Some('한'));
         assert_eq!(keysym_char(0x0101_F600), Some('😀'));
-        assert_eq!(keysym_char(0xFFB7), Some('7'));
+        assert_eq!(keysym_char(0xFFBD), Some('=')); // KP_Equal
         assert_eq!(keysym_char(0xFF0D), None);
         assert_eq!(keysym_char(0x0100_0007), None);
     }
