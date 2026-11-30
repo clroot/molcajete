@@ -111,6 +111,7 @@ impl VideoStream {
                         height: number(&frame, "displayHeight"),
                         source: frame,
                         opaque: true,
+                        video: true,
                     };
                     slot.finish(ImageState::Ready(image.into()));
                 }
@@ -121,6 +122,7 @@ impl VideoStream {
                         width: 0,
                         height: 0,
                         opaque: true,
+                        video: true,
                     };
                     image.close();
                 }

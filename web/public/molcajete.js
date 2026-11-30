@@ -209,7 +209,7 @@ export class MolcajeteSession {
    *   raw image, video and audio data; `zstd: false` does not announce the
    *   zstd image type, so that lossless updates arrive as PNG;
    *   `staged: false` uploads decoded images straight to WebGL instead of
-   *   staging them through a 2D OffscreenCanvas;
+   *   staging them through a 2D OffscreenCanvas (`staged: true` forces staging);
    *   `playback: true` makes a player of session recordings (see `playback`),
    *   which takes no input; `audioContext` is the context audio streams play
    *   in, best created during the click that opened the session so that the
@@ -230,7 +230,7 @@ export class MolcajeteSession {
       session.#zstd = false;
       session.call("set_zstd_images", false);
     }
-    if (options.staged === false) session.call("debug_set_staged_uploads", false);
+    if (typeof options.staged === "boolean") session.call("debug_set_staged_uploads", options.staged);
     return session;
   }
 

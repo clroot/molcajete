@@ -40,8 +40,11 @@ pub enum QueuedImage {
     /// A zstd image as it was received; decoded when it is drawn.
     Zstd(Vec<u8>),
     /// A PNG as it was received, decoded in wasm when it is drawn (while
-    /// seeking through a recording, see `crate::png`).
+    /// seeking through a recording, or when `ImageDecoder` is absent).
     Png(Vec<u8>),
+    /// A JPEG as it was received, decoded in wasm when it is drawn (while
+    /// seeking through a recording, or when `ImageDecoder` is absent).
+    Jpeg(Vec<u8>),
 }
 
 impl From<DecodedImage> for QueuedImage {
@@ -726,6 +729,9 @@ impl Display {
                         ImageState::Ready(QueuedImage::Png(data)) => {
                             self.draw_png_image(layer, mode, x, y, &data);
                         }
+                        ImageState::Ready(QueuedImage::Jpeg(data)) => {
+                            self.draw_jpeg_image(layer, mode, x, y, &data);
+                        }
                         ImageState::Pending | ImageState::Failed => {}
                     },
                 }
@@ -1147,34 +1153,34 @@ impl Display {
     /// Decodes a zstd image and draws it, all at once: the pixels go from
     /// wasm memory into the texture.
     fn draw_zstd_image(&mut self, layer: i32, mode: CompositeMode, x: i32, y: i32, data: &[u8]) {
-        let started = crate::scope::performance_now();
-        let mut pixels = std::mem::take(&mut self.pixels);
-        match self.zstd.decode(data, &mut pixels) {
-            Ok((width, height)) => {
-                let elapsed = crate::scope::performance_now() - started;
-                self.stats.decode.add(elapsed);
-                self.stats.decode_wasm.add(elapsed);
-                let image = ImageSource::Pixels {
-                    rgba: &pixels,
-                    width,
-                    height,
-                    opaque: true,
-                };
-                self.draw_image(layer, mode, x, y, image);
-            }
-            Err(err) => {
-                web_sys::console::warn_1(&format!("image decode failed: {err}").into());
-            }
-        }
-        if pixels.capacity() <= KEPT_PIXEL_BYTES {
-            self.pixels = pixels;
-        }
+        self.draw_wasm_image(layer, mode, x, y, |this, pixels| {
+            this.zstd.decode(data, pixels).map(|(w, h)| (w, h, true))
+        });
     }
 
     fn draw_png_image(&mut self, layer: i32, mode: CompositeMode, x: i32, y: i32, data: &[u8]) {
+        self.draw_wasm_image(layer, mode, x, y, |_, pixels| {
+            crate::png::decode_premultiplied(data, pixels)
+        });
+    }
+
+    fn draw_jpeg_image(&mut self, layer: i32, mode: CompositeMode, x: i32, y: i32, data: &[u8]) {
+        self.draw_wasm_image(layer, mode, x, y, |_, pixels| {
+            crate::jpeg::decode_rgba(data, pixels).map(|(w, h)| (w, h, true))
+        });
+    }
+
+    fn draw_wasm_image<E: std::fmt::Display>(
+        &mut self,
+        layer: i32,
+        mode: CompositeMode,
+        x: i32,
+        y: i32,
+        decode: impl FnOnce(&mut Self, &mut Vec<u8>) -> Result<(u32, u32, bool), E>,
+    ) {
         let started = crate::scope::performance_now();
         let mut pixels = std::mem::take(&mut self.pixels);
-        match crate::png::decode_premultiplied(data, &mut pixels) {
+        match decode(self, &mut pixels) {
             Ok((width, height, opaque)) => {
                 let elapsed = crate::scope::performance_now() - started;
                 self.stats.decode.add(elapsed);

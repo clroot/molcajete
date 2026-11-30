@@ -17,6 +17,7 @@ base64.workspace = true
 bytemuck = "1"
 console_error_panic_hook = "0.1"
 png = "0.18"
+zune-jpeg = { version = "0.5", default-features = false }
 js-sys = "0.3"
 lyon_tessellation = "1"
 wasm-bindgen = "=0.2.130"
@@ -86,3 +87,6 @@ features = [
     "Window",
     "console",
 ]
+
+[dev-dependencies]
+jpeg-encoder = "0.7"

@@ -591,9 +591,26 @@ await test("damaged zstd image is skipped and does not hold its frame", async ()
   await expectPixel("the image after them", () => px(0, 26, 2), GREEN);
 });
 
+await test("staging canvas clears only the rectangle of a translucent image", async () => {
+  await page.evaluate(async () => {
+    const bigOpaque = await pngBase64(16, 16, new Array(16 * 16).fill([255, 0, 0, 255]).flat());
+    const smallClear = await pngBase64(8, 8, new Array(8 * 8).fill([0, 0, 0, 0]).flat());
+    feed(
+      ins("size", 0, 32, 32),
+      ins("rect", 0, 0, 0, 32, 32), ins("cfill", 14, 0, 0, 0, 255, 255),
+      ins("img", 1, 14, 0, "image/png", 0, 0), ins("blob", 1, bigOpaque), ins("end", 1),
+      ins("img", 2, 14, 0, "image/png", 16, 0), ins("blob", 2, smallClear), ins("end", 2),
+      ins("sync", 1),
+    );
+    await settle();
+  });
+  await expectPixel("opaque image", () => px(0, 4, 4), RED);
+  await expectPixel("transparent image keeps background", () => px(0, 20, 4), [0, 0, 255, 255]);
+});
+
 // ---------------------------------------------------------------------------
-// Browsers without WebCodecs ImageDecoder (Safari): PNGs decode in wasm
-// during live sessions while JPEG still uses createImageBitmap.
+// Browsers without WebCodecs ImageDecoder (Safari): PNG and JPEG decode in
+// wasm during live sessions.
 // ---------------------------------------------------------------------------
 {
   const noDecoderPage = await browser.newPage({ viewport: { width: 400, height: 300 } });
@@ -660,7 +677,7 @@ window.ready = true;
     };
   });
 
-  const name = "without ImageDecoder: PNG decodes in wasm, JPEG in browser, zstd in wasm";
+  const name = "without ImageDecoder: PNG, JPEG and zstd decode in wasm";
   try {
     const [opaquePng, alphaPng, jpeg] = await noDecoderPage.evaluate(async () => [
       await pngBase64(8, 8, new Array(64).fill([255, 0, 0, 255]).flat()),
@@ -676,6 +693,7 @@ window.ready = true;
           ins("img", 1, 14, 0, "image/png", 0, 0), ins("blob", 1, opaquePng), ins("end", 1),
           ins("img", 2, 14, 0, "image/png", 10, 0), ins("blob", 2, alphaPng), ins("end", 2),
           ins("img", 3, 14, 0, "image/jpeg", 20, 0), ins("blob", 3, jpeg), ins("end", 3),
+          ins("jpeg", 14, 0, 20, 24, jpeg),
           ins("img", 4, 14, 0, zstdMime, 40, 0), ins("blob", 4, zstd), ins("end", 4),
           ins("sync", 1),
         );
@@ -694,12 +712,12 @@ window.ready = true;
     await check("translucent PNG opaque pixel", () => px(0, 10, 0), RED);
     await check("translucent PNG blended pixel", () => px(0, 11, 0), [0, 128, 127, 255]);
     await check("JPEG", () => px(0, 24, 4), [40, 160, 220, 255], 8);
+    await check("legacy JPEG", () => px(0, 24, 28), [40, 160, 220, 255], 8);
     await check("zstd", () => px(0, 42, 2), GREEN);
 
     await noDecoderPage.waitForFunction(
       () =>
         window.statsList.some((s) => s.wasmImagesPerSecond > 0) &&
-        window.statsList.some((s) => s.browserImagesPerSecond > 0) &&
         window.statsList.some((s) => s.imageUploadsPerSecond > 0),
       { timeout: 3000 },
     );
@@ -711,8 +729,8 @@ window.ready = true;
     if (!(totals.wasm > 0)) {
       throw new Error(`expected wasmImagesPerSecond > 0, got ${totals.wasm}`);
     }
-    if (!(totals.browser > 0)) {
-      throw new Error(`expected browserImagesPerSecond > 0, got ${totals.browser}`);
+    if (totals.browser !== 0) {
+      throw new Error(`expected browserImagesPerSecond === 0, got ${totals.browser}`);
     }
     if (!(totals.uploads > 0)) {
       throw new Error(`expected imageUploadsPerSecond > 0, got ${totals.uploads}`);

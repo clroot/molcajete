@@ -1307,10 +1307,13 @@ impl Inner {
                     slot: slot.clone(),
                 });
                 let bytes = B64.decode(data.as_bytes()).unwrap_or_default();
-                if matches!(ins, S::Png { .. })
-                    && (!self.presenting || !crate::image::has_image_decoder())
-                {
-                    slot.finish(ImageState::Ready(QueuedImage::Png(bytes)));
+                if !self.presenting || !crate::image::has_image_decoder() {
+                    let queued = if matches!(ins, S::Png { .. }) {
+                        QueuedImage::Png(bytes)
+                    } else {
+                        QueuedImage::Jpeg(bytes)
+                    };
+                    slot.finish(ImageState::Ready(queued));
                     return;
                 }
                 let opaque = crate::image::is_opaque(&bytes, mimetype);
@@ -1535,15 +1538,22 @@ impl Inner {
                     slot.finish(ImageState::Ready(QueuedImage::Zstd(data.into_vec())));
                     return;
                 }
-                if mimetype == "image/png"
-                    && (!self.presenting || !crate::image::has_image_decoder())
-                {
+                if !self.presenting || !crate::image::has_image_decoder() {
                     // Seeking skips the browser decoder to avoid staging costs;
                     // browsers without WebCodecs ImageDecoder (such as Safari)
-                    // also decode PNG directly in wasm instead of falling back
-                    // to Blob + createImageBitmap + 2D staging.
-                    slot.finish(ImageState::Ready(QueuedImage::Png(data.into_vec())));
-                    return;
+                    // also decode PNG and JPEG directly in wasm instead of
+                    // falling back to Blob + createImageBitmap + 2D staging.
+                    match mimetype.as_str() {
+                        "image/png" => {
+                            slot.finish(ImageState::Ready(QueuedImage::Png(data.into_vec())));
+                            return;
+                        }
+                        "image/jpeg" => {
+                            slot.finish(ImageState::Ready(QueuedImage::Jpeg(data.into_vec())));
+                            return;
+                        }
+                        _ => {}
+                    }
                 }
                 let (data, opaque) = data.into_image(&mimetype);
                 self.decode_image(data, opaque, &mimetype, slot);
