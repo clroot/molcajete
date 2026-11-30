@@ -34,6 +34,9 @@ pub struct Keyboard {
     caps_locked: bool,
     /// A Caps Lock `keydown` was taken as a toggle; its `keyup` is not one.
     caps_toggle_down: bool,
+    /// `ControlLeft` is down as part of AltGr on Windows, and its Ctrl was
+    /// let go on the remote side (see [`Keyboard::take_ctrl_for_alt_graph`]).
+    alt_graph_ctrl: bool,
 }
 
 /// A key press (`true`) or release (`false`).
@@ -159,18 +162,23 @@ impl Keyboard {
     /// once, so a stray `keyup` (iPadOS Safari sends one now and then while
     /// the key is held) or a lost one would otherwise last until the key is
     /// pressed again. `own` is the keysym of the event's key, whose flag
-    /// describes the key itself and is left alone. With AltGr down the
-    /// browser also reports Ctrl and Alt (on Windows), which are left alone
-    /// too. `None` (a caller that does not pass the flags) changes nothing.
+    /// describes the key itself and is left alone. So are Ctrl and Alt
+    /// while AltGr is down, by the flags or by its keys (its own and the
+    /// `ControlLeft` Windows sends with it): Windows reports AltGr as Ctrl
+    /// and Alt, and as only one of the two once one of its keys is up.
+    /// `None` (a caller that does not pass the flags) changes nothing.
     fn sync_modifiers(&mut self, flags: Option<Modifiers>, own: Option<u32>) -> Vec<KeyEvent> {
         let Some(flags) = flags else {
             return Vec::new();
         };
+        let alt_graph = flags.has(Modifiers::ALT_GRAPH)
+            || own == Some(keysym::ALT_GRAPH)
+            || self.alt_graph_ctrl
+            || self.is_down(&[keysym::ALT_GRAPH]);
         let mut events = Vec::new();
         for (bit, code, keysyms) in SYNCED_MODIFIERS {
             if own.is_some_and(|k| keysyms.contains(&k))
-                || (flags.has(Modifiers::ALT_GRAPH)
-                    && bit & (Modifiers::CTRL | Modifiers::ALT) != 0)
+                || (alt_graph && bit & (Modifiers::CTRL | Modifiers::ALT) != 0)
             {
                 continue;
             }
@@ -192,6 +200,22 @@ impl Keyboard {
             }
         }
         events
+    }
+
+    /// Windows sends AltGr as a `ControlLeft` press followed by AltGr
+    /// itself (`AltRight`, `key` "AltGraph"), and repeats both while AltGr
+    /// is held. The characters AltGr types are sent as they are, so a Ctrl
+    /// held with them would only make shortcuts of them on the remote side
+    /// (Ctrl+2 for `@`, or a NUL in a terminal). The Ctrl is therefore let
+    /// go as AltGr goes down, and the `ControlLeft` key sends nothing more
+    /// until its `keyup`.
+    fn take_ctrl_for_alt_graph(&mut self) -> Option<KeyEvent> {
+        if self.pressed.get("ControlLeft") != Some(&keysym::CONTROL_L) {
+            return None;
+        }
+        self.pressed.remove("ControlLeft");
+        self.alt_graph_ctrl = true;
+        Some((keysym::CONTROL_L, false))
     }
 
     /// Handles `keydown`. Returns the events to send, or `None` when the
@@ -219,7 +243,18 @@ impl Keyboard {
             None => keysym::keysym_for_event(key, code, location)?,
         };
         let id = if code.is_empty() { key } else { code };
+        if id == "ControlLeft" && self.alt_graph_ctrl {
+            // Windows repeats it while AltGr is held. With AltGr up, its
+            // `keyup` was lost and this is a press of its own.
+            if self.is_down(&[keysym::ALT_GRAPH]) {
+                return Some(self.sync_modifiers(modifiers, Some(keysym)));
+            }
+            self.alt_graph_ctrl = false;
+        }
         let mut events = self.sync_modifiers(modifiers, Some(keysym));
+        if keysym == keysym::ALT_GRAPH {
+            events.extend(self.take_ctrl_for_alt_graph());
+        }
         if let Some(previous) = self.pressed.insert(id.to_owned(), keysym)
             && previous != keysym
         {
@@ -245,6 +280,10 @@ impl Keyboard {
             return events;
         }
         let id = if code.is_empty() { key } else { code };
+        if id == "ControlLeft" && std::mem::take(&mut self.alt_graph_ctrl) {
+            // Its Ctrl was let go when AltGr went down.
+            return self.sync_modifiers(modifiers, Some(keysym::CONTROL_L));
+        }
         // Release without a matching press (e.g. focus moved in while the
         // key was held). Releasing an unpressed key is harmless.
         let release = self
@@ -259,6 +298,7 @@ impl Keyboard {
     /// Releases everything (on blur or disconnect).
     pub fn release_all(&mut self) -> Vec<KeyEvent> {
         self.caps_toggle_down = false;
+        self.alt_graph_ctrl = false;
         self.pressed
             .drain()
             .map(|(_, keysym)| (keysym, false))
@@ -570,8 +610,9 @@ mod tests {
     }
 
     #[test]
-    fn alt_graph_leaves_ctrl_and_alt_alone() {
-        // Windows reports AltGr as Ctrl and Alt down.
+    fn alt_graph_lets_go_of_the_windows_ctrl() {
+        // Windows reports AltGr as Ctrl and Alt down, after a ControlLeft
+        // press whose Ctrl is let go as AltGr goes down.
         let mut kb = Keyboard::default();
         let alt_gr = Some(Modifiers(
             Modifiers::CTRL | Modifiers::ALT | Modifiers::ALT_GRAPH,
@@ -579,7 +620,7 @@ mod tests {
         kb.key_down("Control", "ControlLeft", 1, false, false, alt_gr);
         assert_eq!(
             kb.key_down("AltGraph", "AltRight", 2, false, false, alt_gr),
-            Some(vec![(0xFE03, true)])
+            Some(vec![(keysym::CONTROL_L, false), (keysym::ALT_GRAPH, true)])
         );
         assert_eq!(
             kb.key_down("@", "KeyQ", 0, false, false, alt_gr),
