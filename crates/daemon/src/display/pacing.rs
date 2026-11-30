@@ -745,7 +745,7 @@ mod tests {
     /// The clients the pacing is compared on (`table` prints the numbers).
     /// Each runs once as a stock client (the lag sets the interval, as
     /// before apply times were reported) and once reporting apply times.
-    const SCENARIOS: [(&str, Pacing, usize, Client, usize); 6] = [
+    const SCENARIOS: [(&str, Pacing, usize, Client, usize); 7] = [
         (
             "desktop, fast client (3 ms replies)",
             Pacing::DESKTOP,
@@ -775,6 +775,17 @@ mod tests {
             Client {
                 rtt: Duration::from_millis(100),
                 apply: |_| 5 * MS,
+                reports: false,
+            },
+            3,
+        ),
+        (
+            "desktop, heavy frames (50 ms round trip + 20 ms to apply)",
+            Pacing::DESKTOP,
+            40_000,
+            Client {
+                rtt: Duration::from_millis(50),
+                apply: |_| 20 * MS,
                 reports: false,
             },
             3,
@@ -984,5 +995,120 @@ mod tests {
 
         clock.acked(2, reply(t0 + 270 * MS, MS));
         assert_eq!(clock.oldest_unacked_age(t0 + 270 * MS), None);
+    }
+
+    #[test]
+    fn heavy_desktop_frames_over_high_rtt_pace_by_apply_time() {
+        for rtt_ms in [40, 50, 70] {
+            let client = Client {
+                rtt: rtt_ms * MS,
+                apply: |_| 20 * MS,
+                reports: false,
+            };
+            let stock = run_client(Pacing::DESKTOP, 40_000, client, 3, SECONDS);
+            let reporting = run_client(Pacing::DESKTOP, 40_000, client.reporting(true), 3, SECONDS);
+            assert!(
+                stock.fps(SECONDS) <= 17.5,
+                "rtt={rtt_ms}ms stock={:.1} fps",
+                stock.fps(SECONDS)
+            );
+            assert!(
+                reporting.fps(SECONDS) > 30.0,
+                "rtt={rtt_ms}ms reporting={:.1} fps",
+                reporting.fps(SECONDS)
+            );
+            assert!(reporting.most_unacked <= 3);
+        }
+    }
+
+    #[test]
+    fn heavy_desktop_frames_keep_up_with_30_fps_server_and_encode_time() {
+        let encode = 14 * MS;
+        let apply = 20 * MS;
+        let server_step = 33 * MS;
+        for rtt_ms in [48, 67] {
+            let rtt = rtt_ms * MS;
+            let start = Instant::now();
+            let mut clock = FrameClock::new(Pacing::DESKTOP);
+            let mut acks: VecDeque<(Instant, i64, SyncReply)> = VecDeque::new();
+            let mut sent_times = Vec::new();
+            let mut most_unacked = 0;
+            let mut max_client_wait = Duration::ZERO;
+            let mut client_free = start;
+            let mut next_server = start;
+            let mut dirty = false;
+            let mut busy_until = start;
+
+            for tick in 0..SECONDS * 1000 {
+                let now = start + MS * tick;
+                while acks.front().is_some_and(|&(at, _, _)| at <= now) {
+                    let (_, ts, reply) = acks.pop_front().unwrap();
+                    clock.acked(ts, reply);
+                }
+                while next_server <= now {
+                    dirty = true;
+                    next_server += server_step;
+                }
+                if now < busy_until {
+                    continue;
+                }
+                let due = clock.next_frame_at().is_none_or(|due| due <= now);
+                if dirty && due && clock.unacked() < 3 {
+                    dirty = false;
+                    let ts = i64::from(tick);
+                    clock.frame_started(now);
+                    let sent = now + encode;
+                    busy_until = sent;
+                    clock.frame_sent(ts, sent, 40_000);
+                    most_unacked = most_unacked.max(clock.unacked());
+                    let arrived = sent + rtt / 2;
+                    max_client_wait =
+                        max_client_wait.max(client_free.saturating_duration_since(arrived));
+                    let started = arrived.max(client_free);
+                    client_free = started + apply;
+                    let at = client_free + (rtt - rtt / 2);
+                    acks.push_back((at, ts, reply(at, apply)));
+                    sent_times.push(sent - start);
+                }
+            }
+
+            let fps = sent_times.len() as f64 / f64::from(SECONDS);
+            let intervals: Vec<_> = sent_times.windows(2).map(|w| w[1] - w[0]).collect();
+            let fast = intervals.iter().filter(|&&d| d <= 40 * MS).count();
+            let fast_ratio = fast as f64 / intervals.len() as f64;
+            assert!(fps > 28.5, "rtt={rtt_ms}ms fps={fps:.1}");
+            assert!(most_unacked <= 3, "rtt={rtt_ms}ms unacked={most_unacked}");
+            assert!(
+                fast_ratio >= 0.90,
+                "rtt={rtt_ms}ms <=40ms ratio={fast_ratio:.2}"
+            );
+            assert_eq!(
+                max_client_wait,
+                Duration::ZERO,
+                "rtt={rtt_ms}ms client wait={max_client_wait:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn heavy_reporting_desktop_frames_still_respect_slow_apply_and_budget() {
+        let slow = Client {
+            rtt: 50 * MS,
+            apply: |_| 80 * MS,
+            reports: true,
+        };
+        let r = run_client(Pacing::DESKTOP, 40_000, slow, 3, SECONDS);
+        assert!(r.fps(SECONDS) <= 13.0, "{} fps", r.fps(SECONDS));
+        assert!(r.most_unacked <= 3);
+
+        let budget = Pacing::DESKTOP.budget.unwrap();
+        let burst = within(budget, BUDGET_BURST);
+        let fast_heavy = Client {
+            rtt: 50 * MS,
+            apply: |_| 10 * MS,
+            reports: true,
+        };
+        let r = run_client(Pacing::DESKTOP, 400_000, fast_heavy, 3, 6);
+        assert!(r.bytes() <= 6 * budget + burst + 400_000, "{} B", r.bytes());
     }
 }
