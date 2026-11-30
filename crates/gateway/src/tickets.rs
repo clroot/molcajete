@@ -29,7 +29,7 @@ use crate::AppState;
 use crate::api::ApiError;
 use crate::audit::{self, Entry, action, target};
 use crate::auth::{self, ClientAddress, CurrentUser};
-use crate::db::{ConnectionRecord, DbError, NewSessionTicket, User, now_millis};
+use crate::db::{ConnectionRecord, DbError, NewSessionTicket, User, attributes, now_millis};
 use crate::tokens::TokenAuth;
 use crate::tunnel;
 
@@ -149,6 +149,7 @@ pub struct TicketInfo {
     read_only: bool,
     disable_copy: bool,
     disable_paste: bool,
+    desktop_key_bar: bool,
     expires_at: i64,
 }
 
@@ -197,6 +198,7 @@ pub async fn info(
     };
     let (_, connection) = resolve(&state, &found.user_id, &found.connection_id).await?;
     let flag = |name: &str| connection.parameters.get(name).is_some_and(|v| v == "true");
+    let desktop_key_bar = connection.flag(attributes::DESKTOP_KEY_BAR);
     let mut display = connection.parameters.clone();
     display.extend(parameters(found.parameters.as_deref()));
     Ok(Json(TicketInfo {
@@ -209,6 +211,7 @@ pub async fn info(
         read_only: flag("read-only"),
         disable_copy: flag("disable-copy"),
         disable_paste: flag("disable-paste"),
+        desktop_key_bar,
         expires_at: found.expires_at,
     }))
 }

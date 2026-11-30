@@ -75,6 +75,9 @@ pub mod attributes {
     /// The session menu switches between molcajete's client and IronRDP's.
     pub const IRONRDP_SWITCH: &str = "ironrdp-switch";
 
+    /// Desktop sessions show the bottom key bar by default.
+    pub const DESKTOP_KEY_BAR: &str = "desktop-key-bar";
+
     /// Every attribute the gateway knows.
     pub const ALL: &[&str] = &[
         RECORD,
@@ -84,6 +87,7 @@ pub mod attributes {
         RECORD_MOLCAJETE_FORMATS,
         IRONRDP_DEFAULT,
         IRONRDP_SWITCH,
+        DESKTOP_KEY_BAR,
     ];
 }
 
@@ -122,6 +126,9 @@ pub struct ConnectionSummary {
     /// which client to start and whether it can switch.
     pub ironrdp_default: bool,
     pub ironrdp_switch: bool,
+    /// The [`attributes::DESKTOP_KEY_BAR`] flag, so desktop sessions show
+    /// the bottom key bar by default.
+    pub desktop_key_bar: bool,
 }
 
 /// A boolean guacd parameter: on only when `"true"`, as guacd reads it.
@@ -163,7 +170,8 @@ impl Database {
                       ro.parameter_value AS read_only, dc.parameter_value AS disable_copy, \
                       dp.parameter_value AS disable_paste, \
                       ird.attribute_value AS ironrdp_default, \
-                      irs.attribute_value AS ironrdp_switch \
+                      irs.attribute_value AS ironrdp_switch, \
+                      dkb.attribute_value AS desktop_key_bar \
                       FROM molcajete_connection c \
                       LEFT JOIN molcajete_connection_parameter h \
                         ON h.connection_id = c.connection_id AND h.parameter_name = 'hostname' \
@@ -189,7 +197,10 @@ impl Database {
                         AND ird.attribute_name = 'ironrdp-default' \
                       LEFT JOIN molcajete_connection_attribute irs \
                         ON irs.connection_id = c.connection_id \
-                        AND irs.attribute_name = 'ironrdp-switch'";
+                        AND irs.attribute_name = 'ironrdp-switch' \
+                      LEFT JOIN molcajete_connection_attribute dkb \
+                        ON dkb.connection_id = c.connection_id \
+                        AND dkb.attribute_name = 'desktop-key-bar'";
         let rows = if user.effective_role.can_manage_connections() {
             let sql = format!("{select} ORDER BY c.name, c.connection_id");
             query!(self, &sql).fetch_all(&self.pool).await?
@@ -225,6 +236,7 @@ impl Database {
                     disable_paste: flag(row, "disable_paste")?,
                     ironrdp_default: flag(row, "ironrdp_default")?,
                     ironrdp_switch: flag(row, "ironrdp_switch")?,
+                    desktop_key_bar: flag(row, "desktop_key_bar")?,
                 })
             })
             .collect::<Result<_, sqlx::Error>>()
@@ -710,7 +722,10 @@ mod tests {
             changed.guacd_handshake_timeout = Some(45);
             changed.parameters.remove("password");
             changed.clear_secrets.insert("password".into());
-            changed.attributes = BTreeMap::from([(attributes::RECORD_KEYS.into(), "true".into())]);
+            changed.attributes = BTreeMap::from([
+                (attributes::RECORD_KEYS.into(), "true".into()),
+                (attributes::DESKTOP_KEY_BAR.into(), "true".into()),
+            ]);
             changed.parameters.insert("dpi".into(), "144".into());
             changed.parameters.insert("read-only".into(), "true".into());
             changed
@@ -775,8 +790,10 @@ mod tests {
                 "{name}"
             );
             assert_eq!(summaries[1].font_size.as_deref(), Some("10"), "{name}");
+            assert!(summaries[1].desktop_key_bar, "{name}");
             assert_eq!(summaries[0].font_size, None, "{name}");
             assert!(!summaries[0].read_only, "{name}");
+            assert!(!summaries[0].desktop_key_bar, "{name}");
             assert_eq!(
                 (
                     summaries[0].dpi.as_deref(),

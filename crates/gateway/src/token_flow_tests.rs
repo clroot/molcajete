@@ -44,6 +44,7 @@ async fn app(guacd_port: u16) -> App {
          [api_tokens]\nmax_lifetime_days = 30\n\
          [[users]]\nusername = \"admin\"\npassword = \"admin-password\"\n\
          [[connections]]\nid = \"granted\"\nname = \"Granted desk\"\nprotocol = \"rdp\"\n\
+         [connections.attributes]\ndesktop-key-bar = \"true\"\n\
          [connections.parameters]\ndpi = \"96\"\n\
          [[connections]]\nid = \"secret\"\nprotocol = \"ssh\"\n",
         web.path().display().to_string(),
@@ -574,6 +575,13 @@ async fn ticket_links_open_a_session_once() {
     assert_eq!(info["protocol"], "rdp");
     assert_eq!(info["dpi"], "120");
     assert_eq!(info["readOnly"], false);
+    assert_eq!(info["desktopKeyBar"], true);
+
+    let (status, connections) = app
+        .call(Method::GET, "/api/connections", bearer, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{connections}");
+    assert_eq!(connections[0]["desktopKeyBar"], true);
 
     let addr = app.serve().await;
     let open = |ticket: &str| {
