@@ -1151,3 +1151,136 @@ fn a_held_display_keeps_no_mirror_of_its_client() {
     assert_eq!((client.width, client.height), (240, 140));
     assert_eq!(client.pixels, display.pixels);
 }
+
+#[test]
+fn cold_large_non_flat_repaints_go_jpeg_then_get_refined() {
+    let mut d = Display::new(
+        ImageFormats {
+            jpeg: true,
+            zstd: true,
+        },
+        false,
+    );
+    let mut out = Output::text();
+    d.resize(400, 400, &mut out);
+    out.clear();
+    d.flush(&mut out);
+
+    // Cold repaint of a >=256x256 non-flat region (>256 colours, !is_flat):
+    // goes out as JPEG immediately rather than blocking on RGB PNG.
+    d.put(40, 40, 320, 320, &photo_block(320, 320, 1));
+    out.clear();
+    let stats = d.flush(&mut out);
+    assert_eq!(stats.images, 1);
+    assert_eq!(image_types(&out), ["image/jpeg"]);
+    assert!(d.lossy.iter().any(|&l| l));
+    assert!(d.idle_deadline().is_some());
+
+    // Once idle, it is refined losslessly.
+    d.heat.iter_mut().for_each(|h| *h = 0.0);
+    out.clear();
+    let stats = d.flush(&mut out);
+    assert_eq!(stats.images, 1);
+    assert_eq!(image_types(&out), ["image/png"]);
+    assert!(d.lossy.iter().all(|l| !l));
+    assert_eq!(d.idle_deadline(), None);
+}
+
+#[test]
+fn cold_large_flat_and_small_non_flat_stay_lossless() {
+    // Flat >256-colour screen content stays lossless (zstd).
+    let mut d = Display::new(
+        ImageFormats {
+            jpeg: true,
+            zstd: true,
+        },
+        false,
+    );
+    let mut out = Output::text();
+    d.resize(400, 400, &mut out);
+    out.clear();
+    d.flush(&mut out);
+
+    d.put(40, 40, 320, 320, &window_block(320, 320, 2));
+    out.clear();
+    d.flush(&mut out);
+    assert_eq!(image_types(&out), [zimage::MIMETYPE]);
+    assert!(d.lossy.iter().all(|l| !l));
+
+    // Palette-sized UI/text content stays lossless (zstd).
+    let text: Vec<u8> = (0..320).flat_map(|r| text_row(320, r + 1)).collect();
+    d.put(40, 40, 320, 320, &text);
+    out.clear();
+    d.flush(&mut out);
+    assert_eq!(image_types(&out), [zimage::MIMETYPE]);
+    assert!(d.lossy.iter().all(|l| !l));
+
+    // Non-flat updates below COLD_JPEG_MIN_PIXELS stay lossless on the first
+    // frame, and switch to JPEG only once hot.
+    d.heat.iter_mut().for_each(|h| *h = 0.0);
+    d.put(40, 40, 160, 160, &photo_block(160, 160, 3));
+    out.clear();
+    d.flush(&mut out);
+    assert_eq!(image_types(&out), ["image/png"]);
+    assert!(d.lossy.iter().all(|l| !l));
+
+    let mut mime = String::new();
+    for seed in 4..10u64 {
+        d.put(40, 40, 160, 160, &photo_block(160, 160, seed * 2 + 1));
+        out.clear();
+        d.flush(&mut out);
+        mime = image_types(&out).pop().unwrap_or_default();
+    }
+    assert_eq!(mime, "image/jpeg");
+
+    // force_lossless keeps cold large non-flat repaints lossless.
+    let mut lossless = Display::new(
+        ImageFormats {
+            jpeg: true,
+            zstd: true,
+        },
+        true,
+    );
+    out.clear();
+    lossless.resize(400, 400, &mut out);
+    lossless.flush(&mut out);
+    lossless.put(40, 40, 320, 320, &photo_block(320, 320, 11));
+    out.clear();
+    lossless.flush(&mut out);
+    assert_eq!(image_types(&out), ["image/png"]);
+    assert!(lossless.lossy.iter().all(|l| !l));
+}
+
+#[test]
+fn oversized_single_rectangles_split_into_strips() {
+    assert_eq!(
+        split_large_rect(Rect::new(0, 0, 640, 700)),
+        vec![Rect::new(0, 0, 640, 700)]
+    );
+    let hd_strips = split_large_rect(Rect::new(10, 20, 1920, 1080));
+    assert_eq!(hd_strips.len(), 4);
+    assert!(hd_strips.iter().all(|r| r.area() <= MAX_ENCODE_PIXELS));
+    assert_eq!(hd_strips.iter().map(|r| r.h).sum::<u32>(), 1080);
+
+    let pool: &'static rayon::ThreadPool = Box::leak(Box::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("pool"),
+    ));
+    let (w, h) = (1920u32, 1080u32);
+    let frame = photo_block(w, h, 7);
+    let (mut serial, mut serial_client, _) = setup_for(w, h, false);
+    let (mut parallel, mut parallel_client, _) = setup_for(w, h, false);
+    serial.pool = None;
+    parallel.pool = Some(pool);
+    serial.put(0, 0, w, h, &frame);
+    parallel.put(0, 0, w, h, &frame);
+
+    let (expected, sent) = flush_into(&mut serial, &mut serial_client);
+    let (stats, out) = flush_into(&mut parallel, &mut parallel_client);
+    assert_eq!(stats.images, 4);
+    assert_eq!(expected.images, 4);
+    assert_eq!(out, sent);
+    assert_eq!(parallel_client.pixels, parallel.pixels);
+}
