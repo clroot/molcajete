@@ -1020,6 +1020,21 @@ impl Display {
         video.frame = frame;
         dirty
     }
+
+    /// Marks the tiles of `rect` hot enough to start a video stream at the
+    /// next flush, regardless of how slowly frames encode. Tile motion halves
+    /// every second of wall-clock time, so restarting the decay at twice
+    /// [`MOTION_HOT`] keeps the area hot for a full second.
+    #[cfg(test)]
+    pub(crate) fn make_hot(&mut self, rect: Rect) {
+        self.last_decay = Instant::now();
+        let (cols, rows) = self.tiles_of(&rect);
+        for ty in rows {
+            for tx in cols.clone() {
+                self.motion[(ty * self.tile_cols + tx) as usize] = 2.0 * MOTION_HOT;
+            }
+        }
+    }
 }
 
 /// Fills the padding of a frame (rows of `stride` bytes, the picture
@@ -1151,8 +1166,9 @@ mod tests {
         let mut out = Output::text();
         display.resize(640, 480, &mut out);
         display.flush(&mut out);
+        display.make_hot(Rect::new(100, 70, 300, 200));
         let (mut starts, mut blobs, mut silent) = (0, 0, 0);
-        for frame in 0..40u32 {
+        for frame in 0..20u32 {
             let mut out = Output::text();
             display.put(100, 70, 300, 200, &noise(frame, 300, 200));
             display.flush(&mut out);
@@ -1164,7 +1180,6 @@ mod tests {
                 blobs += u32::from(out.contains("4.blob,3.101,"));
                 silent += u32::from(!out.contains("4.blob,3.101,"));
             }
-            std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(starts, 1);
         assert_eq!(silent, 3);
@@ -1226,13 +1241,13 @@ mod tests {
         let mut out = Output::text();
         display.resize(640, 480, &mut out);
         display.flush(&mut out);
+        display.make_hot(Rect::new(100, 70, 300, 200));
         let mut sent = String::new();
         for frame in 0..150u32 {
             let mut out = Output::text();
             display.put(100, 70, 300, 200, &noise(frame, 300, 200));
             display.flush(&mut out);
             sent += &out.to_string();
-            std::thread::sleep(Duration::from_millis(5));
         }
         assert!(display.video.is_some());
         assert_eq!(display.video_support.as_ref().unwrap().failures, 0);
@@ -1398,8 +1413,9 @@ mod tests {
     fn video_frames_are_paced_like_any_other_frame() {
         let (display, _log) = display_with_video();
         let mut display = display.with_pacing(Pacing::DESKTOP);
+        display.make_hot(Rect::new(100, 70, 300, 200));
         let mut sent = Instant::now();
-        for frame in 0..40u32 {
+        for frame in 0..10u32 {
             let mut out = Output::text();
             display.put(100, 70, 300, 200, &noise(frame, 300, 200));
             display.flush(&mut out);
@@ -1420,7 +1436,11 @@ mod tests {
         let mut started_at = None;
         for frame in 0..40u32 {
             let mut out = Output::text();
+            // Prevent slow debug encoding from decaying tile motion between
+            // frames while still exercising accumulation through flush.
+            display.last_decay = Instant::now();
             display.put(100, 70, 300, 200, &noise(frame, 300, 200));
+            display.last_decay = Instant::now();
             display.flush(&mut out);
             display.sync(&mut out);
             if out.contains("5.video") {
@@ -1436,7 +1456,6 @@ mod tests {
                 assert!(!out.contains("3.img"), "frame {frame}: {out}");
                 assert!(out.contains("4.blob,3.101,"), "frame {frame}");
             }
-            std::thread::sleep(Duration::from_millis(10));
         }
         let started_at = started_at.expect("video mode never started");
         assert!(started_at < 20, "started late: {started_at}");
@@ -1460,24 +1479,24 @@ mod tests {
     #[test]
     fn text_like_content_stays_lossless() {
         let (mut display, log) = display_with_video();
-        for frame in 0..30u32 {
-            let mut out = Output::text();
-            // Two-colour content changing every frame (e.g. a terminal).
-            let data: Vec<u8> = noise(frame, 300, 200)
-                .chunks_exact(4)
-                .flat_map(|p| {
-                    if p[0] & 1 == 0 {
-                        [0, 0, 0, 255]
-                    } else {
-                        [255; 4]
-                    }
-                })
-                .collect();
-            display.put(100, 70, 300, 200, &data);
-            display.flush(&mut out);
-            display.sync(&mut out);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let area = Rect::new(100, 70, 300, 200);
+        display.make_hot(area);
+        let mut out = Output::text();
+        // Two-colour content (e.g. a terminal).
+        let data: Vec<u8> = noise(1, 300, 200)
+            .chunks_exact(4)
+            .flat_map(|p| {
+                if p[0] & 1 == 0 {
+                    [0, 0, 0, 255]
+                } else {
+                    [255; 4]
+                }
+            })
+            .collect();
+        display.put(area.x, area.y, area.w, area.h, &data);
+        display.flush(&mut out);
+        display.sync(&mut out);
+        assert!(display.busy_area(MOTION_HOT).is_some());
         assert!(display.video.is_none());
         assert!(log.lock().unwrap().is_empty());
     }
@@ -1485,15 +1504,21 @@ mod tests {
     #[test]
     fn a_strip_stays_images() {
         let (mut display, log) = display_with_video();
-        for frame in 0..30u32 {
-            let mut out = Output::text();
-            // Eight tiles wide, less than two high: a taskbar animation.
-            display.put(64, 320, 512, 96, &noise(frame, 512, 96));
-            display.flush(&mut out);
-            display.sync(&mut out);
-            assert!(!out.contains("5.video"), "frame {frame}: {out}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let strip = Rect::new(64, 320, 512, 96);
+        display.make_hot(strip);
+        let mut out = Output::text();
+        // Eight tiles wide, less than two high: a taskbar animation.
+        display.put(
+            strip.x,
+            strip.y,
+            strip.w,
+            strip.h,
+            &noise(1, strip.w, strip.h),
+        );
+        display.flush(&mut out);
+        display.sync(&mut out);
+        assert!(!out.contains("5.video"), "{out}");
+        assert!(display.busy_area(MOTION_HOT).is_some());
         assert!(display.video.is_none());
         assert!(log.lock().unwrap().is_empty());
     }
@@ -1501,24 +1526,22 @@ mod tests {
     #[test]
     fn rejected_stream_disables_video() {
         let (mut display, log) = display_with_video();
+        let area = Rect::new(0, 0, 256, 256);
         let mut out = Output::text();
-        for frame in 0..30u32 {
-            display.put(0, 0, 256, 256, &noise(frame, 256, 256));
-            display.flush(&mut out);
-            display.sync(&mut out);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        display.make_hot(area);
+        display.put(0, 0, 256, 256, &noise(1, 256, 256));
+        display.flush(&mut out);
+        display.sync(&mut out);
         assert!(display.video.is_some());
         let mut out = Output::text();
         display.stream_ack(VIDEO_STREAM, Status::CLIENT_BAD_TYPE, &mut out);
         assert!(out.contains("7.dispose,1.1;"));
         assert!(display.video.is_none());
         let before = log.lock().unwrap().len();
-        for frame in 30..60u32 {
-            display.put(0, 0, 256, 256, &noise(frame, 256, 256));
-            display.flush(&mut out);
-            display.sync(&mut out);
-        }
+        display.make_hot(area);
+        display.put(0, 0, 256, 256, &noise(2, 256, 256));
+        display.flush(&mut out);
+        display.sync(&mut out);
         assert_eq!(log.lock().unwrap().len(), before);
         assert!(display.video.is_none());
     }
@@ -1566,6 +1589,7 @@ mod tests {
 
         // A small change inside one tile.
         let tile = ((rect.y / TILE + 1) * display.tile_cols + rect.x / TILE + 1) as usize;
+        display.last_decay = Instant::now();
         let motion = display.motion.clone();
         display.put(rect.x + 70, rect.y + 70, 10, 10, &noise(2, 10, 10));
         display.flush(&mut out);
@@ -1589,6 +1613,7 @@ mod tests {
             data.extend_from_slice(display.segment(&display.pixels, y, rect.x, rect.x + 64));
             data.extend_from_slice(&noise(y, 64, 1));
         }
+        display.last_decay = Instant::now();
         let motion = display.motion.clone();
         display.put(rect.x, rect.y, 128, 10, &data);
         display.flush(&mut out);
@@ -2086,13 +2111,13 @@ mod tests {
         assert!(!out.contains("5.video"), "{out}");
         assert_eq!(encoded, 0);
         // Busy areas still become videos.
-        for i in 0..20u32 {
-            display.put(64, 64, 320, 256, &noise(i, 320, 256));
-            frame(&mut display, &log);
-        }
+        let player = Rect::new(64, 64, 320, 256);
+        display.make_hot(player);
+        display.put(64, 64, 320, 256, &noise(1, 320, 256));
+        frame(&mut display, &log);
         let video = display.video.as_ref().expect("a video over the busy area");
         assert!(!video.full_screen);
-        assert_eq!(video.rect, Rect::new(64, 64, 320, 256));
+        assert_eq!(video.rect, player);
         // A display the encoder handles goes full screen again.
         let mut out = Output::text();
         display.resize(1280, 720, &mut out);
@@ -2129,14 +2154,9 @@ mod tests {
         // The client is told: its menu shows the switch off again.
         assert!(out.contains("10.video-mode,4.auto;"), "{out}");
         assert!(display.video.is_none());
-        // A busy area still becomes a video of its own. Its tiles are made
-        // hot directly: their score halves every second of wall-clock time,
-        // so painting them in a loop made the test depend on how fast the
-        // machine encodes the frames. The decay starts over now, and the
-        // score is twice what is needed, so a slow machine still gets there.
+        // A busy area still becomes a video of its own.
         let player = Rect::new(64, 64, 320, 256);
-        display.last_decay = Instant::now();
-        set_motion(&mut display, player, 2.0 * MOTION_HOT);
+        display.make_hot(player);
         display.put(64, 64, 320, 256, &noise(21, 320, 256));
         frame(&mut display, &log);
         let video = display.video.as_ref().expect("busy area video");
