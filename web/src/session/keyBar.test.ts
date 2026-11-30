@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test';
-import {KEYSYM, SYMBOLS, isKeyboardOpen, nextHold, showsKeyBar} from './keyBar';
+import {KEYSYM, SYMBOLS, isKeyboardOpen, nextHold, showsDesktopKeyBar, showsKeyBar} from './keyBar';
 
-describe('terminal key bar', () => {
+describe('session key bar', () => {
   test('a tap holds a modifier for one key, the next locks it, the third lets go', () => {
     expect(nextHold('off')).toBe('once');
     expect(nextHold('once')).toBe('locked');
@@ -16,6 +16,13 @@ describe('terminal key bar', () => {
     expect(showsKeyBar(true, false)).toBe(true);
   });
 
+  test('shows desktop key bar from connection default unless overridden for the session', () => {
+    expect(showsDesktopKeyBar(null, false)).toBe(false);
+    expect(showsDesktopKeyBar(null, true)).toBe(true);
+    expect(showsDesktopKeyBar(true, false)).toBe(true);
+    expect(showsDesktopKeyBar(false, true)).toBe(false);
+  });
+
   test('takes the keyboard as open when it covers more than an address bar would', () => {
     // A 393×852 phone upright: Safari's address bar, then the keyboard.
     expect(isKeyboardOpen(852, 852)).toBe(false);
@@ -25,9 +32,10 @@ describe('terminal key bar', () => {
     expect(isKeyboardOpen(393 - 200, 393)).toBe(true);
   });
 
-  test('sends the keysyms terminals expect', () => {
+  test('sends the keysyms terminals and desktops expect', () => {
     expect(KEYSYM.tab).toBe(0xff09);
     expect(KEYSYM.escape).toBe(0xff1b);
+    expect(KEYSYM.delete).toBe(0xffff);
     expect([KEYSYM.left, KEYSYM.up, KEYSYM.right, KEYSYM.down]).toEqual([0xff51, 0xff52, 0xff53, 0xff54]);
     // Latin-1 characters are their own keysyms.
     expect(SYMBOLS.map(s => s.codePointAt(0))).toEqual([0x7c, 0x2f, 0x2d, 0x7e]);

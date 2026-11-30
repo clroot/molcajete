@@ -12,7 +12,7 @@ const connected: SessionState = {
   link: null,
   videoMode: null,
   isAudioBlocked: false,
-  modifiers: {ctrl: 'off', alt: 'off'},
+  modifiers: {ctrl: 'off', alt: 'off', shift: 'off', meta: 'off'},
 };
 
 describe('session events', () => {
@@ -26,9 +26,17 @@ describe('session events', () => {
   });
 
   test('follows the modifiers the key bar holds, until the next connection', () => {
-    const held = reduce(connected, {type: 'modifiers', detail: {ctrl: 'once', alt: 'off'}});
-    expect(held.modifiers).toEqual({ctrl: 'once', alt: 'off'});
-    expect(reduce(held, {type: 'state', detail: 'connecting'}).modifiers).toEqual({ctrl: 'off', alt: 'off'});
+    const held = reduce(connected, {
+      type: 'modifiers',
+      detail: {ctrl: 'once', alt: 'off', shift: 'locked', meta: 'once'},
+    });
+    expect(held.modifiers).toEqual({ctrl: 'once', alt: 'off', shift: 'locked', meta: 'once'});
+    expect(reduce(held, {type: 'state', detail: 'connecting'}).modifiers).toEqual({
+      ctrl: 'off',
+      alt: 'off',
+      shift: 'off',
+      meta: 'off',
+    });
   });
 
   test('says when sound waits for a click', () => {

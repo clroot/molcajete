@@ -198,6 +198,20 @@ describe('connection form', () => {
     expect(vnc).toMatchObject({ok: true, connection: {attributes: {}}});
   });
 
+  test('keeps the desktop key bar default as an attribute on desktop protocols only', () => {
+    expect(emptyConnectionForm().desktopKeyBar).toBe(false);
+    for (const protocol of ['vnc', 'rdp']) {
+      const withBar = {...rdp, protocol, attributes: {'desktop-key-bar': 'true'}};
+      const form = toConnectionForm(withBar);
+      expect(form.desktopKeyBar).toBe(true);
+      expect(toConnection(form)).toEqual({ok: true, connection: withBar});
+    }
+    const ssh = toConnection(
+      changeProtocol(toConnectionForm({...rdp, attributes: {'desktop-key-bar': 'true'}}), 'ssh'),
+    );
+    expect(ssh).toMatchObject({ok: true, connection: {attributes: {}}});
+  });
+
   test('stored credentials are kept unless replaced or cleared', () => {
     const stored = {...rdp, storedSecrets: ['password', 'sftp-password']};
     const form = toConnectionForm(stored);

@@ -30,6 +30,8 @@ const DOM_DELTA_LINE = 1;
 const DOM_DELTA_PAGE = 2;
 const CTRL = 0xffe3;
 const ALT = 0xffe9;
+const SHIFT = 0xffe1;
+const SUPER = 0xffeb;
 const TAB = 0xff09;
 const ALT_GRAPH = 0xfe03;
 const tap = (keysym) => [`${keysym} down`, `${keysym} up`];
@@ -318,13 +320,13 @@ for (const mode of ["worker", "main"]) {
   const pressKey = (keysym) => page.evaluate((k) => window.session.press_key(k), keysym);
   const held = () => page.evaluate(() => window.modifiers);
   assert.deepEqual(await sent(() => hold("ctrl", "once")), [`${CTRL} down`], `${mode}: Ctrl is held`);
-  assert.deepEqual(await held(), { ctrl: "once", alt: "off" });
+  assert.deepEqual(await held(), { ctrl: "once", alt: "off", shift: "off", meta: "off" });
   assert.deepEqual(
     await sent(() => press("c", "KeyC")),
     ["99 down", `${CTRL} up`, "99 up"],
     `${mode}: Ctrl is let go after the key it was held for`,
   );
-  assert.deepEqual(await held(), { ctrl: "off", alt: "off" });
+  assert.deepEqual(await held(), { ctrl: "off", alt: "off", shift: "off", meta: "off" });
   // Text from an on-screen keyboard: the modifier goes with its first character.
   assert.deepEqual(
     await sent(async () => {
@@ -347,10 +349,29 @@ for (const mode of ["worker", "main"]) {
   assert.deepEqual(await sent(() => hold("alt", "locked")), [], `${mode}: locking sends nothing more`);
   assert.deepEqual(await sent(() => pressKey(TAB)), tap(TAB));
   assert.deepEqual(await sent(() => press("b", "KeyB")), typed("b"));
-  assert.deepEqual(await held(), { ctrl: "off", alt: "locked" });
+  assert.deepEqual(await held(), { ctrl: "off", alt: "locked", shift: "off", meta: "off" });
   assert.deepEqual(await sent(() => hold("alt", "off")), [`${ALT} up`]);
-  assert.deepEqual(await held(), { ctrl: "off", alt: "off" });
-  assert.deepEqual(await sent(() => hold("shift", "once")), [], `${mode}: only Ctrl and Alt can be held`);
+  assert.deepEqual(await held(), { ctrl: "off", alt: "off", shift: "off", meta: "off" });
+  // Meta (Cmd/Super) and Shift held for browser-reserved shortcuts such as Cmd+T or Cmd+Shift+T.
+  assert.deepEqual(await sent(() => hold("meta", "once")), [`${SUPER} down`], `${mode}: Meta is held`);
+  assert.deepEqual(await held(), { ctrl: "off", alt: "off", shift: "off", meta: "once" });
+  assert.deepEqual(
+    await sent(() => press("t", "KeyT")),
+    ["116 down", `${SUPER} up`, "116 up"],
+    `${mode}: Meta is let go after the key it was held for`,
+  );
+  assert.deepEqual(await held(), { ctrl: "off", alt: "off", shift: "off", meta: "off" });
+  assert.deepEqual(
+    await sent(async () => {
+      await hold("meta", "once");
+      await hold("shift", "once");
+      await press("t", "KeyT");
+    }),
+    [`${SUPER} down`, `${SHIFT} down`, "116 down", `${SHIFT} up`, `${SUPER} up`, "116 up"],
+    `${mode}: held Meta and Shift release together after one key`,
+  );
+  assert.deepEqual(await held(), { ctrl: "off", alt: "off", shift: "off", meta: "off" });
+  assert.deepEqual(await sent(() => hold("hyper", "once")), [], `${mode}: unknown modifiers are ignored`);
 
   // Touch in terminals: a drag scrolls, a finger that rests first selects, a
   // tap clicks and takes the keyboard, two fingers change the text size.
