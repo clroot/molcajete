@@ -7,6 +7,9 @@
 // to the browser; an image with transparency drawn OVER must come out the
 // same both ways.
 //
+// A WebGL context the browser loses and restores takes the picture along:
+// the player must draw where it is again (GH-182).
+//
 //   node playback.test.mjs        (CHROME=/path/to/chrome to choose the browser)
 import { chromium } from "playwright-core";
 import { readFile } from "node:fs/promises";
@@ -72,8 +75,10 @@ const session = await MolcajeteSession.create(document.getElementById("d"), { pl
 window.session = session;
 window.waiters = [];
 window.errors = [];
+window.contextLost = [];
 session.set_event_handler((type, detail) => {
   if (type === "error") window.errors.push(detail);
+  if (type === "context-lost") window.contextLost.push(detail);
   if (type !== "playback") return;
   window.playerStatus = detail;
   for (const w of window.waiters.splice(0)) w(detail);
@@ -156,6 +161,37 @@ for (const worker of [true, false]) {
   // Playing again from the end starts over.
   await run("seek", 3000);
   near(await pixel(55, 55), blended, "seek to the end");
+
+  // The context lost and restored: drawn again where the player is.
+  const context = (restore) =>
+    worker
+      ? page.evaluate((restore) => window.session.request(restore ? "debug_restore_context" : "debug_lose_context"), restore)
+      : page.evaluate((restore) => {
+          // A lost context offers no extensions: the one that lost it restores it.
+          if (!restore) {
+            const gl = document.querySelector("canvas.guac-display").getContext("webgl2");
+            window.loseContext = gl.getExtension("WEBGL_lose_context");
+          }
+          if (restore) window.loseContext.restoreContext();
+          else window.loseContext.loseContext();
+          return true;
+        }, restore);
+  const contextEvents = (count) =>
+    page.waitForFunction((count) => window.contextLost.length >= count, count, { timeout: 5000 });
+  assert.equal(await context(false), true, `${mode}: WEBGL_lose_context`);
+  await contextEvents(1);
+  const redrawn = page.evaluate(() =>
+    Promise.race([
+      window.until(["paused", "ended"]),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("not drawn again")), 5000)),
+    ]),
+  );
+  assert.equal(await context(true), true, `${mode}: restoreContext`);
+  await contextEvents(2);
+  assert.equal((await redrawn).time, 3000, `${mode}: drawn again at the same time`);
+  assert.deepEqual(await page.evaluate(() => window.contextLost), [true, false], `${mode}: context events`);
+  near(await pixel(5, 5), [0, 0, 255, 255], "restored: the opaque image");
+  assert.deepEqual(await pixel(55, 55), blended, `${mode}: restored: the blended image`);
   await page.close();
   console.log(`ok - playback (${mode})`);
 }
