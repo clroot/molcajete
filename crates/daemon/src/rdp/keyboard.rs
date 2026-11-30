@@ -558,6 +558,22 @@ mod tests {
     }
 
     #[test]
+    fn alt_gr_of_a_windows_browser_types_characters_without_ctrl() {
+        // The client lets go of the Ctrl that Windows sends ahead of AltGr
+        // as AltGr goes down; nothing is held for what AltGr types.
+        let mut k = kb();
+        assert_eq!(k.key(CONTROL_L, true), vec![down(0x1D)]);
+        assert_eq!(k.key(CONTROL_L, false), vec![up(0x1D)]);
+        assert!(k.key(0xFE03, true).is_empty());
+        for (keysym, ch) in [(0x7E, '~'), (0x40, '@'), (0x0100_20AC, '€')] {
+            assert_eq!(k.key(keysym, true), vec![uni(ch as u16, true)]);
+            assert_eq!(k.key(keysym, false), vec![uni(ch as u16, false)]);
+        }
+        assert!(k.key(0xFE03, false).is_empty());
+        assert!(k.release_all().is_empty());
+    }
+
+    #[test]
     fn non_ascii_text_uses_unicode_events() {
         let mut k = kb();
         assert_eq!(k.key(0x0100_D55C, true), vec![uni(0xD55C, true)]);

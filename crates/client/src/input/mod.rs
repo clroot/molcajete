@@ -628,6 +628,141 @@ mod tests {
         );
     }
 
+    const ALT_GR: Option<Modifiers> = Some(Modifiers(Modifiers::ALT_GRAPH));
+
+    /// Types `~`, `@` and `€` with AltGr on a German keyboard, the event
+    /// flags being `flags`, and checks that each goes out on its own.
+    fn type_with_alt_graph(kb: &mut Keyboard, flags: Option<Modifiers>) {
+        for (key, code, keysym) in [
+            ("~", "BracketRight", 0x7E),
+            ("@", "KeyQ", 0x40),
+            ("€", "KeyE", 0x0100_20AC),
+        ] {
+            assert_eq!(
+                kb.key_down(key, code, 0, false, false, flags),
+                Some(vec![(keysym, true)]),
+                "{key}"
+            );
+            assert_eq!(
+                kb.key_up(key, code, 0, false, flags),
+                vec![(keysym, false)],
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_alt_graph_types_without_ctrl() {
+        // The keys typed with AltGr report Ctrl and Alt, with AltGraph or
+        // (CDP-driven events) without it. ControlLeft goes up first, while
+        // AltRight still reports Alt.
+        for flags in [
+            Modifiers::CTRL | Modifiers::ALT | Modifiers::ALT_GRAPH,
+            Modifiers::CTRL | Modifiers::ALT,
+        ] {
+            let alt_gr = Some(Modifiers(flags));
+            let mut kb = Keyboard::default();
+            assert_eq!(
+                kb.key_down("Control", "ControlLeft", 1, false, false, CTRL),
+                Some(vec![(keysym::CONTROL_L, true)])
+            );
+            assert_eq!(
+                kb.key_down("AltGraph", "AltRight", 2, false, false, alt_gr),
+                Some(vec![(keysym::CONTROL_L, false), (keysym::ALT_GRAPH, true)]),
+                "{flags:#b}"
+            );
+            type_with_alt_graph(&mut kb, alt_gr);
+            let alt = Some(Modifiers(Modifiers::ALT));
+            assert_eq!(kb.key_up("Control", "ControlLeft", 1, false, alt), vec![]);
+            assert_eq!(
+                kb.key_up("AltGraph", "AltRight", 2, false, NONE),
+                vec![(keysym::ALT_GRAPH, false)]
+            );
+            assert!(!kb.any_pressed());
+            // ControlLeft is Ctrl again.
+            assert_eq!(
+                kb.key_down("Control", "ControlLeft", 1, false, false, CTRL),
+                Some(vec![(keysym::CONTROL_L, true)])
+            );
+            assert_eq!(
+                kb.key_up("Control", "ControlLeft", 1, false, NONE),
+                vec![(keysym::CONTROL_L, false)]
+            );
+        }
+    }
+
+    #[test]
+    fn windows_alt_graph_held_down_repeats_its_ctrl() {
+        // Chrome reports AltGraph without Ctrl and Alt while AltGr is held,
+        // and repeats ControlLeft (GUACAMOLE-2167). AltRight goes up first,
+        // while ControlLeft still reports Ctrl.
+        let mut kb = Keyboard::default();
+        kb.key_down("Control", "ControlLeft", 1, false, false, CTRL);
+        assert_eq!(
+            kb.key_down("AltGraph", "AltRight", 2, false, false, ALT_GR),
+            Some(vec![(keysym::CONTROL_L, false), (keysym::ALT_GRAPH, true)])
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                kb.key_down("Control", "ControlLeft", 1, false, false, ALT_GR),
+                Some(vec![])
+            );
+            assert_eq!(
+                kb.key_down("AltGraph", "AltRight", 2, false, false, ALT_GR),
+                Some(vec![(keysym::ALT_GRAPH, true)])
+            );
+        }
+        type_with_alt_graph(&mut kb, ALT_GR);
+        assert_eq!(
+            kb.key_up("AltGraph", "AltRight", 2, false, CTRL),
+            vec![(keysym::ALT_GRAPH, false)]
+        );
+        assert_eq!(kb.key_up("Control", "ControlLeft", 1, false, NONE), vec![]);
+        assert!(!kb.any_pressed());
+    }
+
+    #[test]
+    fn a_lost_release_of_the_windows_ctrl_is_forgotten() {
+        let mut kb = Keyboard::default();
+        kb.key_down("Control", "ControlLeft", 1, false, false, CTRL);
+        kb.key_down("AltGraph", "AltRight", 2, false, false, ALT_GR);
+        kb.key_up("AltGraph", "AltRight", 2, false, NONE);
+        // No `keyup` came for ControlLeft: this is a Ctrl of its own.
+        assert_eq!(
+            kb.key_down("Control", "ControlLeft", 1, false, false, CTRL),
+            Some(vec![(keysym::CONTROL_L, true)])
+        );
+        kb.key_up("Control", "ControlLeft", 1, false, NONE);
+        // The page lost focus with AltGr down.
+        kb.key_down("Control", "ControlLeft", 1, false, false, CTRL);
+        kb.key_down("AltGraph", "AltRight", 2, false, false, ALT_GR);
+        assert_eq!(kb.release_all(), vec![(keysym::ALT_GRAPH, false)]);
+        assert_eq!(
+            kb.key_down("Control", "ControlLeft", 1, false, false, CTRL),
+            Some(vec![(keysym::CONTROL_L, true)])
+        );
+    }
+
+    #[test]
+    fn alt_graph_keeps_other_ctrl_presses() {
+        // AltGr on Linux comes without ControlLeft.
+        let mut kb = Keyboard::default();
+        assert_eq!(
+            kb.key_down("AltGraph", "AltRight", 2, false, false, ALT_GR),
+            Some(vec![(keysym::ALT_GRAPH, true)])
+        );
+        type_with_alt_graph(&mut kb, ALT_GR);
+        kb.key_up("AltGraph", "AltRight", 2, false, NONE);
+        // A right Ctrl held with AltGr is the user's own.
+        kb.key_down("Control", "ControlRight", 2, false, false, CTRL);
+        let ctrl_alt_gr = Some(Modifiers(Modifiers::CTRL | Modifiers::ALT_GRAPH));
+        assert_eq!(
+            kb.key_down("AltGraph", "AltRight", 2, false, false, ctrl_alt_gr),
+            Some(vec![(keysym::ALT_GRAPH, true)])
+        );
+        assert!(kb.is_down(&[keysym::CONTROL_R]));
+    }
+
     #[test]
     fn caps_lock_toggle_syncs_modifiers_too() {
         let mut kb = remote(true);
