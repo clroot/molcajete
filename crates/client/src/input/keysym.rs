@@ -20,6 +20,8 @@ pub const ALT_L: u32 = 0xFFE9;
 pub const ALT_R: u32 = 0xFFEA;
 pub const SUPER_L: u32 = 0xFFEB;
 pub const SUPER_R: u32 = 0xFFEC;
+/// AltGr (`XK_ISO_Level3_Shift`).
+pub const ALT_GRAPH: u32 = 0xFE03;
 pub const DELETE: u32 = 0xFFFF;
 pub const CAPS_LOCK: u32 = 0xFFE5;
 /// Hangul/English toggle (`XK_Hangul`).
@@ -34,7 +36,7 @@ fn named_key(key: &str) -> Option<&'static [u32]> {
         "Alphanumeric" => &[0xFF30],
         "Alt" => &[ALT_L, ALT_L, ALT_R],
         "Attn" => &[0xFD0E],
-        "AltGraph" => &[0xFE03],
+        "AltGraph" => &[ALT_GRAPH],
         "ArrowDown" | "Down" | "UIKeyInputDownArrow" => &[0xFF54],
         "ArrowLeft" | "Left" | "UIKeyInputLeftArrow" => &[0xFF51],
         "ArrowRight" | "Right" | "UIKeyInputRightArrow" => &[0xFF53],
@@ -301,7 +303,7 @@ pub fn keysym_for_event(key: &str, code: &str, location: u32) -> Option<u32> {
 
 /// Whether a keysym is a modifier (never auto-repeated, released on blur).
 pub fn is_modifier(keysym: u32) -> bool {
-    matches!(keysym, 0xFFE1..=0xFFEE | 0xFE03)
+    matches!(keysym, 0xFFE1..=0xFFEE | ALT_GRAPH)
 }
 
 #[cfg(test)]

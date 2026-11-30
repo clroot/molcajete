@@ -27,6 +27,7 @@ const WHEEL_DOWN = 16;
 const CTRL = 0xffe3;
 const ALT = 0xffe9;
 const TAB = 0xff09;
+const ALT_GRAPH = 0xfe03;
 const tap = (keysym) => [`${keysym} down`, `${keysym} up`];
 const typed = (text) => [...text].flatMap((c) => tap(c.codePointAt(0)));
 const hangul = (c) => 0x01000000 | c.codePointAt(0);
@@ -218,6 +219,57 @@ for (const mode of ["worker", "main"]) {
   // Shift's own `keyup`, once the page is shown again.
   await sent(() => key("keyUp", "Shift", "ShiftLeft"));
   assert.deepEqual(await sent(() => press("a", "KeyA")), typed("a"), `${mode}: nothing is held after the page is shown`);
+
+  // AltGr on Windows: ControlLeft goes down first, then AltRight as
+  // "AltGraph". That Ctrl is let go as AltGr goes down, so what AltGr types
+  // goes out without it, and nothing stays down. Over CDP the keys report
+  // Ctrl and Alt (1 Alt, 2 Ctrl), as there is no AltGraph flag.
+  assert.deepEqual(
+    await sent(async () => {
+      await key("rawKeyDown", "Control", "ControlLeft", 2);
+      await key("rawKeyDown", "AltGraph", "AltRight", 3);
+      await press("@", "KeyQ", 3);
+      await key("keyUp", "Control", "ControlLeft", 1);
+      await key("keyUp", "AltGraph", "AltRight");
+    }),
+    [`${CTRL} down`, `${CTRL} up`, `${ALT_GRAPH} down`, ...typed("@"), `${ALT_GRAPH} up`],
+    `${mode}: AltGr on Windows types "@" without Ctrl`,
+  );
+  // As Chrome on Windows reports a held AltGr: AltGraph without Ctrl and
+  // Alt, ControlLeft repeated, and AltRight released first.
+  const dispatch = (type, key, code, init = {}) =>
+    page.evaluate(
+      ([type, key, code, init]) =>
+        document
+          .querySelector("textarea")
+          .dispatchEvent(new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true, ...init })),
+      [type, key, code, init],
+    );
+  const altGr = { modifierAltGraph: true };
+  assert.deepEqual(
+    await sent(async () => {
+      await dispatch("keydown", "Control", "ControlLeft", { location: 1, ctrlKey: true });
+      await dispatch("keydown", "AltGraph", "AltRight", { location: 2, ...altGr });
+      await dispatch("keydown", "Control", "ControlLeft", { location: 1, repeat: true, ...altGr });
+      await dispatch("keydown", "AltGraph", "AltRight", { location: 2, repeat: true, ...altGr });
+      for (const [c, code] of [["~", "BracketRight"], ["€", "KeyE"]]) {
+        await dispatch("keydown", c, code, altGr);
+        await dispatch("keyup", c, code, altGr);
+      }
+      await dispatch("keyup", "AltGraph", "AltRight", { location: 2, ctrlKey: true });
+      await dispatch("keyup", "Control", "ControlLeft", { location: 1 });
+    }),
+    [
+      `${CTRL} down`,
+      `${CTRL} up`,
+      `${ALT_GRAPH} down`,
+      `${ALT_GRAPH} down`,
+      ...typed("~"),
+      ...tap(0x010020ac), // €
+      `${ALT_GRAPH} up`,
+    ],
+    `${mode}: a held AltGr on Windows types without Ctrl`,
+  );
 
   // Remote composition: every key goes out as it is pressed.
   await remote(true);
