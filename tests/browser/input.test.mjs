@@ -1,6 +1,6 @@
 // Keyboard and IME handling of the page-side client (web/public/molcajete.js),
-// the keys and held modifiers a page sends for an on-screen keyboard, and
-// touch in terminals, in worker mode and in main-thread mode.
+// the keys and held modifiers a page sends for an on-screen keyboard, touch
+// in terminals, and the mouse wheel, in worker mode and in main-thread mode.
 //
 // Headless Chromium has no system IME, so the events a Korean IME produces are
 // driven over CDP: `keydown` with key "Process" plus composition updates when
@@ -23,7 +23,11 @@ const HANGUL = 0xff31;
 const CAPS_LOCK = 0xffe5;
 // Bits of the button mask of a `mouse` instruction.
 const LEFT = 1;
+const WHEEL_UP = 8;
 const WHEEL_DOWN = 16;
+// `WheelEvent.deltaMode`.
+const DOM_DELTA_LINE = 1;
+const DOM_DELTA_PAGE = 2;
 const CTRL = 0xffe3;
 const ALT = 0xffe9;
 const TAB = 0xff09;
@@ -448,6 +452,43 @@ for (const mode of ["worker", "main"]) {
     `${mode}: a tap in a terminal types the syllable first`,
   );
   await terminal(false);
+
+  // The mouse wheel: one click of a scroll button per notch, whether the
+  // browser reports it in pixels (Chromium's own input, over CDP), in lines
+  // (Firefox) or in pages (Windows set to scroll a screen at a time), which
+  // only a page can make in Chromium; smooth movement adds up.
+  const wheel = (deltaY) =>
+    cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY });
+  const wheelIn = (deltaMode, deltaY) =>
+    page.evaluate(([deltaMode, deltaY]) => {
+      const init = { deltaY, deltaMode, bubbles: true, cancelable: true };
+      document.querySelector("canvas").dispatchEvent(new WheelEvent("wheel", init));
+    }, [deltaMode, deltaY]);
+  const clicks = (button, n) => Array.from({ length: n }, () => [button, 0]).flat();
+  assert.deepEqual(
+    await mice(async () => {
+      for (const deltaY of [100, 100, 120, 120]) await wheel(deltaY);
+    }),
+    clicks(WHEEL_DOWN, 4),
+    `${mode}: a notch of 100 or 120 px clicks once, after another notch too`,
+  );
+  assert.deepEqual(await mice(() => wheel(-300)), clicks(WHEEL_UP, 3), `${mode}: three notches at once click three times`);
+  assert.deepEqual(
+    await mice(async () => {
+      await wheelIn(DOM_DELTA_LINE, 1);
+      await wheelIn(DOM_DELTA_LINE, 3);
+      await wheelIn(DOM_DELTA_PAGE, -1);
+    }),
+    [...clicks(WHEEL_DOWN, 2), ...clicks(WHEEL_UP, 1)],
+    `${mode}: a notch of one line, three lines or a page clicks once`,
+  );
+  assert.deepEqual(
+    await mice(async () => {
+      for (let i = 0; i < 4; i++) await wheel(15);
+    }),
+    clicks(WHEEL_DOWN, 1),
+    `${mode}: four moves of 15 px add up to one click`,
+  );
 
   console.log(`ok - ${mode} mode`);
   await page.close();
