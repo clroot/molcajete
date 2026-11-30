@@ -22,7 +22,8 @@ use molcajete_protocol::{CompositeMode, LineCap, LineJoin, TransferFunction};
 
 use crate::geom::{Affine, Rect};
 use crate::gl::{
-    Clip, CompositeItem, CompositeNode, ImageSource, Paint, Readback, Renderer, Surface,
+    Clip, CompositeItem, CompositeNode, ImageSource, Paint, Readback, Renderer, RendererError,
+    Surface,
 };
 use crate::image::DecodedImage;
 use arrival::Arrival;
@@ -544,6 +545,66 @@ impl Display {
 
     pub fn invalidate(&mut self) {
         self.needs_composite = true;
+    }
+
+    /// The renderer's context was lost (`webglcontextlost`). Every surface
+    /// is let go of while deleting it is still a silent no-op. Frames are
+    /// still applied, to the sizes, the layer tree and the drawing state,
+    /// and their `sync`s answered, but nothing is drawn until
+    /// [`Display::context_restored`].
+    pub fn context_lost(&mut self) {
+        for layer in self.layers.values_mut() {
+            layer.surface = None;
+        }
+        self.cursor.surface = None;
+        self.pending_cursor = None;
+        self.last_cursor = None;
+        self.renderer.context_lost();
+        self.needs_composite = false;
+    }
+
+    /// The renderer's context is back, empty (`webglcontextrestored`):
+    /// every layer gets a transparent surface of its size again, for what
+    /// is drawn from now on, and the software cursor its last image, which
+    /// is kept outside the GPU. Whatever else the layers showed is gone and
+    /// has to be drawn again (`molcajete_protocol::refresh`).
+    pub fn context_restored(&mut self) -> Result<(), RendererError> {
+        self.renderer.restore()?;
+        for layer in self.layers.values_mut() {
+            layer.surface = self
+                .renderer
+                .resize_surface(None, layer.width, layer.height, 0, 0);
+            // Clip masks are rebuilt when next drawn through.
+            layer.clip_dirty = true;
+            self.generation_counter += 1;
+            layer.generation = self.generation_counter;
+        }
+        if let Some((hotspot_x, hotspot_y, width, height, rgba)) = &self.last_cursor_image {
+            self.cursor.hotspot_x = *hotspot_x;
+            self.cursor.hotspot_y = *hotspot_y;
+            self.cursor.width = *width;
+            self.cursor.height = *height;
+            self.cursor.surface = self.renderer.resize_surface(None, *width, *height, 0, 0);
+            if let Some(surface) = &self.cursor.surface {
+                let image = ImageSource::Pixels {
+                    rgba: &premultiply_pixels(rgba),
+                    width: *width,
+                    height: *height,
+                    opaque: false,
+                };
+                let (mode, identity) = (CompositeMode::SRC, Affine::IDENTITY);
+                if let Err(err) =
+                    self.renderer
+                        .draw_image(image, surface, 0, 0, mode, &identity, Clip::default())
+                {
+                    web_sys::console::warn_1(&format!("cursor upload failed: {err:?}").into());
+                }
+            }
+        }
+        // Frames applied while the context was lost were never shown.
+        self.unpresented = Unpresented::default();
+        self.needs_composite = true;
+        Ok(())
     }
 
     /// Discards all queued work and layers (on disconnect).
@@ -1141,6 +1202,12 @@ impl Display {
 
     fn set_cursor(&mut self, hotspot_x: i32, hotspot_y: i32, src: i32, rect: Rect) {
         self.ensure_layer(src);
+        if self.renderer.is_context_lost() {
+            // Its pixels are not there to be read: the pointer stays as it
+            // is, and the same cursor is read again when it comes again.
+            self.last_cursor = None;
+            return;
+        }
         // Reading pixels back stalls the GPU pipeline; skip it when neither
         // the request nor the source pixels changed.
         let key = (
@@ -1288,6 +1355,9 @@ impl Display {
     /// Draws all visible layers onto the canvas.
     pub fn composite(&mut self) {
         self.needs_composite = false;
+        if self.renderer.is_context_lost() {
+            return;
+        }
         let (cw, ch) = self.canvas_size();
         let canvas = self.renderer.canvas();
         if canvas.width() != cw {
@@ -1435,6 +1505,18 @@ fn collect_items<'a>(
             children: nodes,
         });
     }
+}
+
+/// Un-premultiplied RGBA pixels as premultiplied ones.
+fn premultiply_pixels(rgba: &[u8]) -> Vec<u8> {
+    let mut pixels = rgba.to_vec();
+    for px in pixels.as_chunks_mut::<4>().0 {
+        let a = px[3] as u32;
+        for c in &mut px[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+    pixels
 }
 
 fn unpremultiply(mut pixels: Vec<u8>) -> Vec<u8> {

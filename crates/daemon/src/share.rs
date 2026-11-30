@@ -542,7 +542,7 @@ async fn run(
             () = viewer.wake.notified() => {}
             ins = inputs.recv() => {
                 let Some(ins) = ins else { return Ok(()) };
-                if !user.input(ins, None, writer).await {
+                if user.input(ins, None, writer).await == Heard::Left {
                     return Ok(());
                 }
             }
@@ -582,8 +582,11 @@ async fn run(
             () = viewer.wake.notified() => {}
             ins = inputs.recv() => {
                 let Some(ins) = ins else { return Ok(()) };
-                if !user.input(ins, Some(&mut display), writer).await {
-                    return Ok(());
+                match user.input(ins, Some(&mut display), writer).await {
+                    Heard::Left => return Ok(()),
+                    // Everything is to be sent again.
+                    Heard::Refresh => pending = true,
+                    Heard::Done => {}
                 }
             }
             () = sleep_until(due), if due.is_some() => {}
@@ -618,6 +621,16 @@ async fn run(
     }
 }
 
+/// What an instruction of a joined user's client came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Heard {
+    Done,
+    /// The client asked for the whole screen ([`Display::refresh`]).
+    Refresh,
+    /// The user leaves.
+    Left,
+}
+
 /// The input side of a joined user.
 struct User<'a> {
     viewer: &'a Viewer,
@@ -627,17 +640,21 @@ struct User<'a> {
 
 impl User<'_> {
     /// Handles an instruction of the user's client: frame acknowledgements
-    /// for its own display (once it has one), mouse, keys and clipboard for
-    /// the owner's session. `false` when the user leaves.
+    /// and refresh requests for its own display (once it has one), mouse,
+    /// keys and clipboard for the owner's session.
     async fn input(
         &mut self,
         ins: Input,
         display: Option<&mut Display>,
         writer: &mut GuacWriter,
-    ) -> bool {
+    ) -> Heard {
         let event = self.decoder.decode(&ins, writer.buffer());
         match (event, display) {
-            (Some(ClientEvent::Disconnect), _) => return false,
+            (Some(ClientEvent::Disconnect), _) => return Heard::Left,
+            (Some(ClientEvent::Refresh), Some(display)) => {
+                display.refresh(writer.buffer());
+                return Heard::Refresh;
+            }
             (
                 Some(ClientEvent::Sync {
                     timestamp,
@@ -662,7 +679,7 @@ impl User<'_> {
             }
             _ => {}
         }
-        true
+        Heard::Done
     }
 }
 

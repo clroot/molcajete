@@ -291,6 +291,8 @@ export class MolcajeteSession {
     this.#files = new FileTransfers(this.#client, (type, detail) => this.#onFileEvent(type, detail));
     this.#client.set_event_handler((type, detail) => {
       if (this.#files.onEvent(type, detail)) return;
+      // The WebGL context is back, empty: the player draws its position again.
+      if (type === "context-lost" && !detail) this.#player?.redraw();
       if (this.#onAudio(type, detail)) return;
       this.#track(type, detail);
       this.#handler?.(type, detail);

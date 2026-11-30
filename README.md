@@ -41,6 +41,9 @@ Worker**, rendering into an `OffscreenCanvas` with WebGL2:
   cursor image;
 - the layer tree (move, shade, distort, nested opacity groups) is composited
   into a single low-latency (`desynchronized`) canvas once per animation frame;
+- when the browser loses the WebGL context (a GPU reset, a driver update),
+  the client takes it back and, with molcajeted, gets the whole screen sent
+  again, without reconnecting;
 - with molcajeted, areas playing video are streamed as AV1, H.265 or H.264
   (whatever the browser can decode) and decoded with WebCodecs
   `VideoDecoder`, typically in hardware: 1/6–1/15 of the bandwidth of sending
@@ -253,7 +256,7 @@ Prettier and the unit tests (`bun run format` fixes formatting).
 
 ```sh
 cargo test --workspace                       # unit tests (protocol, gateway, guacd, client logic)
-scripts/build-web.sh                         # then: renderer pixel, keyboard/IME/touch, binary tunnel and playback tests
+scripts/build-web.sh                         # then: renderer pixel, keyboard/IME/touch, binary tunnel, context loss and playback tests
 (cd tests/browser && npm install && npm test)
 (cd tests/browser && node video.test.mjs)    # video decoding (needs ffmpeg with libx264/libsvtav1)
 (cd tests/browser && node files.e2e.mjs)     # file transfer against a running gateway (see the file)
@@ -272,6 +275,8 @@ reference implementation produces (composite modes including the "unbounded"
 ones, raster operations, overlapping copies, PNG alpha, clipping, paths,
 patterns, layer trees and frame atomicity). `playback.test.mjs` plays a
 recording with known frames and checks seeking and playing.
+`context.test.mjs` loses and restores the WebGL context during a session
+and checks that the client asks for the whole screen and draws it.
 
 Benchmarks in `tests/browser`:
 

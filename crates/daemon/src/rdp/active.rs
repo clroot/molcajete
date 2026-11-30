@@ -779,6 +779,10 @@ impl<'a> Session<'a> {
                         .stream_ack(stream, status, self.writer.buffer());
                 }
             }
+            ClientEvent::Refresh => {
+                self.display.refresh(self.writer.buffer());
+                self.pacer.mark_dirty(Instant::now());
+            }
             ClientEvent::Disconnect => return Ok(Flow::End),
             ClientEvent::Detached => self.client_detached().await?,
             ClientEvent::Attached(attach) => self.client_attached(&attach).await?,

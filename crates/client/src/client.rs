@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 
 use base64::Engine;
 use molcajete_protocol::server::ServerInstruction as S;
-use molcajete_protocol::{InstructionBuilder, MouseButtons, Parser, Status, apply_time};
+use molcajete_protocol::{InstructionBuilder, MouseButtons, Parser, Status, apply_time, refresh};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{Clamped, JsCast};
 use web_sys::{
@@ -222,6 +222,9 @@ pub struct Inner {
     /// Present when running on the main thread with a DOM; `None` inside a
     /// worker, where input arrives through method calls instead.
     dom: Option<Dom>,
+    /// The loss and the restoring of the WebGL context, heard on the
+    /// display canvas in both modes.
+    context_listeners: Vec<Listener>,
     /// Container size in CSS pixels and the device pixel ratio.
     viewport: (f64, f64),
     dpr: f64,
@@ -468,6 +471,7 @@ impl Inner {
         {
             let mut inner = shared.borrow_mut();
             inner.install_listeners()?;
+            inner.install_context_listeners()?;
             inner.install_timer()?;
         }
         Ok(shared)
@@ -480,7 +484,11 @@ impl Inner {
         let renderer =
             Renderer::new(CanvasTarget::Offscreen(canvas)).map_err(|e| JsValue::from_str(&e.0))?;
         let shared = Self::new_shared(renderer, None);
-        shared.borrow_mut().install_timer()?;
+        {
+            let mut inner = shared.borrow_mut();
+            inner.install_context_listeners()?;
+            inner.install_timer()?;
+        }
         Ok(shared)
     }
 
@@ -490,6 +498,7 @@ impl Inner {
                 self_ref: weak.clone(),
                 keepalive: None,
                 dom,
+                context_listeners: Vec::new(),
                 viewport: (0.0, 0.0),
                 dpr: scope::device_pixel_ratio().unwrap_or(1.0),
                 display: Display::new(renderer),
@@ -563,13 +572,15 @@ impl Inner {
     // DOM wiring
     // ------------------------------------------------------------------
 
-    fn listen<E: JsCast + 'static>(
-        &mut self,
+    /// Registers `handler` for `kind` events on `target`, for as long as
+    /// the returned listener lives.
+    fn listener<E: JsCast + 'static>(
+        &self,
         target: &EventTarget,
         kind: &'static str,
         passive: bool,
         handler: fn(&mut Inner, E),
-    ) -> Result<(), JsValue> {
+    ) -> Result<Listener, JsValue> {
         let weak = self.self_ref.clone();
         let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
             let event: E = event.unchecked_into();
@@ -582,14 +593,72 @@ impl Inner {
             closure.as_ref().unchecked_ref(),
             &options,
         )?;
+        Ok(Listener {
+            target: target.clone(),
+            kind,
+            closure,
+        })
+    }
+
+    fn listen<E: JsCast + 'static>(
+        &mut self,
+        target: &EventTarget,
+        kind: &'static str,
+        passive: bool,
+        handler: fn(&mut Inner, E),
+    ) -> Result<(), JsValue> {
+        let listener = self.listener(target, kind, passive, handler)?;
         if let Some(dom) = self.dom.as_mut() {
-            dom.listeners.push(Listener {
-                target: target.clone(),
-                kind,
-                closure,
-            });
+            dom.listeners.push(listener);
         }
         Ok(())
+    }
+
+    /// Listens for the loss and the restoring of the WebGL context on the
+    /// display canvas: the DOM canvas on the main thread, the
+    /// `OffscreenCanvas` in a worker.
+    fn install_context_listeners(&mut self) -> Result<(), JsValue> {
+        let canvas = self.display.renderer().canvas().event_target();
+        self.context_listeners = vec![
+            self.listener(&canvas, "webglcontextlost", false, Inner::on_context_lost)?,
+            self.listener(&canvas, "webglcontextrestored", true, |inner, _: Event| {
+                inner.on_context_restored()
+            })?,
+        ];
+        Ok(())
+    }
+
+    /// The browser lost the WebGL context, and every layer with it (a GPU
+    /// reset, a driver update, too little GPU memory). Unless the default
+    /// is prevented, the browser never gives it back. Until it does,
+    /// instructions are processed and frames answered as usual, without
+    /// drawing anything.
+    fn on_context_lost(&mut self, event: Event) {
+        event.prevent_default();
+        web_sys::console::warn_1(
+            &"WebGL context lost; waiting for the browser to restore it".into(),
+        );
+        self.display.context_lost();
+        self.emit("context-lost", JsValue::TRUE);
+    }
+
+    /// The browser gave the WebGL context back, empty: the renderer and the
+    /// layers are set up again, and the server is asked for the whole
+    /// screen (`molcajete_protocol::refresh`). A recording starts over from
+    /// its beginning, which the player seeks back from to where it was
+    /// (`RecordingPlayer.redraw`).
+    fn on_context_restored(&mut self) {
+        if let Err(err) = self.display.context_restored() {
+            web_sys::console::error_1(&format!("WebGL context not restored: {}", err.0).into());
+            return;
+        }
+        web_sys::console::info_1(&"WebGL context restored".into());
+        if self.playback.is_some() {
+            self.rewind();
+        } else if self.is_connected() {
+            self.send(&refresh::request());
+        }
+        self.emit("context-lost", JsValue::FALSE);
     }
 
     fn install_listeners(&mut self) -> Result<(), JsValue> {
