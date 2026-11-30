@@ -73,3 +73,16 @@ pub fn rfb(data: &[u8]) {
 pub fn terminal(data: &[u8]) {
     crate::ssh::fuzz::output(data);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::client;
+
+    #[test]
+    fn client_handles_handshake_without_ambient_tokio_runtime() {
+        // Seed input that previously panicked in GuacWriter::flush outside a Tokio runtime.
+        client(b"6.select,3.rdp;4.size,4.1024,3.768;7.connect,4.host;3.key,2.97,1.1;");
+        client(b"");
+        client(b"6.select,3.vnc;7.connect;");
+    }
+}
