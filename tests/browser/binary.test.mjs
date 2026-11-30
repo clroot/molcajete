@@ -388,7 +388,15 @@ for (const mode of ["worker", "main"]) {
     const expected = tunnelKind === "binary" ? BINARY : "guacamole";
     assert.deepEqual(tunnel.offered, tunnelKind === "binary" ? [BINARY, "guacamole"] : ["guacamole"], name);
     assert.equal(tunnel.selected, expected);
-    assert.equal(await page.evaluate(() => window.session.request("tunnel_protocol")), expected, name);
+    // The stand-in gateway records the tunnel as soon as it writes the 101
+    // response, but WebSocket.protocol stays empty until the browser has
+    // read that response and opened the socket, so wait for it.
+    let protocol = "";
+    for (let i = 0; i < 200 && protocol === ""; i++) {
+      protocol = await page.evaluate(() => window.session.request("tunnel_protocol"));
+      if (protocol === "") await page.waitForTimeout(25);
+    }
+    assert.equal(protocol, expected, name);
     // The zstd image type is announced next to the stock ones.
     assert.deepEqual(tunnel.images, ["image/png", "image/jpeg", "image/webp", ZSTD_IMAGE], name);
 
