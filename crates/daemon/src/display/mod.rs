@@ -294,6 +294,9 @@ pub struct Display {
     /// No client is attached ([`Display::detach`]): the framebuffer is kept
     /// up to date, but nothing is encoded.
     detached: bool,
+    /// Whether `pixels` holds real framebuffer contents (false while
+    /// passthrough owns Layer 0, until the next pixel update arrives).
+    framebuffer_valid: bool,
 }
 
 impl Drop for Display {
@@ -669,6 +672,7 @@ impl Display {
             metrics: DisplayMetrics::disabled(),
             share: None,
             detached: false,
+            framebuffer_valid: true,
         }
     }
 
@@ -688,6 +692,9 @@ impl Display {
     /// display sends them as images or as video, and all of it when one of
     /// them still waits for its first frame.
     fn share_frame(&self) {
+        if !self.framebuffer_valid {
+            return;
+        }
         let Some(share) = &self.share else {
             return;
         };
@@ -807,6 +814,7 @@ impl Display {
     }
 
     fn touch(&mut self, rect: &Rect) {
+        self.framebuffer_valid = true;
         self.decay();
         let (cols, rows) = self.tiles_of(rect);
         for ty in rows {
@@ -983,6 +991,26 @@ impl Display {
     /// Clears pending tile dirty flags (used while passthrough owns Layer 0).
     pub fn clear_dirty(&mut self) {
         self.dirty.fill(false);
+    }
+
+    /// Prepares the display for MS-RDPEGFX H.264 passthrough owning Layer 0.
+    pub fn enter_passthrough(&mut self, out: &mut Output) {
+        self.dirty.fill(false);
+        self.framebuffer_valid = false;
+        self.set_video_suppressed(true, out);
+    }
+
+    /// Resets stale mirror and framebuffer state when leaving passthrough so
+    /// server-decoded frames compare against a blank layer and nothing
+    /// publishes a blank snapshot before real pixels arrive.
+    pub fn exit_passthrough(&mut self, out: &mut Output) {
+        self.pixels.fill(0);
+        self.sent.fill(0);
+        self.dirty.fill(false);
+        self.lossy.fill(false);
+        self.heat.fill(0.0);
+        self.motion.fill(0.0);
+        self.set_video_suppressed(false, out);
     }
 
     /// Sends everything that differs between the framebuffer and the client.

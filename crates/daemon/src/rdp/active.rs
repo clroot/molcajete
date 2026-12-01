@@ -308,10 +308,8 @@ impl<'a> Session<'a> {
                         // is picked up with its first PDU.
                         self.pipeline = None;
                         if self.passthrough_active {
-                            self.close_egfx_stream();
-                            self.passthrough_active = false;
+                            self.leave_passthrough();
                             self.held_gfx_acks.clear();
-                            self.display.set_video_suppressed(false, self.writer.buffer());
                         }
                         Flow::Continue
                     }
@@ -645,6 +643,14 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    fn leave_passthrough(&mut self) {
+        self.close_egfx_stream();
+        if self.passthrough_active {
+            self.passthrough_active = false;
+            self.display.exit_passthrough(self.writer.buffer());
+        }
+    }
+
     async fn fallback_passthrough_to_server_decode(
         &mut self,
         disable_permanently: bool,
@@ -657,13 +663,13 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         info!(reason, "switching EGFX passthrough to server decode");
-        self.close_egfx_stream();
-        self.passthrough_active = false;
-        self.display
-            .set_video_suppressed(false, self.writer.buffer());
+        self.leave_passthrough();
         self.drain_held_gfx_acks(true).await?;
+        let fallback_size = self.current_size();
         if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
-            channel.processor_mut().switch_to_server_decode();
+            channel
+                .processor_mut()
+                .switch_to_server_decode(Some(fallback_size));
         }
         Ok(())
     }
@@ -690,8 +696,7 @@ impl<'a> Session<'a> {
                     return Ok(Flow::End);
                 }
             };
-            let sent_replies = !replies.is_empty();
-            if sent_replies {
+            if !replies.is_empty() {
                 self.send_dvc_messages(decoded.channel_id, replies).await?;
             }
             if let Some(transition) = decoded.transition {
@@ -708,23 +713,15 @@ impl<'a> Session<'a> {
                             .await?;
                         } else {
                             self.passthrough_active = true;
-                            self.display.clear_dirty();
-                            self.display
-                                .set_video_suppressed(true, self.writer.buffer());
+                            self.display.enter_passthrough(self.writer.buffer());
                             self.close_egfx_stream();
                             self.open_egfx_stream();
                         }
                     }
-                    PassthroughTransition::ServerDecode => {
-                        let was_passthrough = self.passthrough_active;
-                        self.close_egfx_stream();
-                        self.passthrough_active = false;
-                        self.display
-                            .set_video_suppressed(false, self.writer.buffer());
+                    PassthroughTransition::ServerDecode { needs_redraw } => {
+                        self.leave_passthrough();
                         self.drain_held_gfx_acks(true).await?;
-                        if was_passthrough && !sent_replies {
-                            // Server confirmed a pre-V10.3 capability set without
-                            // in-channel protocol reset: ask for a full redraw.
+                        if needs_redraw {
                             self.request_redraw().await?;
                         }
                     }
@@ -736,7 +733,7 @@ impl<'a> Session<'a> {
                         .await?;
                     self.send_dvc_messages(decoded.channel_id, decoded.frame_acks)
                         .await?;
-                } else if self.display.is_detached() {
+                } else if !self.passthrough_active || self.display.is_detached() {
                     self.send_dvc_messages(decoded.channel_id, decoded.frame_acks)
                         .await?;
                 } else {
@@ -980,12 +977,12 @@ impl<'a> Session<'a> {
                 timestamp,
                 received,
             } => {
-                self.display.ack(timestamp, received);
-                self.drain_held_gfx_acks(false).await?;
                 if self.passthrough_active && self.display.has_viewers() {
                     self.fallback_passthrough_to_server_decode(false, "viewer joined")
                         .await?;
                 }
+                self.display.ack(timestamp, received);
+                self.drain_held_gfx_acks(false).await?;
                 // A user who joins wakes the session this way.
                 self.update_display_suppression().await?;
             }
@@ -1105,9 +1102,7 @@ impl<'a> Session<'a> {
         self.egfx_stream_open = false;
         if self.passthrough_active {
             if eligible {
-                self.display.clear_dirty();
-                self.display
-                    .set_video_suppressed(true, self.writer.buffer());
+                self.display.enter_passthrough(self.writer.buffer());
                 if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
                     channel.processor_mut().request_protocol_reset();
                 }

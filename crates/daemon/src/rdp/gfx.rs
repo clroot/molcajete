@@ -35,8 +35,9 @@ use ironrdp_egfx::compositor::OutputUpdate;
 use ironrdp_egfx::pdu::{
     Avc420BitmapStream, Avc444BitmapStream, CacheToSurfacePdu, CapabilitiesAdvertisePdu,
     CapabilitiesV8Flags, CapabilitiesV10Flags, CapabilitiesV81Flags, CapabilitiesV103Flags,
-    CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitySet, Codec1Type, Encoding,
-    FrameAcknowledgePdu, GfxPdu, QueueDepth, ResetGraphicsPdu, SolidFillPdu, SurfaceToSurfacePdu,
+    CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitySet, Codec1Type, CreateSurfacePdu,
+    Encoding, FrameAcknowledgePdu, GfxPdu, MapSurfaceToOutputPdu, MapSurfaceToScaledOutputPdu,
+    PixelFormat, QueueDepth, ResetGraphicsPdu, SolidFillPdu, SurfaceToSurfacePdu,
     WireToSurface1Pdu, WireToSurface2Pdu, avc_to_annex_b, is_avc_format,
 };
 use ironrdp_graphics::clearcodec::ClearCodecDecoder;
@@ -379,7 +380,33 @@ pub enum PassthroughTransition {
     /// Capabilities (initial or after a protocol reset) confirmed AVC passthrough.
     Active,
     /// Channel entered or fell back to server-side `GraphicsPipelineClient` decode.
-    ServerDecode,
+    ServerDecode {
+        /// Whether the session should ask the RDP server for a full redraw
+        /// (needed when falling back on pre-V10.3 capabilities without an
+        /// in-channel protocol reset).
+        needs_redraw: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum SurfaceMapping {
+    Output {
+        origin_x: u32,
+        origin_y: u32,
+    },
+    ScaledOutput {
+        origin_x: u32,
+        origin_y: u32,
+        target_width: u32,
+        target_height: u32,
+    },
+}
+
+struct PassthroughSurface {
+    width: u16,
+    height: u16,
+    pixel_format: PixelFormat,
+    mapping: Option<SurfaceMapping>,
 }
 
 struct ServerDecodeState {
@@ -395,7 +422,7 @@ struct PassthroughState {
     negotiated_caps: CapabilitySet,
     resetting: bool,
     last_output_size: Option<(u32, u32)>,
-    surfaces: BTreeMap<u16, (u16, u16)>,
+    surfaces: BTreeMap<u16, PassthroughSurface>,
     total_frames_decoded: u32,
     pending_ops: Vec<u8>,
     pending_resize: Option<(u16, u16)>,
@@ -522,7 +549,15 @@ impl PassthroughState {
             }
             GfxPdu::CreateSurface(c) => {
                 if c.width > 0 && c.height > 0 {
-                    self.surfaces.insert(c.surface_id, (c.width, c.height));
+                    self.surfaces.insert(
+                        c.surface_id,
+                        PassthroughSurface {
+                            width: c.width,
+                            height: c.height,
+                            pixel_format: c.pixel_format,
+                            mapping: None,
+                        },
+                    );
                     self.push_op(&EgfxOp::CreateSurface {
                         surface_id: c.surface_id,
                         width: c.width,
@@ -541,6 +576,12 @@ impl PassthroughState {
                 Ok(0)
             }
             GfxPdu::MapSurfaceToOutput(m) => {
+                if let Some(surface) = self.surfaces.get_mut(&m.surface_id) {
+                    surface.mapping = Some(SurfaceMapping::Output {
+                        origin_x: m.output_origin_x,
+                        origin_y: m.output_origin_y,
+                    });
+                }
                 if let (Ok(ox), Ok(oy)) = (
                     u16::try_from(m.output_origin_x),
                     u16::try_from(m.output_origin_y),
@@ -556,6 +597,14 @@ impl PassthroughState {
                 Ok(0)
             }
             GfxPdu::MapSurfaceToScaledOutput(m) => {
+                if let Some(surface) = self.surfaces.get_mut(&m.surface_id) {
+                    surface.mapping = Some(SurfaceMapping::ScaledOutput {
+                        origin_x: m.output_origin_x,
+                        origin_y: m.output_origin_y,
+                        target_width: m.target_width,
+                        target_height: m.target_height,
+                    });
+                }
                 if let (Ok(ox), Ok(oy), Ok(tw), Ok(th)) = (
                     u16::try_from(m.output_origin_x),
                     u16::try_from(m.output_origin_y),
@@ -818,7 +867,7 @@ impl PassthroughState {
         let (surface_w, surface_h) = self
             .surfaces
             .get(&surface_id)
-            .copied()
+            .map(|s| (s.width, s.height))
             .unwrap_or((dest_rect.right, dest_rect.bottom));
         let bound_right = u32::from(dest_rect.right.min(surface_w));
         let bound_bottom = u32::from(dest_rect.bottom.min(surface_h));
@@ -932,9 +981,10 @@ impl PassthroughState {
         pdu: WireToSurface2Pdu,
         metrics: &PipelineMetrics,
     ) -> PduResult<()> {
-        let Some(&(surface_width, surface_height)) = self.surfaces.get(&pdu.surface_id) else {
+        let Some(surface) = self.surfaces.get(&pdu.surface_id) else {
             return Err(pdu_other_err!("unknown surface in WireToSurface2"));
         };
+        let (surface_width, surface_height) = (surface.width, surface.height);
         let tiles = match self.progressive.decode_bitmap(
             pdu.surface_id,
             pdu.codec_context_id,
@@ -1129,7 +1179,9 @@ impl Pipeline {
             let wrapped = zgfx::wrap_uncompressed(&self.decompressed);
             let replies = server_decode.client.process(channel_id, &wrapped)?;
             self.mode = PipelineMode::ServerDecode(Box::new(server_decode));
-            self.pending_transition = Some(PassthroughTransition::ServerDecode);
+            self.pending_transition = Some(PassthroughTransition::ServerDecode {
+                needs_redraw: false,
+            });
             Ok(replies)
         }
     }
@@ -1164,10 +1216,25 @@ impl Pipeline {
         while !cursor.is_empty() {
             let at = cursor.pos();
             let pdu: GfxPdu = decode_cursor(&mut cursor).map_err(|e| decode_err!(e))?;
-            if matches!(pdu, GfxPdu::CapabilitiesConfirm(_)) {
-                state.awaiting_reset_confirm = false;
-                let wrapped = zgfx::wrap_uncompressed(&self.decompressed[at..]);
-                return state.client.process(channel_id, &wrapped);
+            match pdu {
+                GfxPdu::CapabilitiesConfirm(_) => {
+                    state.awaiting_reset_confirm = false;
+                    let wrapped = zgfx::wrap_uncompressed(&self.decompressed[at..]);
+                    return state.client.process(channel_id, &wrapped);
+                }
+                GfxPdu::ResetGraphics(reset)
+                    if reset.width > 0
+                        && reset.height > 0
+                        && reset.width <= MAX_OUTPUT_DIM
+                        && reset.height <= MAX_OUTPUT_DIM =>
+                {
+                    if let Ok(bytes) = encode_pdus(&[GfxPdu::ResetGraphics(reset)]) {
+                        let _ = state
+                            .client
+                            .process(channel_id, &zgfx::wrap_uncompressed(&bytes));
+                    }
+                }
+                _ => {}
             }
         }
         Ok(Vec::new())
@@ -1209,7 +1276,7 @@ impl Pipeline {
                 } else {
                     // Older negotiated version (V8.1 / V10.0-10.2) lacks in-channel reset;
                     // switch to ServerDecode so the session falls back cleanly.
-                    self.switch_to_server_decode(channel_id)
+                    self.switch_to_server_decode(channel_id, None)
                 }
             }
             PipelineMode::ServerDecode(state) => state
@@ -1223,6 +1290,7 @@ impl Pipeline {
     fn switch_to_server_decode(
         &mut self,
         channel_id: u32,
+        fallback_output_size: Option<(u32, u32)>,
     ) -> Option<(Vec<DvcMessage>, Option<PassthroughTransition>)> {
         match &mut self.mode {
             PipelineMode::ServerDecode(_) => None,
@@ -1231,23 +1299,41 @@ impl Pipeline {
                     build_server_decode(self.local_decoder.take(), &self.tally, false);
                 let _ = server_decode.client.start(channel_id);
                 self.mode = PipelineMode::ServerDecode(Box::new(server_decode));
-                Some((Vec::new(), Some(PassthroughTransition::ServerDecode)))
+                Some((
+                    Vec::new(),
+                    Some(PassthroughTransition::ServerDecode {
+                        needs_redraw: false,
+                    }),
+                ))
             }
             PipelineMode::Passthrough(state) => {
                 let negotiated = state.negotiated_caps.clone();
-                let output_size = state.last_output_size;
+                let output_size = state.last_output_size.or(fallback_output_size);
                 let reset_capable = supports_protocol_reset(&negotiated);
                 let mut server_decode =
                     build_server_decode(self.local_decoder.take(), &self.tally, reset_capable);
                 let advertise = server_decode.client.start(channel_id).unwrap_or_default();
                 if reset_capable {
+                    if let Some((width, height)) = output_size {
+                        prime_server_decode_reset_graphics(
+                            &mut server_decode.client,
+                            channel_id,
+                            width,
+                            height,
+                        );
+                    }
                     self.announced = false;
                     self.mode = PipelineMode::ServerDecode(Box::new(server_decode));
-                    Some((advertise, Some(PassthroughTransition::ServerDecode)))
+                    Some((
+                        advertise,
+                        Some(PassthroughTransition::ServerDecode {
+                            needs_redraw: false,
+                        }),
+                    ))
                 } else {
                     // Without V10.3+ protocol reset we prime the client locally
-                    // with the negotiated caps and output size, then let the
-                    // session ask the server for a full redraw.
+                    // with the negotiated caps, output size, and existing surfaces,
+                    // then let the session ask the server for a full redraw.
                     let mut prime = vec![GfxPdu::CapabilitiesConfirm(
                         ironrdp_egfx::pdu::CapabilitiesConfirmPdu::from_typed(&negotiated),
                     )];
@@ -1258,14 +1344,52 @@ impl Pipeline {
                             monitors: Vec::new(),
                         }));
                     }
+                    for (&surface_id, surface) in &state.surfaces {
+                        prime.push(GfxPdu::CreateSurface(CreateSurfacePdu {
+                            surface_id,
+                            width: surface.width,
+                            height: surface.height,
+                            pixel_format: surface.pixel_format,
+                        }));
+                        match surface.mapping {
+                            Some(SurfaceMapping::Output { origin_x, origin_y }) => {
+                                prime.push(GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                                    surface_id,
+                                    output_origin_x: origin_x,
+                                    output_origin_y: origin_y,
+                                }));
+                            }
+                            Some(SurfaceMapping::ScaledOutput {
+                                origin_x,
+                                origin_y,
+                                target_width,
+                                target_height,
+                            }) => {
+                                prime.push(GfxPdu::MapSurfaceToScaledOutput(
+                                    MapSurfaceToScaledOutputPdu {
+                                        surface_id,
+                                        output_origin_x: origin_x,
+                                        output_origin_y: origin_y,
+                                        target_width,
+                                        target_height,
+                                    },
+                                ));
+                            }
+                            None => {}
+                        }
+                    }
                     if let Ok(bytes) = encode_pdus(&prime) {
                         let _ = server_decode
                             .client
                             .process(channel_id, &zgfx::wrap_uncompressed(&bytes));
+                        let _ = server_decode.client.take_output_reset();
                     }
                     self.announced = false;
                     self.mode = PipelineMode::ServerDecode(Box::new(server_decode));
-                    Some((Vec::new(), Some(PassthroughTransition::ServerDecode)))
+                    Some((
+                        Vec::new(),
+                        Some(PassthroughTransition::ServerDecode { needs_redraw: true }),
+                    ))
                 }
             }
         }
@@ -1409,6 +1533,27 @@ fn emit_zstd_op(
             data,
         },
     );
+}
+
+fn prime_server_decode_reset_graphics(
+    client: &mut GraphicsPipelineClient,
+    channel_id: u32,
+    width: u32,
+    height: u32,
+) {
+    if width == 0 || height == 0 || width > MAX_OUTPUT_DIM || height > MAX_OUTPUT_DIM {
+        return;
+    }
+    let reset = [GfxPdu::ResetGraphics(ResetGraphicsPdu {
+        width,
+        height,
+        monitors: Vec::new(),
+    })];
+    if let Ok(bytes) = encode_pdus(&reset) {
+        let _ = client.process(channel_id, &zgfx::wrap_uncompressed(&bytes));
+        // Priming restores the existing output extent; it is not a server resize.
+        let _ = client.take_output_reset();
+    }
 }
 
 fn build_server_decode(
@@ -1569,8 +1714,13 @@ struct Job {
 
 enum Command {
     Message(Job),
-    ResetProtocol { channel_id: u32 },
-    SwitchToServerDecode { channel_id: u32 },
+    ResetProtocol {
+        channel_id: u32,
+    },
+    SwitchToServerDecode {
+        channel_id: u32,
+        fallback_output_size: Option<(u32, u32)>,
+    },
 }
 
 /// The graphics pipeline's dynamic channel.
@@ -1639,9 +1789,12 @@ impl GraphicsChannel {
 
     /// Switches the channel out of passthrough into [`GraphicsPipelineClient`]
     /// server-side decoding.
-    pub fn switch_to_server_decode(&self) {
+    pub fn switch_to_server_decode(&self, fallback_output_size: Option<(u32, u32)>) {
         if let Some(channel_id) = self.channel_id {
-            let _ = self.jobs.send(Command::SwitchToServerDecode { channel_id });
+            let _ = self.jobs.send(Command::SwitchToServerDecode {
+                channel_id,
+                fallback_output_size,
+            });
         }
     }
 
@@ -1688,9 +1841,13 @@ fn decode_messages(
                     decoded_at: Instant::now(),
                 }
             }
-            Command::SwitchToServerDecode { channel_id } => {
+            Command::SwitchToServerDecode {
+                channel_id,
+                fallback_output_size,
+            } => {
                 let mut pipeline = pipeline.lock().unwrap_or_else(PoisonError::into_inner);
-                let Some((replies, transition)) = pipeline.switch_to_server_decode(channel_id)
+                let Some((replies, transition)) =
+                    pipeline.switch_to_server_decode(channel_id, fallback_output_size)
                 else {
                     continue;
                 };
@@ -1797,9 +1954,8 @@ mod tests {
     use ironrdp_core::{ReadCursor, encode_vec};
     use ironrdp_egfx::pdu::{
         Avc420Region, CacheToSurfacePdu, CapabilitiesConfirmPdu, CapabilitiesV8Flags,
-        CapabilitiesV107Flags, Color, CreateSurfacePdu, EndFramePdu, GfxPdu, MapSurfaceToOutputPdu,
-        PixelFormat, Point, ResetGraphicsPdu, StartFramePdu, SurfaceToCachePdu, Timestamp,
-        WireToSurface1Pdu, encode_avc420_bitmap_stream,
+        CapabilitiesV107Flags, Color, EndFramePdu, GfxPdu, Point, ResetGraphicsPdu, StartFramePdu,
+        SurfaceToCachePdu, Timestamp, WireToSurface1Pdu, encode_avc420_bitmap_stream,
     };
     use ironrdp_graphics::zgfx;
     use ironrdp_pdu::geometry::ExclusiveRectangle;
@@ -2239,7 +2395,12 @@ mod tests {
             .expect("process");
 
         let res = decoded.blocking_recv().expect("decoded");
-        assert_eq!(res.transition, Some(PassthroughTransition::ServerDecode));
+        assert_eq!(
+            res.transition,
+            Some(PassthroughTransition::ServerDecode {
+                needs_redraw: false
+            })
+        );
         assert!(res.passthrough.is_empty());
         let mut disp = display(64, 48);
         res.frames.expect("server decoded frames").draw(&mut disp);
@@ -2293,9 +2454,14 @@ mod tests {
         assert_eq!(r1.transition, Some(PassthroughTransition::Active));
 
         // Switch to server decode mid-stream.
-        channel.switch_to_server_decode();
+        channel.switch_to_server_decode(None);
         let sw = decoded.blocking_recv().expect("switch");
-        assert_eq!(sw.transition, Some(PassthroughTransition::ServerDecode));
+        assert_eq!(
+            sw.transition,
+            Some(PassthroughTransition::ServerDecode {
+                needs_redraw: false
+            })
+        );
         assert!(matches!(
             decode(sw.replies.expect("advertise")).as_slice(),
             [GfxPdu::CapabilitiesAdvertise(_)]
@@ -2349,6 +2515,218 @@ mod tests {
         let mut disp = display(64, 48);
         r_post.frames.expect("frames").draw(&mut disp);
         assert_eq!(pixel(&disp, 8, 8), [44, 55, 66]);
+    }
+
+    #[test]
+    fn passthrough_switches_to_server_decode_without_post_reset_graphics() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        channel.start(CHANNEL).expect("start");
+
+        let init = [
+            GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(
+                &CapabilitySet::V10_7 {
+                    flags: CapabilitiesV107Flags::SMALL_CACHE,
+                },
+            )),
+            GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                width: 64,
+                height: 48,
+                monitors: Vec::new(),
+            }),
+            GfxPdu::CreateSurface(CreateSurfacePdu {
+                surface_id: SURFACE,
+                width: 64,
+                height: 48,
+                pixel_format: PixelFormat::XRgb,
+            }),
+            GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                surface_id: SURFACE,
+                output_origin_x: 0,
+                output_origin_y: 0,
+            }),
+            start_frame(1),
+            paint(rect(0, 0, 8, 8), [1, 2, 3]),
+            GfxPdu::EndFrame(EndFramePdu { frame_id: 1 }),
+        ];
+        let bytes: Vec<u8> = init.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+        channel
+            .process(CHANNEL, &zgfx::wrap_uncompressed(&bytes))
+            .expect("process");
+        let r1 = decoded.blocking_recv().expect("r1");
+        assert_eq!(r1.transition, Some(PassthroughTransition::Active));
+
+        channel.switch_to_server_decode(None);
+        let sw = decoded.blocking_recv().expect("switch");
+        assert_eq!(
+            sw.transition,
+            Some(PassthroughTransition::ServerDecode {
+                needs_redraw: false
+            })
+        );
+
+        // Server confirms V10.7 and recreates surfaces without resending ResetGraphics.
+        let post_confirm = [
+            GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(
+                &CapabilitySet::V10_7 {
+                    flags: CapabilitiesV107Flags::SMALL_CACHE,
+                },
+            )),
+            GfxPdu::CreateSurface(CreateSurfacePdu {
+                surface_id: SURFACE,
+                width: 64,
+                height: 48,
+                pixel_format: PixelFormat::XRgb,
+            }),
+            GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                surface_id: SURFACE,
+                output_origin_x: 0,
+                output_origin_y: 0,
+            }),
+            start_frame(1),
+            paint(rect(4, 4, 12, 12), [77, 88, 99]),
+            GfxPdu::EndFrame(EndFramePdu { frame_id: 1 }),
+        ];
+        let post_bytes: Vec<u8> = post_confirm
+            .iter()
+            .flat_map(|p| encode_vec(p).unwrap())
+            .collect();
+        channel
+            .process(CHANNEL, &zgfx::wrap_uncompressed(&post_bytes))
+            .expect("post");
+        let r_post = decoded.blocking_recv().expect("post res");
+        let frames = r_post.frames.expect("frames");
+        assert_eq!(frames.resized, None);
+        let mut disp = display(64, 48);
+        frames.draw(&mut disp);
+        assert_eq!(pixel(&disp, 8, 8), [77, 88, 99]);
+    }
+
+    #[test]
+    fn passthrough_switches_to_server_decode_using_fallback_output_size() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        channel.start(CHANNEL).expect("start");
+
+        // Server confirms V10.7 before sending ResetGraphics.
+        let init = [GfxPdu::CapabilitiesConfirm(
+            CapabilitiesConfirmPdu::from_typed(&CapabilitySet::V10_7 {
+                flags: CapabilitiesV107Flags::SMALL_CACHE,
+            }),
+        )];
+        let bytes: Vec<u8> = init.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+        channel
+            .process(CHANNEL, &zgfx::wrap_uncompressed(&bytes))
+            .expect("process");
+        let r1 = decoded.blocking_recv().expect("r1");
+        assert_eq!(r1.transition, Some(PassthroughTransition::Active));
+
+        channel.switch_to_server_decode(Some((64, 48)));
+        let sw = decoded.blocking_recv().expect("switch");
+        assert_eq!(
+            sw.transition,
+            Some(PassthroughTransition::ServerDecode {
+                needs_redraw: false
+            })
+        );
+
+        let post_confirm = [
+            GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(&CapabilitySet::V8 {
+                flags: CapabilitiesV8Flags::SMALL_CACHE,
+            })),
+            GfxPdu::CreateSurface(CreateSurfacePdu {
+                surface_id: SURFACE,
+                width: 64,
+                height: 48,
+                pixel_format: PixelFormat::XRgb,
+            }),
+            GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                surface_id: SURFACE,
+                output_origin_x: 0,
+                output_origin_y: 0,
+            }),
+            start_frame(1),
+            paint(rect(2, 2, 10, 10), [11, 22, 33]),
+            GfxPdu::EndFrame(EndFramePdu { frame_id: 1 }),
+        ];
+        let post_bytes: Vec<u8> = post_confirm
+            .iter()
+            .flat_map(|p| encode_vec(p).unwrap())
+            .collect();
+        channel
+            .process(CHANNEL, &zgfx::wrap_uncompressed(&post_bytes))
+            .expect("post");
+        let r_post = decoded.blocking_recv().expect("post res");
+        let frames = r_post.frames.expect("frames");
+        assert_eq!(frames.resized, None);
+        let mut disp = display(64, 48);
+        frames.draw(&mut disp);
+        assert_eq!(pixel(&disp, 6, 6), [11, 22, 33]);
+    }
+
+    #[test]
+    fn passthrough_pre_v10_3_fallback_preserves_surfaces_and_requests_redraw() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        channel.start(CHANNEL).expect("start");
+
+        let init = [
+            GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(
+                &CapabilitySet::V10_2 {
+                    flags: CapabilitiesV10Flags::SMALL_CACHE,
+                },
+            )),
+            GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                width: 64,
+                height: 48,
+                monitors: Vec::new(),
+            }),
+            GfxPdu::CreateSurface(CreateSurfacePdu {
+                surface_id: SURFACE,
+                width: 64,
+                height: 48,
+                pixel_format: PixelFormat::XRgb,
+            }),
+            GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                surface_id: SURFACE,
+                output_origin_x: 0,
+                output_origin_y: 0,
+            }),
+            start_frame(1),
+            paint(rect(0, 0, 8, 8), [1, 2, 3]),
+            GfxPdu::EndFrame(EndFramePdu { frame_id: 1 }),
+        ];
+        let bytes: Vec<u8> = init.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+        channel
+            .process(CHANNEL, &zgfx::wrap_uncompressed(&bytes))
+            .expect("process");
+        let r1 = decoded.blocking_recv().expect("r1");
+        assert_eq!(r1.transition, Some(PassthroughTransition::Active));
+
+        channel.switch_to_server_decode(None);
+        let sw = decoded.blocking_recv().expect("switch");
+        assert_eq!(
+            sw.transition,
+            Some(PassthroughTransition::ServerDecode { needs_redraw: true })
+        );
+        assert!(sw.replies.expect("no protocol reset").is_empty());
+
+        // Server redraws onto the existing surface without protocol reset.
+        let redraw = [
+            start_frame(2),
+            paint(rect(4, 4, 12, 12), [55, 66, 77]),
+            GfxPdu::EndFrame(EndFramePdu { frame_id: 2 }),
+        ];
+        let redraw_bytes: Vec<u8> = redraw.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+        channel
+            .process(CHANNEL, &zgfx::wrap_uncompressed(&redraw_bytes))
+            .expect("redraw");
+        let r_redraw = decoded.blocking_recv().expect("redraw res");
+        let frames = r_redraw.frames.expect("frames");
+        assert_eq!(frames.resized, None);
+        let mut disp = display(64, 48);
+        frames.draw(&mut disp);
+        assert_eq!(pixel(&disp, 8, 8), [55, 66, 77]);
     }
 
     #[test]
