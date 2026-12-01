@@ -24,6 +24,8 @@ enum Kind {
     Cursor,
     /// The end of the frame.
     Sync,
+    /// Non-drawing lifecycle operation.
+    Ignore,
 }
 
 fn layer_kind(layer: i32) -> Kind {
@@ -37,6 +39,7 @@ fn layer_kind(layer: i32) -> Kind {
 fn kind(op: &Op) -> Kind {
     match op {
         Op::Sync { .. } => Kind::Sync,
+        Op::Egfx(crate::egfx::EgfxDisplayOp::Reset) => Kind::Ignore,
         Op::Egfx(_) => Kind::Visible,
         Op::Image { layer, .. } => layer_kind(*layer),
         Op::Draw(op) => match op {
@@ -95,7 +98,7 @@ impl Arrival {
             }
             // The buffer drawing so far was the cursor image.
             Kind::Cursor => self.buffered = None,
-            Kind::Sync => {}
+            Kind::Sync | Kind::Ignore => {}
         }
     }
 

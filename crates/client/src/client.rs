@@ -1540,6 +1540,8 @@ impl Inner {
                     Err(err) => {
                         web_sys::console::warn_1(&format!("egfx stream {stream}: {err}").into());
                         self.streams.remove(&stream);
+                        self.display
+                            .enqueue(Op::Egfx(crate::egfx::EgfxDisplayOp::Reset));
                         self.send_ack(stream, "EGFX decoding failed", Status::CLIENT_BAD_TYPE);
                     }
                 }
@@ -1595,7 +1597,11 @@ impl Inner {
                 self.emit("stream-end", object(&[("stream", JsValue::from(stream))]));
             }
             Some(InStream::Video(video)) => video.finish(),
-            Some(InStream::Egfx(egfx)) => egfx.finish(),
+            Some(InStream::Egfx(egfx)) => {
+                egfx.finish();
+                self.display
+                    .enqueue(Op::Egfx(crate::egfx::EgfxDisplayOp::Reset));
+            }
             None => {}
         }
     }
@@ -1742,7 +1748,10 @@ impl Inner {
             self.streams.get(&stream),
             Some(InStream::Video(_) | InStream::Egfx(_))
         ) {
-            self.streams.remove(&stream);
+            if matches!(self.streams.remove(&stream), Some(InStream::Egfx(_))) {
+                self.display
+                    .enqueue(Op::Egfx(crate::egfx::EgfxDisplayOp::Reset));
+            }
             self.send_ack(stream, "Video decoding failed", Status::CLIENT_BAD_TYPE);
         }
     }
