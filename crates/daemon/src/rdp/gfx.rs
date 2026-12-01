@@ -386,6 +386,16 @@ pub enum PassthroughTransition {
         /// in-channel protocol reset).
         needs_redraw: bool,
     },
+    /// A return to passthrough was asked for and is under way: the channel
+    /// advertised its capabilities again, and `Active` follows the server's
+    /// confirmation.
+    Returning,
+    /// A return to passthrough was asked for while the channel was still
+    /// negotiating or waiting for a confirmation: ask again later.
+    Busy,
+    /// A return to passthrough was asked for and the channel cannot make it:
+    /// the negotiated capabilities carry no H.264 or no in-channel reset.
+    Unavailable,
 }
 
 #[derive(Clone, Copy)]
@@ -1395,6 +1405,43 @@ impl Pipeline {
         }
     }
 
+    /// Takes the channel from server-side decoding back to passthrough with an
+    /// in-channel protocol reset ([MS-RDPEGFX] 3.3.5.19): the capabilities the
+    /// server confirmed are advertised again (`Returning`), and its
+    /// confirmation starts passthrough (`Active`) with new surfaces and a
+    /// whole frame. A channel that is not decoding yet answers `Busy`, one
+    /// whose capabilities do not allow it `Unavailable`.
+    fn switch_to_passthrough(&mut self) -> (Vec<DvcMessage>, PassthroughTransition) {
+        let busy = (Vec::new(), PassthroughTransition::Busy);
+        let unavailable = (Vec::new(), PassthroughTransition::Unavailable);
+        let PipelineMode::ServerDecode(state) = &self.mode else {
+            return busy;
+        };
+        if state.awaiting_reset_confirm || !state.client.is_active() {
+            return busy;
+        }
+        let Some(caps) = state.client.negotiated_capabilities().cloned() else {
+            return unavailable;
+        };
+        let (avc420, avc444) = cap_avc_support(&caps);
+        if !(avc420 || avc444) {
+            return unavailable;
+        }
+        let had_decoder = state.decoder_name.is_some();
+        let mut passthrough = PassthroughState::new(caps);
+        let Some(advertise) = passthrough.prepare_protocol_reset() else {
+            return unavailable;
+        };
+        // The decoder went into the client that is dropped here: a later
+        // fallback to server-side decoding needs one of its own.
+        if had_decoder && self.local_decoder.is_none() {
+            self.local_decoder = crate::video::h264_decoder();
+        }
+        self.announced = false;
+        self.mode = PipelineMode::Passthrough(Box::new(passthrough));
+        (advertise, PassthroughTransition::Returning)
+    }
+
     fn announce(&mut self) {
         if self.announced {
             return;
@@ -1402,6 +1449,10 @@ impl Pipeline {
         match &self.mode {
             PipelineMode::Negotiating => {}
             PipelineMode::Passthrough(state) => {
+                if state.resetting {
+                    // The server has not confirmed the capabilities yet.
+                    return;
+                }
                 self.announced = true;
                 let codecs = cap_avc_support(&state.negotiated_caps);
                 info!(
@@ -1721,6 +1772,9 @@ enum Command {
         channel_id: u32,
         fallback_output_size: Option<(u32, u32)>,
     },
+    SwitchToPassthrough {
+        channel_id: u32,
+    },
 }
 
 /// The graphics pipeline's dynamic channel.
@@ -1798,6 +1852,15 @@ impl GraphicsChannel {
         }
     }
 
+    /// Asks a channel that decodes on the server side to go back to
+    /// passthrough. The answer comes as a transition: `Returning` and, once
+    /// the server has confirmed, `Active`; `Busy` or `Unavailable` otherwise.
+    pub fn switch_to_passthrough(&self) {
+        if let Some(channel_id) = self.channel_id {
+            let _ = self.jobs.send(Command::SwitchToPassthrough { channel_id });
+        }
+    }
+
     fn pipeline(&self) -> std::sync::MutexGuard<'_, Pipeline> {
         self.pipeline.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1858,6 +1921,19 @@ fn decode_messages(
                     frames: None,
                     passthrough: Vec::new(),
                     transition,
+                    decoded_at: Instant::now(),
+                }
+            }
+            Command::SwitchToPassthrough { channel_id } => {
+                let mut pipeline = pipeline.lock().unwrap_or_else(PoisonError::into_inner);
+                let (replies, transition) = pipeline.switch_to_passthrough();
+                Decoded {
+                    channel_id,
+                    replies: Ok(replies),
+                    frame_acks: Vec::new(),
+                    frames: None,
+                    passthrough: Vec::new(),
+                    transition: Some(transition),
                     decoded_at: Instant::now(),
                 }
             }

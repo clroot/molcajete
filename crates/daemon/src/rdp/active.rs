@@ -136,11 +136,26 @@ pub struct Session<'a> {
     passthrough_enabled: Arc<AtomicBool>,
     /// Whether MS-RDPEGFX passthrough currently drives the client display.
     passthrough_active: bool,
+    /// Where a return from server-side decoding to passthrough stands.
+    passthrough_return: PassthroughReturn,
     /// Whether `EGFX_STREAM` has been opened toward the attached client.
     egfx_stream_open: bool,
     /// Completed passthrough `FrameAcknowledge` replies held back while
     /// `display.unacked_frames() > MAX_UNACKED_FRAMES`.
     held_gfx_acks: VecDeque<(u32, DvcMessage)>,
+}
+
+/// A session whose passthrough gave way to server-side decoding (a user
+/// joined, a recording started) goes back to it once nobody but its own
+/// client looks at the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PassthroughReturn {
+    /// Nothing asked of the channel.
+    Idle,
+    /// The channel was asked and has not answered.
+    Requested,
+    /// The channel cannot: asking again waits for a new channel or client.
+    Unavailable,
 }
 
 impl<'a> Session<'a> {
@@ -217,6 +232,7 @@ impl<'a> Session<'a> {
             copy_time: Duration::ZERO,
             passthrough_enabled,
             passthrough_active: false,
+            passthrough_return: PassthroughReturn::Idle,
             egfx_stream_open: false,
             held_gfx_acks: VecDeque::new(),
         }
@@ -307,6 +323,7 @@ impl<'a> Session<'a> {
                         // The channel is gone. One the server opens again
                         // is picked up with its first PDU.
                         self.pipeline = None;
+                        self.passthrough_return = PassthroughReturn::Idle;
                         if self.passthrough_active {
                             self.leave_passthrough();
                             self.held_gfx_acks.clear();
@@ -365,6 +382,7 @@ impl<'a> Session<'a> {
                         self.fallback_passthrough_to_server_decode(false, "viewer joined")
                             .await?;
                     }
+                    self.return_to_passthrough();
                     if !self.display.is_detached()
                         && self
                             .display
@@ -651,6 +669,27 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Asks the channel to go back to passthrough when the session decodes
+    /// on the server side only because somebody else was looking: its
+    /// client may use passthrough, is attached, and no user is joined any
+    /// more. The channel answers with a transition: `Returning` and, after
+    /// the server has confirmed the reset, `Active`.
+    fn return_to_passthrough(&mut self) {
+        if self.passthrough_active
+            || self.passthrough_return != PassthroughReturn::Idle
+            || self.pipeline.is_none()
+            || !self.passthrough_enabled.load(Ordering::Acquire)
+            || self.display.is_detached()
+            || self.display.has_viewers()
+        {
+            return;
+        }
+        if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
+            channel.processor_mut().switch_to_passthrough();
+            self.passthrough_return = PassthroughReturn::Requested;
+        }
+    }
+
     async fn fallback_passthrough_to_server_decode(
         &mut self,
         disable_permanently: bool,
@@ -701,7 +740,22 @@ impl<'a> Session<'a> {
             }
             if let Some(transition) = decoded.transition {
                 match transition {
+                    PassthroughTransition::Returning => {
+                        info!(
+                            reason = "no viewers left",
+                            "switching server decode back to EGFX passthrough"
+                        );
+                    }
+                    PassthroughTransition::Busy => {
+                        // Still negotiating: the next sync or keepalive asks again.
+                        self.passthrough_return = PassthroughReturn::Idle;
+                    }
+                    PassthroughTransition::Unavailable => {
+                        debug!("the channel cannot go back to EGFX passthrough");
+                        self.passthrough_return = PassthroughReturn::Unavailable;
+                    }
                     PassthroughTransition::Active => {
+                        self.passthrough_return = PassthroughReturn::Idle;
                         if self.display.has_viewers()
                             || !self.passthrough_enabled.load(Ordering::Acquire)
                         {
@@ -719,6 +773,7 @@ impl<'a> Session<'a> {
                         }
                     }
                     PassthroughTransition::ServerDecode { needs_redraw } => {
+                        self.passthrough_return = PassthroughReturn::Idle;
                         self.leave_passthrough();
                         self.drain_held_gfx_acks(true).await?;
                         if needs_redraw {
@@ -985,6 +1040,8 @@ impl<'a> Session<'a> {
                 self.drain_held_gfx_acks(false).await?;
                 // A user who joins wakes the session this way.
                 self.update_display_suppression().await?;
+                // And the last one who left gives passthrough back.
+                self.return_to_passthrough();
             }
             ClientEvent::File(event) => {
                 if let Some(files) = &mut self.files {
@@ -1096,12 +1153,14 @@ impl<'a> Session<'a> {
         let eligible = self.settings.gfx
             && !self.settings.force_lossless
             && session::video_allows_h264()
-            && session::client_supports_egfx_h264(info)
-            && !self.display.has_viewers();
+            && session::client_supports_egfx_h264(info);
+        // Users who are joined keep passthrough off for now, not for good:
+        // it comes back when the last of them has left.
         self.passthrough_enabled.store(eligible, Ordering::Release);
+        self.passthrough_return = PassthroughReturn::Idle;
         self.egfx_stream_open = false;
         if self.passthrough_active {
-            if eligible {
+            if eligible && !self.display.has_viewers() {
                 self.display.enter_passthrough(self.writer.buffer());
                 if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
                     channel.processor_mut().request_protocol_reset();
