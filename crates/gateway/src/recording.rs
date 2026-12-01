@@ -273,6 +273,15 @@ pub fn stock_formats_only(info: &mut ClientInfo) {
     info.video.clear();
 }
 
+/// Drops the EGFX H.264 passthrough video format from a recorded session so
+/// recordings keep only frames/streams the player can seek through cleanly.
+pub fn strip_egfx_passthrough(info: &mut ClientInfo) {
+    info.video.retain(|mimetype| {
+        mimetype.split(';').next().map(str::trim)
+            != Some(molcajete_protocol::video::MIMETYPE_EGFX_H264)
+    });
+}
+
 /// Whether sessions of `connection` are recorded under `config`.
 pub fn wanted(config: &RecordingsConfig, connection: &ConnectionRecord) -> bool {
     config.enabled && connection.flag(attributes::RECORD)
@@ -786,6 +795,20 @@ mod tests {
         stock_formats_only(&mut info);
         assert_eq!(info.image, ["image/png", "image/jpeg"]);
         assert!(info.video.is_empty());
+    }
+
+    #[test]
+    fn recorded_session_drops_egfx_passthrough() {
+        let mut info = ClientInfo {
+            video: vec![
+                "video/av1".into(),
+                molcajete_protocol::video::MIMETYPE_EGFX_H264.into(),
+                "video/h264".into(),
+            ],
+            ..ClientInfo::default()
+        };
+        strip_egfx_passthrough(&mut info);
+        assert_eq!(info.video, ["video/av1", "video/h264"]);
     }
 
     #[test]

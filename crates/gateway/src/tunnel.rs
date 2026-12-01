@@ -299,8 +299,11 @@ async fn serve_tunnel(
         _ => None,
     };
     let record = recording::wanted(&state.config.recordings, &connection);
-    if record && !connection.flag(attributes::RECORD_MOLCAJETE_FORMATS) {
-        recording::stock_formats_only(&mut request.info);
+    if record {
+        recording::strip_egfx_passthrough(&mut request.info);
+        if !connection.flag(attributes::RECORD_MOLCAJETE_FORMATS) {
+            recording::stock_formats_only(&mut request.info);
+        }
     }
     info!(
         connection = %connection.id,
