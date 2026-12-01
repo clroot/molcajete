@@ -1,6 +1,7 @@
 //! The active session: server graphics, pointer and clipboard go to the
 //! Guacamole client; client input goes to the server.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use ironrdp_cliprdr::CliprdrClient;
@@ -42,10 +43,10 @@ use super::pacing::FramePacer;
 use super::rdpdr_channel::RdpdrChannel;
 use super::settings::{self, ResizeMethod, Settings};
 use super::slow_path;
-use crate::display::{Display, ImageFormats, Pacing, VIDEO_MODE, VideoMode};
+use crate::display::{Display, FlushStats, ImageFormats, Pacing, SyncReply, VIDEO_MODE, VideoMode};
 use crate::files::{self, Transfers};
 use crate::handshake::ClientInfo;
-use crate::io::GuacWriter;
+use crate::io::{GuacWriter, Output};
 use crate::remote::{DecodeTime, WriteCause, Writes};
 use crate::send_error;
 use crate::session::{self, ClientEvent, Input, InputDecoder};
@@ -79,6 +80,30 @@ struct PendingResize {
     due: tokio::time::Instant,
 }
 
+struct Flushed {
+    display: Display,
+    out: Output,
+    stats: FlushStats,
+    started: Instant,
+    flush_elapsed: Duration,
+}
+
+struct PendingUpdate {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+enum DeferredDisplay {
+    Ack { timestamp: i64, received: SyncReply },
+    StreamAck { stream: i32, status: Status },
+    Refresh,
+    VideoMode(VideoMode),
+    Cursor(Cursor),
+}
+
 pub struct Session<'a> {
     settings: &'a Settings,
     writer: &'a mut GuacWriter,
@@ -87,7 +112,13 @@ pub struct Session<'a> {
     rdp_reader: TokioFramed<ReadHalf<RdpStream>>,
     rdp_writer: TokioFramed<WriteHalf<RdpStream>>,
     activation: ConnectionActivationFactory,
-    display: Display,
+    /// `Some` while the session owns the display, `None` while an off-loop
+    /// flush task holds it.
+    display: Option<Display>,
+    flushing: Option<tokio::task::JoinHandle<Flushed>>,
+    pending_frames: VecDeque<Frames>,
+    pending_updates: VecDeque<PendingUpdate>,
+    deferred: Vec<DeferredDisplay>,
     pacer: FramePacer,
     keyboard: Keyboard,
     mouse: Mouse,
@@ -162,7 +193,7 @@ impl<'a> Session<'a> {
             rdp_reader,
             rdp_writer,
             activation: result.activation_factory,
-            display: {
+            display: Some({
                 let mut display = Display::new(
                     ImageFormats::from_mimetypes(&info.image),
                     settings.force_lossless,
@@ -171,7 +202,11 @@ impl<'a> Session<'a> {
                 .with_pacing(Pacing::DESKTOP);
                 session::enable_video(&mut display, info);
                 display
-            },
+            }),
+            flushing: None,
+            pending_frames: VecDeque::new(),
+            pending_updates: VecDeque::new(),
+            deferred: Vec::new(),
             pacer: FramePacer::new(Instant::now()),
             keyboard: Keyboard::new(
                 settings.layout,
@@ -226,6 +261,20 @@ impl<'a> Session<'a> {
         decoder: &mut InputDecoder,
         early: EarlyInput,
     ) -> anyhow::Result<()> {
+        let result = self.event_loop_inner(inputs, decoder, early).await;
+        // Restore `Display` before `Session` drops so `Display::drop` always
+        // logs its summary, even when exiting mid-flush.
+        let finish = self.finish_flush(false).await;
+        result?;
+        finish
+    }
+
+    async fn event_loop_inner(
+        &mut self,
+        inputs: &mut mpsc::Receiver<Input>,
+        decoder: &mut InputDecoder,
+        early: EarlyInput,
+    ) -> anyhow::Result<()> {
         info!(
             width = self.image.width(),
             height = self.image.height(),
@@ -235,11 +284,13 @@ impl<'a> Session<'a> {
         );
         crate::resume::establish(self.writer);
         session::send_name(self.writer.buffer(), &self.settings.hostname);
-        self.display.resize(
-            u32::from(self.image.width()),
-            u32::from(self.image.height()),
-            self.writer.buffer(),
-        );
+        if let Some(display) = &mut self.display {
+            display.resize(
+                u32::from(self.image.width()),
+                u32::from(self.image.height()),
+                self.writer.buffer(),
+            );
+        }
         self.set_cursor(&Cursor::arrow(self.scale));
         self.update_display_control();
         self.writer.flush().await?;
@@ -255,17 +306,19 @@ impl<'a> Session<'a> {
         let mut drive_poll = tokio::time::interval(DRIVE_POLL);
         drive_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let can_flush =
-                self.pacer.is_dirty() && self.display.unacked_frames() <= MAX_UNACKED_FRAMES;
-            let flush_at =
-                tokio::time::Instant::from_std(self.pacer.earliest(self.display.next_frame_at()));
+            let (can_flush, flush_at, idle_at) = match &self.display {
+                Some(display) => {
+                    let can_flush =
+                        self.pacer.is_dirty() && display.unacked_frames() <= MAX_UNACKED_FRAMES;
+                    let flush_at = tokio::time::Instant::from_std(
+                        self.pacer.earliest(display.next_frame_at()),
+                    );
+                    let idle_at = display.idle_deadline().map(tokio::time::Instant::from_std);
+                    (can_flush, flush_at, idle_at)
+                }
+                None => (false, tokio::time::Instant::now(), None),
+            };
             let resize_at = self.resize.as_ref().map(|r| r.due);
-            // Housekeeping without new updates: ending an idle video,
-            // refining lossy areas that calmed down.
-            let idle_at = self
-                .display
-                .idle_deadline()
-                .map(tokio::time::Instant::from_std);
             let flow = tokio::select! {
                 biased;
                 ins = inputs.recv() => match ins {
@@ -284,12 +337,25 @@ impl<'a> Session<'a> {
                         Flow::Continue
                     }
                 },
+                flushed = next_flushed(&mut self.flushing) => {
+                    let flushed = flushed.map_err(|err| anyhow::anyhow!("display flush failed: {err}"))?;
+                    self.complete_flush(flushed, true).await?;
+                    if let Some(display) = &self.display
+                        && self
+                            .pacer
+                            .due_at_frame_end(Instant::now(), display.next_frame_at())
+                        && display.unacked_frames() <= MAX_UNACKED_FRAMES
+                    {
+                        self.start_flush().await?;
+                    }
+                    Flow::Continue
+                },
                 // A frame that came whole goes out when it is due, whatever
                 // the server is sending meanwhile: on a large desktop PDUs
                 // are almost always ready, and the frame would wait for the
                 // server's next one and go out merged with it.
                 _ = sleep_until(flush_at), if can_flush && self.pacer.pending_is_whole() => {
-                    self.send_frame().await?;
+                    self.start_flush().await?;
                     Flow::Continue
                 }
                 pdu = self.rdp_reader.read_pdu() => match pdu {
@@ -310,7 +376,7 @@ impl<'a> Session<'a> {
                     Flow::Continue
                 }
                 _ = sleep_until(flush_at), if can_flush => {
-                    self.send_frame().await?;
+                    self.start_flush().await?;
                     Flow::Continue
                 }
                 _ = sleep_until(resize_at.unwrap_or_else(tokio::time::Instant::now)),
@@ -320,7 +386,7 @@ impl<'a> Session<'a> {
                 }
                 _ = sleep_until(idle_at.unwrap_or_else(tokio::time::Instant::now)),
                     if idle_at.is_some() && !can_flush => {
-                    self.send_frame().await?;
+                    self.start_flush().await?;
                     Flow::Continue
                 }
                 _ = drive_poll.tick(), if self.poll_drive => {
@@ -331,14 +397,15 @@ impl<'a> Session<'a> {
                     self.update_display_control();
                     // The last user who joined may have left.
                     self.update_display_suppression().await?;
-                    if !self.display.is_detached()
-                        && self
-                            .display
-                            .oldest_unacked_age(Instant::now())
-                            .is_some_and(|age| age >= session::CLIENT_ACK_TIMEOUT)
-                    {
+                    let expired_unacked = self.display.as_ref().filter(|display| {
+                        !display.is_detached()
+                            && display
+                                .oldest_unacked_age(Instant::now())
+                                .is_some_and(|age| age >= session::CLIENT_ACK_TIMEOUT)
+                    });
+                    if let Some(unacked) = expired_unacked.map(Display::unacked_frames) {
                         warn!(
-                            unacked = self.display.unacked_frames(),
+                            unacked,
                             timeout_s = session::CLIENT_ACK_TIMEOUT.as_secs(),
                             "client stopped acknowledging frames; dropping the connection"
                         );
@@ -355,8 +422,8 @@ impl<'a> Session<'a> {
                         }
                     } else {
                         // A stalled client must not hold back changes forever.
-                        if self.pacer.is_dirty() {
-                            self.send_frame().await?;
+                        if self.display.is_some() && self.pacer.is_dirty() {
+                            self.start_flush().await?;
                         }
                         self.writer.push("3.nop;");
                         Flow::Continue
@@ -372,38 +439,161 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Encodes pending display changes and ends the frame.
-    async fn send_frame(&mut self) -> std::io::Result<()> {
-        let started = Instant::now();
-        let display = &mut self.display;
-        let out = self.writer.buffer();
-        let stats = tokio::task::block_in_place(|| display.flush(out));
-        if !out.is_empty() {
-            display.sync(out);
+    /// Starts encoding pending display changes on a blocking worker thread so
+    /// the session loop continues reading RDP PDUs, writing acknowledgements,
+    /// and forwarding client input while the frame is built.
+    async fn start_flush(&mut self) -> std::io::Result<()> {
+        if self.flushing.is_some() {
+            return Ok(());
         }
-        let flushed = Instant::now();
-        self.writer.flush().await?;
-        self.pacer.frame_sent(started);
-        debug!(
-            images = stats.images,
-            fills = stats.fills,
-            bytes = stats.bytes,
-            flush_ms = millis(flushed - started),
-            write_ms = millis(flushed.elapsed()),
-            "frame sent"
-        );
+        if self.writer.pending() > 0 {
+            self.writer.flush().await?;
+        }
+        let Some(mut display) = self.display.take() else {
+            return Ok(());
+        };
+        let mut out = if self.writer.buffer().is_binary() {
+            Output::binary()
+        } else {
+            Output::text()
+        };
+        let span = tracing::Span::current();
+        let started = Instant::now();
+        self.flushing = Some(tokio::task::spawn_blocking(move || {
+            span.in_scope(|| {
+                let stats = display.flush(&mut out);
+                if !out.is_empty() {
+                    display.sync(&mut out);
+                }
+                Flushed {
+                    display,
+                    out,
+                    stats,
+                    started,
+                    flush_elapsed: started.elapsed(),
+                }
+            })
+        }));
+        Ok(())
+    }
+
+    async fn complete_flush(&mut self, flushed: Flushed, deliver: bool) -> anyhow::Result<()> {
+        self.display = Some(flushed.display);
+        if deliver && !flushed.out.is_empty() {
+            let write_started = Instant::now();
+            self.writer.write_output(&flushed.out).await?;
+            self.pacer.frame_sent(flushed.started);
+            debug!(
+                images = flushed.stats.images,
+                fills = flushed.stats.fills,
+                bytes = flushed.stats.bytes,
+                flush_ms = millis(flushed.flush_elapsed),
+                write_ms = millis(write_started.elapsed()),
+                "frame sent"
+            );
+        } else {
+            self.pacer.clear_dirty();
+        }
+
+        let deferred = std::mem::take(&mut self.deferred);
+        let mut rest = Vec::new();
+        let mut replayed_ack = false;
+        for item in deferred {
+            if let DeferredDisplay::Ack {
+                timestamp,
+                received,
+            } = item
+            {
+                if let Some(display) = &mut self.display {
+                    display.ack(timestamp, received);
+                    replayed_ack = true;
+                }
+            } else {
+                rest.push(item);
+            }
+        }
+        if deliver && replayed_ack {
+            self.update_display_suppression().await?;
+        }
+        if deliver && let Some(display) = &mut self.display {
+            let now = Instant::now();
+            for item in rest {
+                match item {
+                    DeferredDisplay::StreamAck { stream, status } => {
+                        display.stream_ack(stream, status, self.writer.buffer());
+                    }
+                    DeferredDisplay::Refresh => {
+                        display.refresh(self.writer.buffer());
+                        self.pacer.mark_dirty(now);
+                    }
+                    DeferredDisplay::VideoMode(mode) => {
+                        display.set_video_mode(mode, self.writer.buffer());
+                    }
+                    DeferredDisplay::Cursor(cursor) => {
+                        display.set_cursor(
+                            cursor.hotspot_x,
+                            cursor.hotspot_y,
+                            cursor.width,
+                            cursor.height,
+                            &cursor.rgba,
+                            self.writer.buffer(),
+                        );
+                        self.pacer.mark_dirty(now);
+                    }
+                    DeferredDisplay::Ack { .. } => {}
+                }
+            }
+        }
+
+        let mut pending_updates = std::mem::take(&mut self.pending_updates);
+        if let Some(display) = &mut self.display {
+            let mut drained = false;
+            while let Some(update) = pending_updates.pop_front() {
+                display.put(
+                    update.x,
+                    update.y,
+                    update.width,
+                    update.height,
+                    &update.rgba,
+                );
+                drained = true;
+            }
+            if drained {
+                self.pacer.mark_dirty(Instant::now());
+            }
+        }
+
+        let mut pending_frames = std::mem::take(&mut self.pending_frames);
+        while let Some(frames) = pending_frames.pop_front() {
+            self.draw_pipeline_frames(&frames);
+        }
+
+        Ok(())
+    }
+
+    async fn finish_flush(&mut self, deliver: bool) -> anyhow::Result<()> {
+        if let Some(handle) = self.flushing.take() {
+            let flushed = handle
+                .await
+                .map_err(|err| anyhow::anyhow!("display flush failed: {err}"))?;
+            self.complete_flush(flushed, deliver).await?;
+        }
         Ok(())
     }
 
     fn set_cursor(&mut self, cursor: &Cursor) {
-        self.display.set_cursor(
-            cursor.hotspot_x,
-            cursor.hotspot_y,
-            cursor.width,
-            cursor.height,
-            &cursor.rgba,
-            self.writer.buffer(),
-        );
+        if let Some(display) = &mut self.display {
+            display.set_cursor(
+                cursor.hotspot_x,
+                cursor.hotspot_y,
+                cursor.width,
+                cursor.height,
+                &cursor.rgba,
+                self.writer.buffer(),
+            );
+        } else {
+            self.deferred.push(DeferredDisplay::Cursor(cursor.clone()));
+        }
         // Cursor instructions take effect with the next frame.
         self.pacer.mark_dirty(Instant::now());
     }
@@ -455,15 +645,18 @@ impl<'a> Session<'a> {
             audio.pump(self.writer.buffer());
         }
         let now = Instant::now();
-        let due = self.display.next_frame_at();
         // Where the server ended a frame, what is pending is whole and goes
         // out at once: its next frame may already be arriving, and the loop
         // reads what is ready before it sends a frame. (Frames of the
         // graphics pipeline end in `pipeline_decoded`.)
-        if ((frame_ended && self.pacer.due_at_frame_end(now, due)) || self.pacer.overdue(now, due))
-            && self.display.unacked_frames() <= MAX_UNACKED_FRAMES
-        {
-            self.send_frame().await?;
+        if let Some(display) = &self.display {
+            let due = display.next_frame_at();
+            if ((frame_ended && self.pacer.due_at_frame_end(now, due))
+                || self.pacer.overdue(now, due))
+                && display.unacked_frames() <= MAX_UNACKED_FRAMES
+            {
+                self.start_flush().await?;
+            }
         }
         Ok(flow)
     }
@@ -483,20 +676,43 @@ impl<'a> Session<'a> {
                         u32::from(self.image.width()),
                         u32::from(self.image.height()),
                     );
-                    if let Some(area) = Area::clipped(&rect, width, height)
-                        && let Some(source) = graphics::source_at(
-                            self.image.data(),
-                            self.image.stride(),
-                            self.image.pixel_format(),
-                            area,
-                        )
-                    {
+                    if let Some(area) = Area::clipped(&rect, width, height) {
                         let started = Instant::now();
-                        self.display
-                            .put_image(area.x, area.y, area.width, area.height, &source);
-                        let now = Instant::now();
-                        self.copy_time += now - started;
-                        self.pacer.graphics_updated(now);
+                        let updated = if let Some(display) = &mut self.display {
+                            if let Some(source) = graphics::source_at(
+                                self.image.data(),
+                                self.image.stride(),
+                                self.image.pixel_format(),
+                                area,
+                            ) {
+                                display.put_image(area.x, area.y, area.width, area.height, &source);
+                                true
+                            } else {
+                                false
+                            }
+                        } else if self.image.pixel_format().bytes_per_pixel() == 4 {
+                            let rgba = graphics::extract_rgba(
+                                self.image.data(),
+                                self.image.stride(),
+                                self.image.pixel_format(),
+                                area,
+                            );
+                            self.pending_updates.push_back(PendingUpdate {
+                                x: area.x,
+                                y: area.y,
+                                width: area.width,
+                                height: area.height,
+                                rgba,
+                            });
+                            true
+                        } else {
+                            false
+                        };
+                        if updated {
+                            let now = Instant::now();
+                            self.copy_time += now - started;
+                            self.pacer.graphics_updated(now);
+                        }
                     }
                 }
                 ActiveStageOutput::PointerDefault => self.set_cursor(&Cursor::arrow(self.scale)),
@@ -576,7 +792,12 @@ impl<'a> Session<'a> {
                 self.write_rdp(&frame, WriteCause::Response).await?;
             }
             if let Some(frames) = decoded.frames {
-                self.draw_pipeline_frames(&frames);
+                if self.display.is_some() {
+                    self.draw_pipeline_frames(&frames);
+                } else {
+                    self.pending_frames.push_back(frames);
+                    self.pacer.mark_dirty(Instant::now());
+                }
                 frame_ended = true;
                 frames_drawn += 1;
             }
@@ -586,13 +807,18 @@ impl<'a> Session<'a> {
                 .and_then(|pipeline| pipeline.try_recv().ok());
         }
         let now = Instant::now();
-        let due = self.pacer.earliest(self.display.next_frame_at());
-        let unacked = self.display.unacked_frames();
-        let send = frame_ended
-            && self
-                .pacer
-                .due_at_frame_end(now, self.display.next_frame_at())
-            && unacked <= MAX_UNACKED_FRAMES;
+        let (due, unacked, send) = match &self.display {
+            Some(display) => {
+                let next_at = display.next_frame_at();
+                let due = self.pacer.earliest(next_at);
+                let unacked = display.unacked_frames();
+                let send = frame_ended
+                    && self.pacer.due_at_frame_end(now, next_at)
+                    && unacked <= MAX_UNACKED_FRAMES;
+                (due, unacked, send)
+            }
+            None => (now, 0, false),
+        };
         if frame_ended {
             debug!(
                 results,
@@ -607,13 +833,16 @@ impl<'a> Session<'a> {
             );
         }
         if send {
-            self.send_frame().await?;
+            self.start_flush().await?;
         }
         Ok(Flow::Continue)
     }
 
     /// Moves frames the graphics pipeline completed into the display.
     fn draw_pipeline_frames(&mut self, frames: &Frames) {
+        let Some(display) = &mut self.display else {
+            return;
+        };
         let started = Instant::now();
         // The server announces the output size of the pipeline separately
         // from the desktop size of the reactivation; they are the same
@@ -623,10 +852,9 @@ impl<'a> Session<'a> {
         {
             info!(width, height, "RDP graphics pipeline output resized");
             self.image = DecodedImage::new(PixelFormat::RgbA32, width, height);
-            self.display
-                .resize(u32::from(width), u32::from(height), self.writer.buffer());
+            display.resize(u32::from(width), u32::from(height), self.writer.buffer());
         }
-        frames.draw(&mut self.display);
+        frames.draw(display);
         let now = Instant::now();
         self.decode_time.record(now - started);
         // A frame of the server ended here.
@@ -636,6 +864,7 @@ impl<'a> Session<'a> {
     /// Runs the Deactivation-Reactivation Sequence (e.g. after a resize).
     async fn reactivate(&mut self) -> anyhow::Result<Flow> {
         debug!("deactivation-reactivation sequence");
+        self.finish_flush(true).await?;
         let mut sequence = self.activation.create();
         let mut buf = WriteBuf::new();
         loop {
@@ -676,11 +905,13 @@ impl<'a> Session<'a> {
                         desktop_size.width,
                         desktop_size.height,
                     );
-                    self.display.resize(
-                        u32::from(desktop_size.width),
-                        u32::from(desktop_size.height),
-                        self.writer.buffer(),
-                    );
+                    if let Some(display) = &mut self.display {
+                        display.resize(
+                            u32::from(desktop_size.width),
+                            u32::from(desktop_size.height),
+                            self.writer.buffer(),
+                        );
+                    }
                     self.pacer.mark_dirty(Instant::now());
                     self.fastpath_input = supports_fastpath(input_flags);
                     self.keyboard
@@ -762,7 +993,14 @@ impl<'a> Session<'a> {
                 timestamp,
                 received,
             } => {
-                self.display.ack(timestamp, received);
+                if let Some(display) = &mut self.display {
+                    display.ack(timestamp, received);
+                } else {
+                    self.deferred.push(DeferredDisplay::Ack {
+                        timestamp,
+                        received,
+                    });
+                }
                 // A user who joins wakes the session this way.
                 self.update_display_suppression().await?;
             }
@@ -775,12 +1013,20 @@ impl<'a> Session<'a> {
                 let audio = self.audio.as_mut().is_some_and(|a| a.ack(stream, status));
                 let file = !audio && self.files.as_mut().is_some_and(|f| f.ack(stream, status));
                 if !audio && !file {
-                    self.display
-                        .stream_ack(stream, status, self.writer.buffer());
+                    if let Some(display) = &mut self.display {
+                        display.stream_ack(stream, status, self.writer.buffer());
+                    } else {
+                        self.deferred
+                            .push(DeferredDisplay::StreamAck { stream, status });
+                    }
                 }
             }
             ClientEvent::Refresh => {
-                self.display.refresh(self.writer.buffer());
+                if let Some(display) = &mut self.display {
+                    display.refresh(self.writer.buffer());
+                } else {
+                    self.deferred.push(DeferredDisplay::Refresh);
+                }
                 self.pacer.mark_dirty(Instant::now());
             }
             ClientEvent::Disconnect => return Ok(Flow::End),
@@ -795,6 +1041,7 @@ impl<'a> Session<'a> {
     /// ([`crate::resume`]): what it held down is let go of, the server
     /// stops sending graphics, and nothing more is encoded for it.
     async fn client_detached(&mut self) -> anyhow::Result<()> {
+        self.finish_flush(false).await?;
         if !self.settings.read_only {
             let mut events: Vec<FastPathInputEvent> = self.keyboard.release_all();
             events.extend(
@@ -805,7 +1052,9 @@ impl<'a> Session<'a> {
             );
             self.send_input(events).await?;
         }
-        self.display.detach();
+        if let Some(display) = &mut self.display {
+            display.detach();
+        }
         self.update_display_suppression().await?;
         if let Some(audio) = &mut self.audio {
             audio.detach();
@@ -826,7 +1075,10 @@ impl<'a> Session<'a> {
     /// A server that does not support it keeps sending, and the display
     /// keeps its framebuffer current.
     async fn update_display_suppression(&mut self) -> anyhow::Result<()> {
-        let suppress = self.display.is_detached() && !self.display.has_viewers();
+        let Some(display) = &self.display else {
+            return Ok(());
+        };
+        let suppress = display.is_detached() && !display.has_viewers();
         if !self.suppress_output_support || suppress == self.updates_suppressed {
             return Ok(());
         }
@@ -841,13 +1093,16 @@ impl<'a> Session<'a> {
     /// A client attached: it gets everything a new one would, then the
     /// whole screen, and the desktop follows its size and DPI.
     async fn client_attached(&mut self, attach: &crate::resume::Attach) -> anyhow::Result<()> {
+        self.finish_flush(true).await?;
         if !crate::resume::take_over(self.writer, attach).await {
             return Ok(());
         }
         let info = attach.info();
         let out = self.writer.buffer();
         session::send_name(out, &self.settings.hostname);
-        session::attach_display(&mut self.display, info, out);
+        if let Some(display) = &mut self.display {
+            session::attach_display(display, info, out);
+        }
         if let Some(available) = self.display_control.reported() {
             out.push_str(&display_control::instruction(available));
         }
@@ -967,9 +1222,14 @@ impl<'a> Session<'a> {
                 info!(dpi, "client changed the DPI");
                 self.request_scale(dpi);
             }
-            VIDEO_MODE => self
-                .display
-                .set_video_mode(VideoMode::from_param(Some(value)), self.writer.buffer()),
+            VIDEO_MODE => {
+                let mode = VideoMode::from_param(Some(value));
+                if let Some(display) = &mut self.display {
+                    display.set_video_mode(mode, self.writer.buffer());
+                } else {
+                    self.deferred.push(DeferredDisplay::VideoMode(mode));
+                }
+            }
             _ => debug!(name, "parameter cannot be changed during the session"),
         }
     }
@@ -1102,6 +1362,20 @@ fn millis(duration: Duration) -> f64 {
 async fn next_decoded(pipeline: &mut Option<mpsc::UnboundedReceiver<Decoded>>) -> Option<Decoded> {
     match pipeline {
         Some(pipeline) => pipeline.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Completes the running off-loop display flush, if one is in flight.
+async fn next_flushed(
+    flushing: &mut Option<tokio::task::JoinHandle<Flushed>>,
+) -> Result<Flushed, tokio::task::JoinError> {
+    match flushing {
+        Some(handle) => {
+            let result = handle.await;
+            *flushing = None;
+            result
+        }
         None => std::future::pending().await,
     }
 }

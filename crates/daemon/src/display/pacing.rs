@@ -175,6 +175,11 @@ impl FrameClock {
         self.started = Some(at);
     }
 
+    /// Cancels an in-progress frame start when a flush emitted no bytes.
+    pub(super) fn frame_cancelled(&mut self) {
+        self.started = None;
+    }
+
     /// A frame of `bytes` encoded bytes was ended with `sync(timestamp)`.
     pub(super) fn frame_sent(&mut self, timestamp: i64, now: Instant, bytes: usize) {
         // A frame nobody announced started when it was sent.

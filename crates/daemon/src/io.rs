@@ -306,31 +306,22 @@ impl<W: AsyncWrite + Unpin> GuacWriter<W> {
         self.buf.len()
     }
 
-    pub async fn flush(&mut self) -> std::io::Result<()> {
-        if self.buf.is_empty() {
-            return Ok(());
-        }
+    async fn write_raw(&mut self, data: &[u8]) -> std::io::Result<()> {
         let Some(socket) = &mut self.socket else {
-            // Nobody to send it to.
-            self.buf.clear();
             return Ok(());
         };
         let started = std::time::Instant::now();
-        let write =
-            match tokio::time::timeout(self.write_timeout, socket.write_all(self.buf.as_bytes()))
-                .await
-            {
-                Ok(result) => result,
-                Err(_) => Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "writing to the client timed out",
-                )),
-            };
+        let write = match tokio::time::timeout(self.write_timeout, socket.write_all(data)).await {
+            Ok(result) => result,
+            Err(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "writing to the client timed out",
+            )),
+        };
         match write {
             Ok(()) => {
                 self.write_time.record(started.elapsed());
-                self.bytes.increment(self.buf.len() as u64);
-                self.buf.clear();
+                self.bytes.increment(data.len() as u64);
                 Ok(())
             }
             Err(err) if self.detachable => {
@@ -340,6 +331,42 @@ impl<W: AsyncWrite + Unpin> GuacWriter<W> {
             }
             Err(err) => Err(std::io::Error::new(err.kind(), ClientGone(err))),
         }
+    }
+
+    pub async fn flush(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        if self.socket.is_none() {
+            // Nobody to send it to.
+            self.buf.clear();
+            return Ok(());
+        }
+        let binary = self.buf.is_binary();
+        let mut buf = std::mem::replace(
+            &mut self.buf,
+            if binary {
+                Output::binary()
+            } else {
+                Output::text()
+            },
+        );
+        let result = self.write_raw(buf.as_bytes()).await;
+        if result.is_ok() && self.is_attached() && self.buf.is_empty() {
+            buf.clear();
+            self.buf = buf;
+        }
+        result
+    }
+
+    /// Writes `out` directly to the client after flushing any buffered
+    /// instructions.
+    pub async fn write_output(&mut self, out: &Output) -> std::io::Result<()> {
+        self.flush().await?;
+        if out.is_empty() {
+            return Ok(());
+        }
+        self.write_raw(out.as_bytes()).await
     }
 }
 
@@ -492,5 +519,48 @@ mod tests {
         writer.flush().await.unwrap();
         assert!(!writer.is_attached());
         assert_eq!(writer.pending(), 0);
+    }
+
+    #[tokio::test]
+    async fn write_output_flushes_pending_before_external_output() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let mut writer = GuacWriter::new(server);
+        writer.push("3.nop;");
+        let mut out = Output::text();
+        out += "4.sync,1.5;";
+        writer.write_output(&out).await.unwrap();
+        assert_eq!(writer.pending(), 0);
+        assert!(!writer.buffer().is_binary());
+        let mut buf = [0u8; 32];
+        let n = tokio::io::AsyncReadExt::read(&mut client, &mut buf)
+            .await
+            .unwrap();
+        assert_eq!(&buf[..n], b"3.nop;4.sync,1.5;");
+
+        let (mut client, server) = tokio::io::duplex(4096);
+        writer.attach(server, true);
+        writer.push("3.nop;");
+        let mut bin = Output::binary();
+        bin.blob(2, b"abcd");
+        bin.push_str("4.sync,1.6;");
+        writer.write_output(&bin).await.unwrap();
+        assert!(writer.buffer().is_binary());
+        let mut raw = vec![0u8; 128];
+        let n = tokio::io::AsyncReadExt::read(&mut client, &mut raw)
+            .await
+            .unwrap();
+        raw.truncate(n);
+        let items: Vec<_> = records(&raw).map(|r| r.unwrap()).collect();
+        assert_eq!(
+            items,
+            vec![
+                Record::Instructions(b"3.nop;"),
+                Record::Blob {
+                    stream: 2,
+                    data: b"abcd"
+                },
+                Record::Instructions(b"4.sync,1.6;"),
+            ]
+        );
     }
 }

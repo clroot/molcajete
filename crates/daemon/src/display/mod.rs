@@ -1045,6 +1045,9 @@ impl Display {
         self.frame_bytes += stats.bytes;
         self.frame_images += stats.images;
         self.metrics.flushed(started.elapsed());
+        if out.is_empty() {
+            self.clock.frame_cancelled();
+        }
         stats
     }
 

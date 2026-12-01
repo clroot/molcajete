@@ -128,6 +128,13 @@ impl FramePacer {
         self.last_frame = started;
         self.partial = false;
     }
+
+    /// Clears pending dirty state without advancing `last_frame`, used when a
+    /// flush produced no output for the client.
+    pub fn clear_dirty(&mut self) {
+        self.dirty_since = None;
+        self.partial = false;
+    }
 }
 
 #[cfg(test)]
@@ -267,5 +274,20 @@ mod tests {
         // What follows of the same frame waits again, from its own start.
         pacer.graphics_updated(t0 + ms(110));
         assert_eq!(pacer.earliest(t_any()), t0 + ms(110) + MAX_FRAME_DELAY);
+    }
+
+    #[test]
+    fn empty_flush_does_not_delay_next_frame() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut pacer = FramePacer::new(t0);
+        pacer.frame_sent(t0);
+        let t1 = t0 + MIN_FRAME_INTERVAL;
+        pacer.mark_dirty(t1);
+        pacer.clear_dirty();
+        assert!(!pacer.is_dirty());
+        let next = t1 + ms(2);
+        pacer.mark_dirty(next);
+        assert!(pacer.earliest(t_any()) <= next);
     }
 }

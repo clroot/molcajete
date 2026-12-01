@@ -53,9 +53,7 @@ pub fn source_at(
 }
 
 /// Copies `area` out of a decoded image (`stride` bytes per row, pixels in
-/// `format`) as opaque RGBA, top row first: the copy made for every update
-/// before [`source_at`], kept as the reference for tests and the benchmark.
-#[cfg(test)]
+/// `format`) as opaque RGBA, top row first.
 pub fn extract_rgba(data: &[u8], stride: usize, format: PixelFormat, area: Area) -> Vec<u8> {
     let bpp = usize::from(format.bytes_per_pixel());
     let [r, g, b, _] = format.channel_offsets();
