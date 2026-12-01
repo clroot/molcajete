@@ -407,5 +407,33 @@ checkRgb("SolidFill outside AVC420 (4,48)", r4.avc420Out, [10, 20, 30]);
 checkRgb("SurfaceToCache/CacheToSurface (64,32)", r4.cachedSpot, orangeRgb, 3);
 checkRgb("Self-overlapping SurfaceToSurface (8,36)", r4.copiedSpot, [10, 20, 30]);
 
+// Frame 5: Close EGFX passthrough stream and draw onto layer 0 via regular Guacamole ops.
+const r5 = await page.evaluate(async () => {
+  const enc = (v) => `${[...String(v)].length}.${v}`;
+  const ins = (op, ...a) => [op, ...a].map(enc).join(",") + ";";
+  const c = window.client;
+  const wire =
+    ins("end", 9) +
+    ins("rect", 0, 0, 0, 32, 32) +
+    ins("cfill", 14, 0, 15, 200, 120, 255) +
+    ins("sync", 5);
+  c.debug_feed(wire);
+  for (let i = 0; i < 400 && c.debug_queued() > 0; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const px = (x, y) => Array.from(c.debug_canvas_pixel(x, y));
+  return {
+    queued: c.debug_queued(),
+    filled: px(10, 10),
+    untouchedAvc: px(24, 48),
+  };
+});
+if (r5.queued !== 0) {
+  console.error("FAIL frame 5 still queued:", r5.queued);
+  failures++;
+}
+checkRgb("Fallback layer 0 cfill after end (10,10)", r5.filled, [15, 200, 120]);
+checkRgb("Untouched passthrough pixel preserved (24,48)", r5.untouchedAvc, orangeRgb, 3);
+
 await browser.close();
 process.exit(failures ? 1 : 0);

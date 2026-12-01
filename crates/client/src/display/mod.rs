@@ -1216,6 +1216,7 @@ impl Display {
                     self.needs_composite = true;
                 }
             }
+            E::Reset => self.renderer.egfx_reset(),
         }
     }
 

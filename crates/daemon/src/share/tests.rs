@@ -512,3 +512,50 @@ async fn users_leave_when_the_owner_does() {
     assert_eq!(error.opcode, "error");
     assert_eq!(error.arg(1), Status::RESOURCE_NOT_FOUND.code().to_string());
 }
+
+#[tokio::test]
+async fn exit_passthrough_clears_mirror_and_waits_for_real_pixels_before_sharing() {
+    let owner = Owner::register("$passthrough-fallback", "rdp", ARGS);
+    owner
+        .run(async {
+            let shared = current().expect("owner's connection");
+            let mut display = owner_display();
+            let mut out = Output::text();
+            display.resize(128, 64, &mut out);
+            let pre_passthrough = noise(128, 64, 1);
+            display.put(0, 0, 128, 64, &pre_passthrough);
+            display.flush(&mut out);
+
+            display.enter_passthrough(&mut out);
+            let viewer = shared.join();
+            display.exit_passthrough(&mut out);
+            display.ack(0, StdInstant::now());
+            out.clear();
+            display.flush(&mut out);
+
+            assert!(
+                viewer.setup().is_none(),
+                "must not publish a blank snapshot before server-decoded pixels arrive"
+            );
+
+            // Even if the first server-decoded frame matches pre-passthrough pixels,
+            // exit_passthrough cleared the mirror so the whole frame is sent.
+            display.put(0, 0, 128, 64, &pre_passthrough);
+            out.clear();
+            let stats = display.flush(&mut out);
+            assert!(stats.images > 0 || stats.fills > 0);
+            let mut owner_client = Client::new();
+            owner_client.apply(&format!("4.size,1.0,3.128,2.64;{out}"));
+            assert_eq!(owner_client.pixels, pre_passthrough);
+
+            assert!(viewer.setup().is_some());
+            let mut viewer_display = Display::new(ImageFormats::default(), true);
+            let mut viewer_client = Client::new();
+            assert_eq!(
+                catch_up(&viewer, &mut viewer_display, &mut viewer_client),
+                Pulled::Changed
+            );
+            assert_eq!(viewer_client.pixels, pre_passthrough);
+        })
+        .await;
+}

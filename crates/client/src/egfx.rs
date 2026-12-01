@@ -149,6 +149,8 @@ pub enum EgfxDisplayOp {
         data: Vec<u8>,
     },
     Commit,
+    /// Releases EGFX GPU surfaces, cache, and plane textures when the stream ends.
+    Reset,
 }
 
 /// Iterates NAL unit slices inside an Annex B byte stream.
