@@ -2678,6 +2678,172 @@ mod tests {
         assert_eq!(pixel(&disp, 8, 8), [77, 88, 99]);
     }
 
+    /// The server's confirmation with the output, a mapped surface and one
+    /// painted frame, as one channel message.
+    fn confirmed_frame(frame_id: u32, with_reset_graphics: bool, color: [u8; 3]) -> Vec<u8> {
+        let mut pdus = vec![GfxPdu::CapabilitiesConfirm(
+            CapabilitiesConfirmPdu::from_typed(&CapabilitySet::V10_7 {
+                flags: CapabilitiesV107Flags::SMALL_CACHE,
+            }),
+        )];
+        if with_reset_graphics {
+            pdus.push(GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                width: 64,
+                height: 48,
+                monitors: Vec::new(),
+            }));
+        }
+        pdus.extend([
+            GfxPdu::CreateSurface(CreateSurfacePdu {
+                surface_id: SURFACE,
+                width: 64,
+                height: 48,
+                pixel_format: PixelFormat::XRgb,
+            }),
+            GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                surface_id: SURFACE,
+                output_origin_x: 0,
+                output_origin_y: 0,
+            }),
+            start_frame(frame_id),
+            paint(rect(0, 0, 8, 8), color),
+            GfxPdu::EndFrame(EndFramePdu { frame_id }),
+        ]);
+        let bytes: Vec<u8> = pdus.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+        zgfx::wrap_uncompressed(&bytes)
+    }
+
+    #[test]
+    fn server_decode_goes_back_to_passthrough_with_a_protocol_reset() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        channel.start(CHANNEL).expect("start");
+
+        channel
+            .process(CHANNEL, &confirmed_frame(1, true, [1, 2, 3]))
+            .expect("process");
+        let first = decoded.blocking_recv().expect("first");
+        assert_eq!(first.transition, Some(PassthroughTransition::Active));
+
+        // A viewer joins: the channel decodes on the server side.
+        channel.switch_to_server_decode(None);
+        let fallback = decoded.blocking_recv().expect("fallback");
+        assert_eq!(
+            fallback.transition,
+            Some(PassthroughTransition::ServerDecode {
+                needs_redraw: false
+            })
+        );
+        channel
+            .process(CHANNEL, &confirmed_frame(1, false, [77, 88, 99]))
+            .expect("server decode");
+        let drawn = decoded.blocking_recv().expect("drawn");
+        assert!(drawn.frames.is_some());
+        assert!(drawn.passthrough.is_empty());
+
+        // The viewer has left: the confirmed capabilities are advertised
+        // again, and nothing changes until the server confirms them.
+        channel.switch_to_passthrough();
+        let asked = decoded.blocking_recv().expect("asked");
+        assert_eq!(asked.transition, Some(PassthroughTransition::Returning));
+        let advertised = decode(asked.replies.expect("replies"));
+        let [GfxPdu::CapabilitiesAdvertise(advertise)] = advertised.as_slice() else {
+            panic!("expected one CapabilitiesAdvertise, got {advertised:?}");
+        };
+        assert_eq!(advertise.0.len(), 1);
+        assert!(matches!(
+            advertise.0[0].parsed(),
+            Ok(Some(CapabilitySet::V10_7 { .. }))
+        ));
+
+        // The server confirms without a ResetGraphics of its own and sends
+        // the surfaces and a whole frame, which now pass through.
+        channel
+            .process(CHANNEL, &confirmed_frame(1, false, [9, 8, 7]))
+            .expect("passthrough again");
+        let back = decoded.blocking_recv().expect("back");
+        assert_eq!(back.transition, Some(PassthroughTransition::Active));
+        assert!(back.frames.is_none());
+        assert_eq!(back.passthrough.len(), 1);
+        assert_eq!(back.frame_acks.len(), 1);
+
+        // And a viewer who joins again gets server-side decoding once more.
+        channel.switch_to_server_decode(Some((64, 48)));
+        let again = decoded.blocking_recv().expect("again");
+        assert_eq!(
+            again.transition,
+            Some(PassthroughTransition::ServerDecode {
+                needs_redraw: false
+            })
+        );
+        channel
+            .process(CHANNEL, &confirmed_frame(1, false, [50, 60, 70]))
+            .expect("server decode again");
+        let frames = decoded
+            .blocking_recv()
+            .expect("frames again")
+            .frames
+            .expect("frames");
+        let mut disp = display(64, 48);
+        frames.draw(&mut disp);
+        assert_eq!(pixel(&disp, 4, 4), [50, 60, 70]);
+    }
+
+    #[test]
+    fn a_channel_without_h264_cannot_go_back_to_passthrough() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        channel.start(CHANNEL).expect("start");
+
+        // The server picked version 8: no H.264, so server-side decoding.
+        let pdus = [
+            GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(&CapabilitySet::V8 {
+                flags: CapabilitiesV8Flags::SMALL_CACHE,
+            })),
+            GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                width: 64,
+                height: 48,
+                monitors: Vec::new(),
+            }),
+        ];
+        let bytes: Vec<u8> = pdus.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+        channel
+            .process(CHANNEL, &zgfx::wrap_uncompressed(&bytes))
+            .expect("process");
+        let first = decoded.blocking_recv().expect("first");
+        assert_eq!(
+            first.transition,
+            Some(PassthroughTransition::ServerDecode {
+                needs_redraw: false
+            })
+        );
+
+        channel.switch_to_passthrough();
+        let answer = decoded.blocking_recv().expect("answer");
+        assert_eq!(answer.transition, Some(PassthroughTransition::Unavailable));
+        assert!(answer.replies.expect("replies").is_empty());
+    }
+
+    #[test]
+    fn a_channel_that_is_still_negotiating_asks_to_be_asked_again() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        channel.start(CHANNEL).expect("start");
+
+        channel.switch_to_passthrough();
+        let answer = decoded.blocking_recv().expect("answer");
+        assert_eq!(answer.transition, Some(PassthroughTransition::Busy));
+        assert!(answer.replies.expect("replies").is_empty());
+
+        // The negotiation it was in the middle of goes on undisturbed.
+        channel
+            .process(CHANNEL, &confirmed_frame(1, true, [1, 2, 3]))
+            .expect("process");
+        let first = decoded.blocking_recv().expect("first");
+        assert_eq!(first.transition, Some(PassthroughTransition::Active));
+        assert_eq!(first.passthrough.len(), 1);
+    }
+
     #[test]
     fn passthrough_switches_to_server_decode_using_fallback_output_size() {
         let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
