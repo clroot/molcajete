@@ -3,7 +3,7 @@
 //!
 //! - macOS: VideoToolbox (see `videotoolbox/decode.rs`);
 //! - elsewhere: OpenH264 with the cargo feature `openh264`, through
-//!   IronRDP's own wrapper;
+//!   IronRDP's own wrapper limited to AVC420 (`supports_yuv420() == false`);
 //! - otherwise none, and the pipeline is offered without H.264.
 
 use ironrdp_egfx::decode::H264Decoder;
@@ -33,12 +33,37 @@ pub fn h264_decoder() -> Option<PipelineDecoder> {
     }
 }
 
+/// Limits IronRDP's OpenH264 wrapper to AVC420: OpenH264's internal picture
+/// buffering and flushing violate [`H264Decoder::decode_yuv420`]'s no-delay
+/// contract on Windows' single-stream AVC444v2, shifting chroma or dropping
+/// updates, so AVC444 must not be advertised with OpenH264.
+#[cfg(all(feature = "openh264", any(not(target_os = "macos"), test)))]
+struct Avc420Only(ironrdp_egfx::decode::OpenH264Decoder);
+
+#[cfg(all(feature = "openh264", any(not(target_os = "macos"), test)))]
+impl H264Decoder for Avc420Only {
+    fn decode(
+        &mut self,
+        data: &[u8],
+    ) -> ironrdp_egfx::decode::DecoderResult<ironrdp_egfx::decode::DecodedFrame> {
+        self.0.decode(data)
+    }
+
+    fn wait_until_ready(&mut self) -> bool {
+        self.0.wait_until_ready()
+    }
+
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
 #[cfg(all(feature = "openh264", any(not(target_os = "macos"), test)))]
 fn openh264() -> Option<PipelineDecoder> {
     match ironrdp_egfx::decode::OpenH264Decoder::new() {
         Ok(decoder) => Some(PipelineDecoder {
             name: "OpenH264",
-            decoder: Box::new(decoder),
+            decoder: Box::new(Avc420Only(decoder)),
         }),
         Err(err) => {
             tracing::warn!(error = %err, "OpenH264 decoder unavailable");
@@ -51,7 +76,6 @@ fn openh264() -> Option<PipelineDecoder> {
 mod tests {
     use super::*;
     use crate::video::builtin::OpenH264Encoder;
-    use crate::video::yuv::{self, ChromaLayout};
     use crate::video::{EncoderConfig, VideoCodec, VideoEncoder};
 
     #[test]
@@ -67,7 +91,7 @@ mod tests {
         .expect("OpenH264 encoder");
         let mut decoder = openh264().expect("OpenH264 decoder");
         assert_eq!(decoder.name, "OpenH264");
-        assert!(decoder.decoder.supports_yuv420());
+        assert!(!decoder.decoder.supports_yuv420());
         for index in 0..3 {
             let rgba: Vec<u8> = (0..width * height)
                 .flat_map(|i| {
@@ -76,26 +100,18 @@ mod tests {
                 })
                 .collect();
             let frame = encoder.encode(&rgba, false).expect("encode");
-            let picture = decoder.decoder.decode_yuv420(&frame.data).expect("decode");
-            assert_eq!(
-                (u32::from(picture.width()), u32::from(picture.height())),
-                (width, height)
-            );
-            // The luma that went into the encoder comes back out.
-            let (w, h) = (width as usize, height as usize);
-            let mut expected = Vec::new();
-            yuv::rgba_to_yuv420(&rgba, w, h, ChromaLayout::Planar, &mut expected);
-            let total: u64 = (0..h)
-                .flat_map(|row| {
-                    let decoded = picture.luma_row(row).expect("luma row");
-                    decoded
-                        .iter()
-                        .zip(&expected[row * w..(row + 1) * w])
-                        .map(|(a, b)| u64::from(a.abs_diff(*b)))
-                })
+            let picture = decoder.decoder.decode(&frame.data).expect("decode");
+            assert_eq!((picture.width(), picture.height()), (width, height));
+            let total: u64 = picture
+                .data()
+                .chunks_exact(4)
+                .zip(rgba.chunks_exact(4))
+                .flat_map(|(a, b)| [0, 1, 2].map(|c| u64::from(a[c].abs_diff(b[c]))))
                 .sum();
-            let error = total as f64 / (w * h) as f64;
-            assert!(error < 3.0, "frame {index}: luma differs by {error:.2}");
+            let error = total as f64 / (usize::try_from(width * height).unwrap() * 3) as f64;
+            // OpenH264Encoder writes limited-range YUV while AVC420 decodes as
+            // full-range BT.709 ([MS-RDPEGFX] 3.3.8.3.1), shifting luma by ~6.
+            assert!(error < 10.0, "frame {index}: RGB differs by {error:.2}");
         }
     }
 }
