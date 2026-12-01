@@ -162,6 +162,8 @@ pub(super) struct VideoSupport {
     /// The display size for which falling back to busy areas was last
     /// logged, so that it is logged once per size.
     too_large: Option<(u32, u32)>,
+    /// Temporarily suppressed while MS-RDPEGFX H.264 passthrough owns the screen.
+    suppressed: bool,
 }
 
 impl VideoSupport {
@@ -331,18 +333,44 @@ impl Display {
             full_screen: false,
             announce: true,
             too_large: None,
+            suppressed: false,
         });
+    }
+
+    /// Suppresses or restores [`Display`] video encoding. Used while
+    /// MS-RDPEGFX H.264 passthrough drives the client display directly.
+    pub fn set_video_suppressed(&mut self, suppressed: bool, out: &mut Output) {
+        let Some(support) = &mut self.video_support else {
+            return;
+        };
+        if support.suppressed == suppressed {
+            return;
+        }
+        if suppressed {
+            let was_announced = !support.announce;
+            support.suppressed = true;
+            self.stop_video(out);
+            if was_announced {
+                *out += &InstructionBuilder::new(VIDEO_MODE).str_arg("").finish();
+            }
+        } else {
+            support.suppressed = false;
+            support.announce = true;
+        }
     }
 
     /// The video mode in use, if video is enabled.
     pub(crate) fn video_mode(&self) -> Option<VideoMode> {
-        self.video_support.as_ref().map(|s| {
-            if s.full_screen {
-                VideoMode::FullScreen
-            } else {
-                VideoMode::Auto
-            }
-        })
+        self.video_support
+            .as_ref()
+            .filter(|s| !s.suppressed)
+            .map(|s| {
+                if s.full_screen {
+                    VideoMode::FullScreen
+                } else {
+                    VideoMode::Auto
+                }
+            })
     }
 
     /// Switches between busy areas and the whole screen, as the client
@@ -357,6 +385,10 @@ impl Display {
             debug!(mode = mode.label(), "video mode asked for without video");
             return;
         };
+        if support.suppressed {
+            debug!(mode = mode.label(), "video mode asked for while suppressed");
+            return;
+        }
         support.full_screen = mode == VideoMode::FullScreen;
         support.too_large = None;
         info!(mode = mode.label(), "client changed the video mode");
@@ -571,6 +603,9 @@ impl Display {
         let Some(support) = &self.video_support else {
             return FlushStats::default();
         };
+        if support.suppressed {
+            return FlushStats::default();
+        }
         if support.announce {
             self.announce_video_mode(out);
         }
@@ -1084,6 +1119,7 @@ mod tests {
             full_screen: false,
             announce: false,
             too_large: None,
+            suppressed: false,
         };
         assert_eq!(support.codec_for(1000), VideoCodec::Av1);
         assert_eq!(support.codec_for(1001), VideoCodec::H265);

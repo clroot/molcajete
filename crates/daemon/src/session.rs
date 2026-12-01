@@ -459,6 +459,22 @@ pub fn init_video(encoders: VideoEncoders, allowed: Vec<VideoCodec>) {
     let _ = VIDEO.set(VideoSetup { encoders, allowed });
 }
 
+/// Whether the daemon allows H.264 video (not disabled via `--video none`
+/// and `h264` not omitted from `--video`).
+pub fn video_allows_h264() -> bool {
+    VIDEO
+        .get()
+        .is_some_and(|s| s.allowed.contains(&VideoCodec::H264))
+}
+
+/// Whether the client advertised support for MS-RDPEGFX H.264 passthrough in
+/// its `video` handshake instruction.
+pub fn client_supports_egfx_h264(info: &ClientInfo) -> bool {
+    info.video
+        .iter()
+        .any(|m| m == molcajete_protocol::video::MIMETYPE_EGFX_H264)
+}
+
 /// Turns on video mode for busy screen areas, with the most efficient codec
 /// that the client can decode (from the `video` handshake instruction) and
 /// this server can encode.
@@ -742,5 +758,16 @@ mod tests {
         d.decode(&ins("3.end,1.1;"), &mut out);
         d.decode(&ins("9.clipboard,3.999,10.text/plain;"), &mut out);
         assert_eq!(statuses(&out), ["0", "0"]);
+    }
+
+    #[test]
+    fn detects_egfx_h264_capability_from_client_info() {
+        let mut info = ClientInfo::default();
+        assert!(!client_supports_egfx_h264(&info));
+        info.video.push("video/h264".into());
+        assert!(!client_supports_egfx_h264(&info));
+        info.video
+            .push(molcajete_protocol::video::MIMETYPE_EGFX_H264.into());
+        assert!(client_supports_egfx_h264(&info));
     }
 }

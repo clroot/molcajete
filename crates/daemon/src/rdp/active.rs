@@ -1,6 +1,9 @@
 //! The active session: server graphics, pointer and clipboard go to the
 //! Guacamole client; client input goes to the server.
 
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironrdp_cliprdr::CliprdrClient;
@@ -10,7 +13,7 @@ use ironrdp_connector::connection_activation::{
 };
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
-use ironrdp_dvc::DrdynvcClient;
+use ironrdp_dvc::{DrdynvcClient, DvcMessage};
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::Action;
 use ironrdp_pdu::geometry::InclusiveRectangle;
@@ -23,7 +26,8 @@ use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_svc::{ChannelFlags, SvcProcessorMessages};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed, single_sequence_step_read, split_tokio_framed};
-use molcajete_protocol::Status;
+use molcajete_protocol::video::MIMETYPE_EGFX_H264;
+use molcajete_protocol::{InstructionBuilder, Status};
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 use tokio::time::sleep_until;
@@ -34,7 +38,7 @@ use super::clipboard::{self, GuacClipboard};
 use super::connect::{RdpFramed, RdpStream};
 use super::display_control::{self, DisplayControlStatus};
 use super::drive::DriveBackend;
-use super::gfx::{Decoded, Frames, GraphicsChannel};
+use super::gfx::{Decoded, Frames, GraphicsChannel, PassthroughTransition};
 use super::graphics::{self, Area, Cursor};
 use super::keyboard::Keyboard;
 use super::mouse::Mouse;
@@ -52,6 +56,9 @@ use crate::session::{self, ClientEvent, Input, InputDecoder};
 
 /// Frames the client may lag behind before frames are held back.
 const MAX_UNACKED_FRAMES: u32 = 2;
+/// Dedicated stream index carrying MS-RDPEGFX H.264 passthrough commands
+/// (`100` is clipboard, `101` is `Display` video mode).
+const EGFX_STREAM: i32 = 102;
 /// Quiet period before a client size change is applied to the session.
 const RESIZE_DELAY: Duration = Duration::from_millis(500);
 /// Retry interval while the Display Control channel is not open yet.
@@ -124,9 +131,20 @@ pub struct Session<'a> {
     /// Time spent copying graphics updates into the display since the
     /// last server PDU was decoded.
     copy_time: Duration,
+    /// Whether the current client may negotiate MS-RDPEGFX H.264 passthrough
+    /// on channel creation/recreation.
+    passthrough_enabled: Arc<AtomicBool>,
+    /// Whether MS-RDPEGFX passthrough currently drives the client display.
+    passthrough_active: bool,
+    /// Whether `EGFX_STREAM` has been opened toward the attached client.
+    egfx_stream_open: bool,
+    /// Completed passthrough `FrameAcknowledge` replies held back while
+    /// `display.unacked_frames() > MAX_UNACKED_FRAMES`.
+    held_gfx_acks: VecDeque<(u32, DvcMessage)>,
 }
 
 impl<'a> Session<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         settings: &'a Settings,
         info: &ClientInfo,
@@ -135,6 +153,7 @@ impl<'a> Session<'a> {
         framed: RdpFramed,
         audio: Option<AudioOutput>,
         files: Option<Transfers>,
+        passthrough_enabled: Arc<AtomicBool>,
     ) -> Self {
         let (rdp_reader, rdp_writer) = split_tokio_framed(framed);
         let size = result.desktop_size;
@@ -196,6 +215,10 @@ impl<'a> Session<'a> {
             writes: Writes::new("rdp"),
             pipeline: None,
             copy_time: Duration::ZERO,
+            passthrough_enabled,
+            passthrough_active: false,
+            egfx_stream_open: false,
+            held_gfx_acks: VecDeque::new(),
         }
     }
 
@@ -262,10 +285,13 @@ impl<'a> Session<'a> {
             let resize_at = self.resize.as_ref().map(|r| r.due);
             // Housekeeping without new updates: ending an idle video,
             // refining lossy areas that calmed down.
-            let idle_at = self
-                .display
-                .idle_deadline()
-                .map(tokio::time::Instant::from_std);
+            let idle_at = if self.passthrough_active {
+                None
+            } else {
+                self.display
+                    .idle_deadline()
+                    .map(tokio::time::Instant::from_std)
+            };
             let flow = tokio::select! {
                 biased;
                 ins = inputs.recv() => match ins {
@@ -281,6 +307,12 @@ impl<'a> Session<'a> {
                         // The channel is gone. One the server opens again
                         // is picked up with its first PDU.
                         self.pipeline = None;
+                        if self.passthrough_active {
+                            self.close_egfx_stream();
+                            self.passthrough_active = false;
+                            self.held_gfx_acks.clear();
+                            self.display.set_video_suppressed(false, self.writer.buffer());
+                        }
                         Flow::Continue
                     }
                 },
@@ -331,6 +363,10 @@ impl<'a> Session<'a> {
                     self.update_display_control();
                     // The last user who joined may have left.
                     self.update_display_suppression().await?;
+                    if self.passthrough_active && self.display.has_viewers() {
+                        self.fallback_passthrough_to_server_decode(false, "viewer joined")
+                            .await?;
+                    }
                     if !self.display.is_detached()
                         && self
                             .display
@@ -375,6 +411,14 @@ impl<'a> Session<'a> {
     /// Encodes pending display changes and ends the frame.
     async fn send_frame(&mut self) -> std::io::Result<()> {
         let started = Instant::now();
+        if self.passthrough_active {
+            if !self.writer.buffer().is_empty() {
+                self.display.sync(self.writer.buffer());
+                self.writer.flush().await?;
+            }
+            self.pacer.frame_sent(started);
+            return Ok(());
+        }
         let display = &mut self.display;
         let out = self.writer.buffer();
         let stats = tokio::task::block_in_place(|| display.flush(out));
@@ -544,6 +588,86 @@ impl<'a> Session<'a> {
         }
     }
 
+    fn open_egfx_stream(&mut self) {
+        if !self.egfx_stream_open && !self.display.is_detached() {
+            *self.writer.buffer() += &InstructionBuilder::new("video")
+                .arg(EGFX_STREAM)
+                .arg(0)
+                .str_arg(MIMETYPE_EGFX_H264)
+                .finish();
+            self.egfx_stream_open = true;
+        }
+    }
+
+    fn close_egfx_stream(&mut self) {
+        if self.egfx_stream_open {
+            if !self.display.is_detached() {
+                *self.writer.buffer() += &InstructionBuilder::new("end").arg(EGFX_STREAM).finish();
+            }
+            self.egfx_stream_open = false;
+        }
+    }
+
+    async fn send_dvc_messages(
+        &mut self,
+        channel_id: u32,
+        replies: Vec<DvcMessage>,
+    ) -> anyhow::Result<()> {
+        if replies.is_empty() {
+            return Ok(());
+        }
+        let messages =
+            ironrdp_dvc::encode_dvc_messages(channel_id, replies, ChannelFlags::empty())?;
+        let frame = self.stage.encode_dvc_messages(messages)?;
+        self.write_rdp(&frame, WriteCause::Response).await?;
+        Ok(())
+    }
+
+    async fn drain_held_gfx_acks(&mut self, force: bool) -> anyhow::Result<()> {
+        if self.held_gfx_acks.is_empty() {
+            return Ok(());
+        }
+        if !force && self.display.unacked_frames() > MAX_UNACKED_FRAMES {
+            return Ok(());
+        }
+        while let Some((channel_id, first)) = self.held_gfx_acks.pop_front() {
+            let mut batch = vec![first];
+            while self
+                .held_gfx_acks
+                .front()
+                .is_some_and(|(next_id, _)| *next_id == channel_id)
+            {
+                let (_, ack) = self.held_gfx_acks.pop_front().expect("checked front");
+                batch.push(ack);
+            }
+            self.send_dvc_messages(channel_id, batch).await?;
+        }
+        Ok(())
+    }
+
+    async fn fallback_passthrough_to_server_decode(
+        &mut self,
+        disable_permanently: bool,
+        reason: &'static str,
+    ) -> anyhow::Result<()> {
+        if disable_permanently {
+            self.passthrough_enabled.store(false, Ordering::Release);
+        }
+        if !self.passthrough_active {
+            return Ok(());
+        }
+        info!(reason, "switching EGFX passthrough to server decode");
+        self.close_egfx_stream();
+        self.passthrough_active = false;
+        self.display
+            .set_video_suppressed(false, self.writer.buffer());
+        self.drain_held_gfx_acks(true).await?;
+        if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
+            channel.processor_mut().switch_to_server_decode();
+        }
+        Ok(())
+    }
+
     /// Acts on what the decoding thread made of the channel's messages:
     /// `first` and whatever else is ready. The replies go to the server
     /// (the acknowledgement of a frame lets it send the next one) and the
@@ -555,7 +679,7 @@ impl<'a> Session<'a> {
         let waited = arrived.saturating_duration_since(first.decoded_at);
         let mut next = Some(first);
         let mut frame_ended = false;
-        let (mut results, mut frames_drawn) = (0u32, 0u32);
+        let (mut results, mut frames_drawn, mut passthrough_sent) = (0u32, 0u32, 0u32);
         while let Some(decoded) = next {
             results += 1;
             let replies = match decoded.replies {
@@ -566,14 +690,95 @@ impl<'a> Session<'a> {
                     return Ok(Flow::End);
                 }
             };
-            if !replies.is_empty() {
-                let messages = ironrdp_dvc::encode_dvc_messages(
-                    decoded.channel_id,
-                    replies,
-                    ChannelFlags::empty(),
-                )?;
-                let frame = self.stage.encode_dvc_messages(messages)?;
-                self.write_rdp(&frame, WriteCause::Response).await?;
+            let sent_replies = !replies.is_empty();
+            if sent_replies {
+                self.send_dvc_messages(decoded.channel_id, replies).await?;
+            }
+            if let Some(transition) = decoded.transition {
+                match transition {
+                    PassthroughTransition::Active => {
+                        if self.display.has_viewers()
+                            || !self.passthrough_enabled.load(Ordering::Acquire)
+                        {
+                            self.passthrough_active = true;
+                            self.fallback_passthrough_to_server_decode(
+                                false,
+                                "passthrough disallowed before activation",
+                            )
+                            .await?;
+                        } else {
+                            self.passthrough_active = true;
+                            self.display.clear_dirty();
+                            self.display
+                                .set_video_suppressed(true, self.writer.buffer());
+                            self.close_egfx_stream();
+                            self.open_egfx_stream();
+                        }
+                    }
+                    PassthroughTransition::ServerDecode => {
+                        let was_passthrough = self.passthrough_active;
+                        self.close_egfx_stream();
+                        self.passthrough_active = false;
+                        self.display
+                            .set_video_suppressed(false, self.writer.buffer());
+                        self.drain_held_gfx_acks(true).await?;
+                        if was_passthrough && !sent_replies {
+                            // Server confirmed a pre-V10.3 capability set without
+                            // in-channel protocol reset: ask for a full redraw.
+                            self.request_redraw().await?;
+                        }
+                    }
+                }
+            }
+            if !decoded.passthrough.is_empty() || !decoded.frame_acks.is_empty() {
+                if self.display.has_viewers() {
+                    self.fallback_passthrough_to_server_decode(false, "viewer joined")
+                        .await?;
+                    self.send_dvc_messages(decoded.channel_id, decoded.frame_acks)
+                        .await?;
+                } else if self.display.is_detached() {
+                    self.send_dvc_messages(decoded.channel_id, decoded.frame_acks)
+                        .await?;
+                } else {
+                    for frame in decoded.passthrough {
+                        self.open_egfx_stream();
+                        if let Some((width, height)) = frame.resized
+                            && (width, height) != (self.image.width(), self.image.height())
+                        {
+                            info!(width, height, "RDP graphics pipeline output resized");
+                            self.image = DecodedImage::new(PixelFormat::RgbA32, width, height);
+                            self.display.resize(
+                                u32::from(width),
+                                u32::from(height),
+                                self.writer.buffer(),
+                            );
+                            self.display.clear_dirty();
+                        }
+                        self.writer.buffer().blob(EGFX_STREAM, &frame.ops);
+                        self.display.record_passthrough_frame(frame.ops.len());
+                        self.display.sync(self.writer.buffer());
+                        self.writer.flush().await?;
+                        self.pacer.frame_sent(Instant::now());
+                        passthrough_sent += 1;
+                        debug!(
+                            frame_id = frame.frame_id,
+                            bytes = frame.ops.len(),
+                            unacked = self.display.unacked_frames(),
+                            waited_ms = millis(waited),
+                            "passthrough frame sent"
+                        );
+                    }
+                    for ack in decoded.frame_acks {
+                        if self.held_gfx_acks.is_empty()
+                            && self.display.unacked_frames() <= MAX_UNACKED_FRAMES
+                        {
+                            self.send_dvc_messages(decoded.channel_id, vec![ack])
+                                .await?;
+                        } else {
+                            self.held_gfx_acks.push_back((decoded.channel_id, ack));
+                        }
+                    }
+                }
             }
             if let Some(frames) = decoded.frames {
                 self.draw_pipeline_frames(&frames);
@@ -604,6 +809,16 @@ impl<'a> Session<'a> {
                 unacked,
                 send,
                 "pipeline frames drawn"
+            );
+        } else if passthrough_sent > 0 {
+            debug!(
+                results,
+                frames = passthrough_sent,
+                waited_ms = millis(waited),
+                handle_ms = millis(now - arrived),
+                held_acks = self.held_gfx_acks.len(),
+                unacked,
+                "passthrough frames handled"
             );
         }
         if send {
@@ -681,6 +896,9 @@ impl<'a> Session<'a> {
                         u32::from(desktop_size.height),
                         self.writer.buffer(),
                     );
+                    if self.passthrough_active {
+                        self.display.clear_dirty();
+                    }
                     self.pacer.mark_dirty(Instant::now());
                     self.fastpath_input = supports_fastpath(input_flags);
                     self.keyboard
@@ -763,6 +981,11 @@ impl<'a> Session<'a> {
                 received,
             } => {
                 self.display.ack(timestamp, received);
+                self.drain_held_gfx_acks(false).await?;
+                if self.passthrough_active && self.display.has_viewers() {
+                    self.fallback_passthrough_to_server_decode(false, "viewer joined")
+                        .await?;
+                }
                 // A user who joins wakes the session this way.
                 self.update_display_suppression().await?;
             }
@@ -775,13 +998,36 @@ impl<'a> Session<'a> {
                 let audio = self.audio.as_mut().is_some_and(|a| a.ack(stream, status));
                 let file = !audio && self.files.as_mut().is_some_and(|f| f.ack(stream, status));
                 if !audio && !file {
-                    self.display
-                        .stream_ack(stream, status, self.writer.buffer());
+                    if stream == EGFX_STREAM {
+                        if status.is_error() {
+                            warn!(
+                                status = status.code(),
+                                "client rejected EGFX passthrough stream; falling back to server decode"
+                            );
+                            self.fallback_passthrough_to_server_decode(
+                                true,
+                                "client rejected stream",
+                            )
+                            .await?;
+                        }
+                    } else {
+                        self.display
+                            .stream_ack(stream, status, self.writer.buffer());
+                    }
                 }
             }
             ClientEvent::Refresh => {
-                self.display.refresh(self.writer.buffer());
-                self.pacer.mark_dirty(Instant::now());
+                if self.passthrough_active {
+                    self.close_egfx_stream();
+                    self.display.refresh(self.writer.buffer());
+                    self.display.clear_dirty();
+                    if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
+                        channel.processor_mut().request_protocol_reset();
+                    }
+                } else {
+                    self.display.refresh(self.writer.buffer());
+                    self.pacer.mark_dirty(Instant::now());
+                }
             }
             ClientEvent::Disconnect => return Ok(Flow::End),
             ClientEvent::Detached => self.client_detached().await?,
@@ -805,6 +1051,8 @@ impl<'a> Session<'a> {
             );
             self.send_input(events).await?;
         }
+        self.egfx_stream_open = false;
+        self.drain_held_gfx_acks(true).await?;
         self.display.detach();
         self.update_display_suppression().await?;
         if let Some(audio) = &mut self.audio {
@@ -848,6 +1096,30 @@ impl<'a> Session<'a> {
         let out = self.writer.buffer();
         session::send_name(out, &self.settings.hostname);
         session::attach_display(&mut self.display, info, out);
+        let eligible = self.settings.gfx
+            && !self.settings.force_lossless
+            && session::video_allows_h264()
+            && session::client_supports_egfx_h264(info)
+            && !self.display.has_viewers();
+        self.passthrough_enabled.store(eligible, Ordering::Release);
+        self.egfx_stream_open = false;
+        if self.passthrough_active {
+            if eligible {
+                self.display.clear_dirty();
+                self.display
+                    .set_video_suppressed(true, self.writer.buffer());
+                if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
+                    channel.processor_mut().request_protocol_reset();
+                }
+            } else {
+                self.fallback_passthrough_to_server_decode(
+                    false,
+                    "attached client does not support passthrough",
+                )
+                .await?;
+            }
+        }
+        let out = self.writer.buffer();
         if let Some(available) = self.display_control.reported() {
             out.push_str(&display_control::instruction(available));
         }

@@ -7,6 +7,8 @@
 //! is known that the server selected Network Level Authentication.
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use ironrdp_connector::{
@@ -195,6 +197,7 @@ fn build_connector(
     client_addr: std::net::SocketAddr,
     sound: Option<&SoundSink>,
     drive: Option<Drive>,
+    passthrough: Arc<AtomicBool>,
 ) -> ClientConnector {
     // Display Control is offered even with resize-method=none: the client can
     // turn resizing on during the session and change the scale with it.
@@ -208,8 +211,8 @@ fn build_connector(
         // keeps sending bitmap updates. One that has it may close the
         // channel and open it again, starting over each time, hence the
         // factory instead of a channel that can be opened once.
-        drdynvc = drdynvc.with_dynamic_channel_factory(ironrdp_egfx::CHANNEL_NAME, || {
-            GraphicsChannel::new(video::h264_decoder())
+        drdynvc = drdynvc.with_dynamic_channel_factory(ironrdp_egfx::CHANNEL_NAME, move || {
+            GraphicsChannel::new(video::h264_decoder(), Arc::clone(&passthrough))
         });
     }
     let clipboard = GuacClipboard::new(!settings.disable_copy, settings.line_endings);
@@ -253,6 +256,7 @@ pub async fn begin(
     jump: &Chain,
     sound: Option<&SoundSink>,
     drive: Option<Drive>,
+    passthrough: Arc<AtomicBool>,
 ) -> Result<Negotiated, ConnectError> {
     let upstream = jump
         .connect(&settings.hostname, settings.port)
@@ -261,7 +265,7 @@ pub async fn begin(
     let client_addr = upstream.local_addr();
     let tcp = CountingStream::new(upstream, remote::received_bytes("rdp"));
 
-    let mut connector = build_connector(settings, client_addr, sound, drive);
+    let mut connector = build_connector(settings, client_addr, sound, drive, passthrough);
     let mut framed = TokioFramed::new(tcp);
     let should_upgrade = with_timeout(ironrdp_tokio::connect_begin(&mut framed, &mut connector))
         .await?
@@ -394,7 +398,13 @@ mod tests {
 
     #[test]
     fn connector_starts_in_initial_state() {
-        let connector = build_connector(&settings(), "127.0.0.1:1".parse().unwrap(), None, None);
+        let connector = build_connector(
+            &settings(),
+            "127.0.0.1:1".parse().unwrap(),
+            None,
+            None,
+            Arc::new(AtomicBool::new(false)),
+        );
         assert!(matches!(
             connector.state,
             ironrdp_connector::ClientConnectorState::ConnectionInitiationSendRequest
@@ -411,7 +421,13 @@ mod tests {
     #[test]
     fn the_graphics_pipeline_is_offered_unless_disabled() {
         let registered = |settings: &Settings| {
-            let connector = build_connector(settings, "127.0.0.1:1".parse().unwrap(), None, None);
+            let connector = build_connector(
+                settings,
+                "127.0.0.1:1".parse().unwrap(),
+                None,
+                None,
+                Arc::new(AtomicBool::new(false)),
+            );
             let offered = connector.config.support_dyn_vc_gfx_protocol;
             let channel = connector
                 .static_channels
@@ -434,7 +450,13 @@ mod tests {
         let mut s = settings();
         s.audio = Some(AudioEncoding::L16);
         let (sink, _output) = crate::rdp::audio::output(AudioEncoding::L16);
-        let connector = build_connector(&s, "127.0.0.1:1".parse().unwrap(), Some(&sink), None);
+        let connector = build_connector(
+            &s,
+            "127.0.0.1:1".parse().unwrap(),
+            Some(&sink),
+            None,
+            Arc::new(AtomicBool::new(false)),
+        );
         assert!(connector.config.enable_audio_playback);
         assert!(
             connector
@@ -476,6 +498,7 @@ mod tests {
             "127.0.0.1:1".parse().unwrap(),
             None,
             Some(drive),
+            Arc::new(AtomicBool::new(false)),
         );
         assert!(!connector.config.enable_audio_playback);
         let rdpdr = connector
@@ -493,8 +516,13 @@ mod tests {
 
     #[test]
     fn credentials_are_requested_only_for_nla() {
-        let mut connector =
-            build_connector(&settings(), "127.0.0.1:1".parse().unwrap(), None, None);
+        let mut connector = build_connector(
+            &settings(),
+            "127.0.0.1:1".parse().unwrap(),
+            None,
+            None,
+            Arc::new(AtomicBool::new(false)),
+        );
         // TLS (or still negotiating): the server authenticates by itself.
         assert!(missing_credentials(&connector).is_empty());
         connector.state = ironrdp_connector::ClientConnectorState::Credssp {
@@ -541,10 +569,16 @@ mod tests {
         let mut s = settings();
         s.hostname = "127.0.0.1".into();
         s.port = port;
-        let error = begin(&s, &Chain::default(), None, None)
-            .await
-            .err()
-            .expect("connection must fail");
+        let error = begin(
+            &s,
+            &Chain::default(),
+            None,
+            None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .err()
+        .expect("connection must fail");
         assert_eq!(error.status(), Status::UPSTREAM_NOT_FOUND, "{error}");
     }
 }
