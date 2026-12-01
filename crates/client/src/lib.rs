@@ -7,6 +7,7 @@
 pub mod audio;
 pub mod cursor;
 pub mod display;
+pub mod egfx;
 pub mod geom;
 pub mod gl;
 pub mod image;

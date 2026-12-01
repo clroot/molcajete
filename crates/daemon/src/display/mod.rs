@@ -970,6 +970,21 @@ impl Display {
     // Flush
     // ------------------------------------------------------------------
 
+    /// Records a frame pushed outside [`Display::flush`] (MS-RDPEGFX H.264
+    /// passthrough) so `Display::sync` tracks unacknowledged frames, latency,
+    /// and wire byte counters uniformly.
+    pub fn record_passthrough_frame(&mut self, bytes: usize) {
+        let now = Instant::now();
+        self.last_flush = now;
+        self.clock.frame_started(now);
+        self.frame_bytes += bytes;
+    }
+
+    /// Clears pending tile dirty flags (used while passthrough owns Layer 0).
+    pub fn clear_dirty(&mut self) {
+        self.dirty.fill(false);
+    }
+
     /// Sends everything that differs between the framebuffer and the client.
     pub fn flush(&mut self, out: &mut Output) -> FlushStats {
         let started = Instant::now();

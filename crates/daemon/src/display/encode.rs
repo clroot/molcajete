@@ -264,6 +264,19 @@ impl ZstdEncoder {
         }
     }
 
+    /// Encodes an opaque RGBA region as a `zimage` frame (indexed when at most
+    /// 256 colours, raw RGB otherwise), regardless of photographic flatness.
+    pub(crate) fn encode_opaque_rgba(&mut self, region: &Region) -> Option<Vec<u8>> {
+        if !zimage::fits(region.width, region.height) {
+            return None;
+        }
+        if let Some((palette, indices)) = palettize(region) {
+            self.encode_indexed(region.width, region.height, &palette, &indices)
+        } else {
+            self.encode_rgb(region)
+        }
+    }
+
     pub(super) fn encode_indexed(
         &mut self,
         width: u32,

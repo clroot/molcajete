@@ -156,6 +156,8 @@ impl StreamData {
 enum InStream {
     /// Compressed video decoded with WebCodecs into a layer.
     Video(crate::video::VideoStream),
+    /// MS-RDPEGFX H.264 passthrough commands decoded via WebCodecs + WebGL2.
+    Egfx(crate::egfx::EgfxStream),
     /// PCM forwarded to the page (worker mode, where Web Audio is missing).
     AudioForward,
     Image {
@@ -1521,6 +1523,27 @@ impl Inner {
                     }
                 }
             }
+            Some(InStream::Egfx(egfx)) => {
+                let result = match data {
+                    BlobData::Base64(text) => B64
+                        .decode(text.as_bytes())
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| egfx.push(&bytes)),
+                    BlobData::Raw(view) => egfx.push_view(&view),
+                };
+                match result {
+                    Ok(ops) => {
+                        for op in ops {
+                            self.display.enqueue(Op::Egfx(op));
+                        }
+                    }
+                    Err(err) => {
+                        web_sys::console::warn_1(&format!("egfx stream {stream}: {err}").into());
+                        self.streams.remove(&stream);
+                        self.send_ack(stream, "EGFX decoding failed", Status::CLIENT_BAD_TYPE);
+                    }
+                }
+            }
             None => {}
         }
     }
@@ -1572,6 +1595,7 @@ impl Inner {
                 self.emit("stream-end", object(&[("stream", JsValue::from(stream))]));
             }
             Some(InStream::Video(video)) => video.finish(),
+            Some(InStream::Egfx(egfx)) => egfx.finish(),
             None => {}
         }
     }
@@ -1676,6 +1700,24 @@ impl Inner {
     }
 
     fn on_video(&mut self, stream: i32, layer: i32, mimetype: &str) {
+        let base = mimetype.split(';').next().map(str::trim);
+        if base == Some(molcajete_protocol::video::MIMETYPE_EGFX_H264) {
+            if !crate::egfx::egfx_decoder_available() {
+                self.send_ack(stream, "BAD TYPE", Status::CLIENT_BAD_TYPE);
+                return;
+            }
+            match crate::egfx::EgfxStream::open(stream, self.self_ref.clone()) {
+                Ok(egfx) => {
+                    self.streams.insert(stream, InStream::Egfx(egfx));
+                    self.send_ack(stream, "OK", Status::SUCCESS);
+                }
+                Err(err) => {
+                    web_sys::console::warn_2(&"cannot open egfx decoder:".into(), &err);
+                    self.send_ack(stream, "BAD TYPE", Status::CLIENT_BAD_TYPE);
+                }
+            }
+            return;
+        }
         let codec = molcajete_protocol::video::VideoCodec::from_mimetype(mimetype)
             .filter(|_| crate::video::decoder_available());
         let Some(codec) = codec else {
@@ -1696,7 +1738,10 @@ impl Inner {
 
     /// Closes a video stream whose decoder failed and tells the server.
     pub(crate) fn video_failed(&mut self, stream: i32) {
-        if matches!(self.streams.get(&stream), Some(InStream::Video(_))) {
+        if matches!(
+            self.streams.get(&stream),
+            Some(InStream::Video(_) | InStream::Egfx(_))
+        ) {
             self.streams.remove(&stream);
             self.send_ack(stream, "Video decoding failed", Status::CLIENT_BAD_TYPE);
         }
@@ -2511,6 +2556,10 @@ impl Inner {
         let buffered = self.tunnel.as_ref().map_or(0, Tunnel::buffered_amount);
         // Every stream of a session has the codec of its handshake; the
         // order only settles what is shown should that ever change.
+        let egfx_active = self
+            .streams
+            .values()
+            .any(|stream| matches!(stream, InStream::Egfx(_)));
         let video_codec = self
             .streams
             .values()
@@ -2519,6 +2568,11 @@ impl Inner {
                 _ => None,
             })
             .min();
+        let video_codec_name = if egfx_active {
+            Some("egfx-h264")
+        } else {
+            video_codec.map(molcajete_protocol::video::VideoCodec::name)
+        };
         let image_formats: js_sys::Array = counters.images.names().map(JsValue::from_str).collect();
         self.emit(
             "stats",
@@ -2627,7 +2681,7 @@ impl Inner {
                 // Null while no video stream is open.
                 (
                     "videoCodec",
-                    video_codec.map_or(JsValue::NULL, |codec| JsValue::from_str(codec.name())),
+                    video_codec_name.map_or(JsValue::NULL, JsValue::from_str),
                 ),
                 // Of the images that arrived in this second.
                 ("imageFormats", image_formats.into()),

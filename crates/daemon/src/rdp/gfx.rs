@@ -3,53 +3,60 @@
 //! progressive RemoteFX, ClearCodec) and says where each frame ends, instead
 //! of sending bitmap updates as they come.
 //!
-//! IronRDP's [`GraphicsPipelineClient`] does the protocol: it advertises the
-//! capability sets, decodes every codec, keeps the surfaces and the bitmap
-//! cache, applies fills and copies, maps surfaces to the output and
-//! acknowledges each frame as soon as it has been decoded, which is what
-//! lets the server send the next one. Only H.264 decoding is left to its
-//! user (`crate::video::h264_decoder`); without a decoder the capability
-//! sets with H.264 are not advertised.
+//! Two operating modes share one ZGFX decompressor for the lifetime of the
+//! dynamic virtual channel:
 //!
-//! [`GraphicsChannel`] wraps that client as the dynamic channel. The
-//! wrapping matters: IronRDP's active stage looks for a channel of the
-//! client's own type and, if it finds one, copies every frame into its
-//! decoded image first, from where the session would copy it again. With the
-//! wrapper the session takes the changed output regions itself ([`Frames`])
-//! and writes them straight into the display. The regions only become
-//! available when the server ends a frame, so the display never holds half
-//! of one.
+//! - **Passthrough (`PipelineMode::Passthrough`)**: when the Guacamole client
+//!   supports `video/x-molcajete-egfx-h264-v1` and the server selects AVC420 or
+//!   AVC444/AVC444v2, H.264 Annex B access units and surface/cache commands are
+//!   re-framed directly as `molcajete_protocol::egfx_stream` operations without
+//!   decoding H.264 on the daemon. Non-H.264 commands mixed into the stream
+//!   (ClearCodec, Planar, RemoteFX, Progressive, Uncompressed) are decoded on
+//!   the daemon and emitted as `EgfxOp::BitmapZstd`.
+//! - **Server decode (`PipelineMode::ServerDecode`)**: IronRDP's
+//!   [`GraphicsPipelineClient`] decodes every codec into the server-side
+//!   [`Display`] framebuffer (used when passthrough is disabled, the server
+//!   negotiates non-AVC V8, a viewer joins, a session is recorded, or the
+//!   browser client rejects/fails WebCodecs decode).
 //!
-//! Decoding does not run on the session loop. A full-screen AVC444 frame
-//! takes 17 ms to decode at 3840×1919, and the loop also encodes the frame
-//! for the browser (16 ms as video) and reads the client's input; one after
-//! the other they held it for the whole time between two frames of the
-//! server. The channel hands every message to a thread of its own, which
-//! runs the client ([`Pipeline`]) and sends back what the session has to do
-//! with the result ([`Decoded`]): write the replies to the server and draw
-//! the frames. Replies and frames keep the order of the messages.
-//!
-//! The client reports what it does to a handler ([`PipelineEvents`]), which
-//! counts the decoded pixels per codec.
+//! Keeping a single top-level [`zgfx::Decompressor`] lets the channel switch
+//! cleanly from passthrough to server decode mid-session via an MS-RDPEGFX
+//! 3.3.5.19 protocol reset without losing ZGFX LZ77 dictionary state.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use ironrdp_core::impl_as_any;
+use ironrdp_core::{Decode as _, ReadCursor, encode_vec, impl_as_any};
 use ironrdp_dvc::{DvcClientProcessor, DvcMessage, DvcProcessor};
 use ironrdp_egfx::client::{BitmapUpdate, GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_egfx::compositor::OutputUpdate;
 use ironrdp_egfx::pdu::{
-    CacheToSurfacePdu, CapabilitySet, Codec1Type, SolidFillPdu, SurfaceToSurfacePdu,
-    WireToSurface2Pdu,
+    Avc420BitmapStream, Avc444BitmapStream, CacheToSurfacePdu, CapabilitiesAdvertisePdu,
+    CapabilitiesV8Flags, CapabilitiesV10Flags, CapabilitiesV81Flags, CapabilitiesV103Flags,
+    CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitySet, Codec1Type, Encoding,
+    FrameAcknowledgePdu, GfxPdu, QueueDepth, ResetGraphicsPdu, SolidFillPdu, SurfaceToSurfacePdu,
+    WireToSurface1Pdu, WireToSurface2Pdu, avc_to_annex_b, is_avc_format,
 };
+use ironrdp_graphics::clearcodec::ClearCodecDecoder;
+use ironrdp_graphics::progressive::{ProgressiveDecoder, TILE_DIM};
+use ironrdp_graphics::rdp6::BitmapStreamDecoder;
+use ironrdp_graphics::rectangle_processing::Region as RfxRegion;
+use ironrdp_graphics::rfx::{
+    self, MessageDecoder as RfxMessageDecoder, TileDecoder as RfxTileDecoder,
+};
+use ironrdp_graphics::zgfx;
 use ironrdp_pdu::PduResult;
+use ironrdp_pdu::geometry::{ExclusiveRectangle, InclusiveRectangle};
+use ironrdp_pdu::{decode_cursor, decode_err, pdu_other_err};
 use metrics::{Counter, Histogram, counter, histogram};
+use molcajete_protocol::egfx_stream::{Avc444Version, Avc444View, EgfxOp, Rect16, encode_op};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tracing::{debug, info, warn};
+use tracing::{debug, info, trace, warn};
 
 use crate::display::Display;
+use crate::display::encode::{Region, ZstdEncoder};
 use crate::video::PipelineDecoder;
 
 /// Codecs of the pipeline, as metric labels and indexes into the counts.
@@ -63,18 +70,30 @@ const CODECS: [&str; 8] = [
     "uncompressed",
     "alpha",
 ];
+const AVC420: usize = 0;
+const AVC444: usize = 1;
 const PROGRESSIVE: usize = 2;
+const REMOTEFX: usize = 3;
+const CLEARCODEC: usize = 4;
+const PLANAR: usize = 5;
 const UNCOMPRESSED: usize = 6;
+const ALPHA: usize = 7;
+
+/// Upper bound matching `ironrdp_egfx::compositor` materializable output size.
+const MAX_OUTPUT_DIM: u32 = 32_766;
+/// Matches `ironrdp_egfx::client::MAX_RFX_CLIPPING_WORK`.
+const MAX_RFX_CLIPPING_WORK: usize = 1 << 20;
+const MAX_DECOMPRESSED_BUFFER_CAPACITY: usize = 64 * 1024;
 
 fn codec_index(codec: Codec1Type) -> usize {
     match codec {
-        Codec1Type::Avc420 => 0,
-        Codec1Type::Avc444 | Codec1Type::Avc444v2 => 1,
-        Codec1Type::RemoteFx => 3,
-        Codec1Type::ClearCodec => 4,
-        Codec1Type::Planar => 5,
+        Codec1Type::Avc420 => AVC420,
+        Codec1Type::Avc444 | Codec1Type::Avc444v2 => AVC444,
+        Codec1Type::RemoteFx => REMOTEFX,
+        Codec1Type::ClearCodec => CLEARCODEC,
+        Codec1Type::Planar => PLANAR,
         Codec1Type::Uncompressed => UNCOMPRESSED,
-        Codec1Type::Alpha => 7,
+        Codec1Type::Alpha => ALPHA,
     }
 }
 
@@ -94,17 +113,144 @@ fn version(capabilities: &CapabilitySet) -> &'static str {
     }
 }
 
+/// Full capability list advertised when EGFX passthrough is offered (matches
+/// `GraphicsPipelineHandler::capabilities()` default).
+fn default_passthrough_capabilities() -> Vec<CapabilitySet> {
+    vec![
+        CapabilitySet::V10_7 {
+            flags: CapabilitiesV107Flags::SMALL_CACHE,
+        },
+        CapabilitySet::V10_6 {
+            flags: CapabilitiesV104Flags::SMALL_CACHE,
+        },
+        CapabilitySet::V10_5 {
+            flags: CapabilitiesV104Flags::SMALL_CACHE,
+        },
+        CapabilitySet::V10_4 {
+            flags: CapabilitiesV104Flags::SMALL_CACHE,
+        },
+        CapabilitySet::V10_3 {
+            flags: CapabilitiesV103Flags::empty(),
+        },
+        CapabilitySet::V10_2 {
+            flags: CapabilitiesV10Flags::SMALL_CACHE,
+        },
+        CapabilitySet::V10_1,
+        CapabilitySet::V10 {
+            flags: CapabilitiesV10Flags::SMALL_CACHE,
+        },
+        CapabilitySet::V8_1 {
+            flags: CapabilitiesV81Flags::AVC420_ENABLED | CapabilitiesV81Flags::SMALL_CACHE,
+        },
+        CapabilitySet::V8 {
+            flags: CapabilitiesV8Flags::SMALL_CACHE,
+        },
+    ]
+}
+
+/// `(avc420, avc444)` support flags implied by a confirmed capability set.
+fn cap_avc_support(cap: &CapabilitySet) -> (bool, bool) {
+    match cap {
+        CapabilitySet::V8 { .. } => (false, false),
+        CapabilitySet::V8_1 { flags } => {
+            (flags.contains(CapabilitiesV81Flags::AVC420_ENABLED), false)
+        }
+        CapabilitySet::V10 { flags } | CapabilitySet::V10_2 { flags } => {
+            let enabled = !flags.contains(CapabilitiesV10Flags::AVC_DISABLED);
+            (enabled, enabled)
+        }
+        CapabilitySet::V10_1 => (true, true),
+        CapabilitySet::V10_3 { flags } => {
+            let enabled = !flags.contains(CapabilitiesV103Flags::AVC_DISABLED);
+            (enabled, enabled)
+        }
+        CapabilitySet::V10_4 { flags }
+        | CapabilitySet::V10_5 { flags }
+        | CapabilitySet::V10_6 { flags }
+        | CapabilitySet::V10_6Err { flags } => {
+            let enabled = !flags.contains(CapabilitiesV104Flags::AVC_DISABLED);
+            (enabled, enabled)
+        }
+        CapabilitySet::V10_7 { flags } => {
+            let enabled = !flags.contains(CapabilitiesV107Flags::AVC_DISABLED);
+            (enabled, enabled)
+        }
+    }
+}
+
+fn supports_protocol_reset(cap: &CapabilitySet) -> bool {
+    matches!(
+        cap,
+        CapabilitySet::V10_3 { .. }
+            | CapabilitySet::V10_4 { .. }
+            | CapabilitySet::V10_5 { .. }
+            | CapabilitySet::V10_6 { .. }
+            | CapabilitySet::V10_6Err { .. }
+            | CapabilitySet::V10_7 { .. }
+    )
+}
+
 /// What the handler has seen since the channel last looked.
 #[derive(Default)]
 struct Tally {
     /// Frames the server ended.
     frames: u32,
-    /// Decoded pixels per codec, over the whole session.
+    /// Decoded/relayed pixels per codec, over the whole session.
     pixels: [u64; CODECS.len()],
 }
 
-/// The client's handler. Pixels are not its business (the client composes
-/// them and the channel takes the result); it counts.
+/// Counts pixels and completed frames into shared Prometheus metrics + tally.
+struct PipelineMetrics {
+    tally: Arc<Mutex<Tally>>,
+    pixels: [Counter; CODECS.len()],
+    frames: Counter,
+    decode: Histogram,
+    total_frames: u64,
+    total_time: Duration,
+    longest: Duration,
+}
+
+impl PipelineMetrics {
+    fn new(tally: Arc<Mutex<Tally>>) -> Self {
+        Self {
+            tally,
+            pixels: CODECS
+                .map(|codec| counter!("molcajeted_rdp_gfx_pixels_total", "codec" => codec)),
+            frames: counter!("molcajeted_rdp_gfx_frames_total"),
+            decode: histogram!("molcajeted_rdp_gfx_frame_decode_seconds"),
+            total_frames: 0,
+            total_time: Duration::ZERO,
+            longest: Duration::ZERO,
+        }
+    }
+
+    fn tally(&self) -> std::sync::MutexGuard<'_, Tally> {
+        self.tally.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add_pixels(&self, codec_idx: usize, pixels: u64) {
+        self.pixels[codec_idx].increment(pixels);
+        self.tally().pixels[codec_idx] += pixels;
+    }
+
+    fn record_frames(&mut self, ended: u32, frame_time: Duration) {
+        if ended == 0 {
+            return;
+        }
+        let each = frame_time / ended;
+        for _ in 0..ended {
+            self.decode.record(each);
+        }
+        self.frames.increment(u64::from(ended));
+        self.total_frames += u64::from(ended);
+        self.total_time += each * ended;
+        self.longest = self.longest.max(each);
+    }
+}
+
+/// The client's handler for [`GraphicsPipelineClient`]. Pixels are not its
+/// business (the client composes them and the channel takes the result); it
+/// counts.
 struct PipelineEvents {
     tally: Arc<Mutex<Tally>>,
     pixels: [Counter; CODECS.len()],
@@ -156,7 +302,7 @@ impl GraphicsPipelineHandler for PipelineEvents {
     }
 }
 
-/// Frames the pipeline completed: what changed on the output, in order.
+/// Frames the server-decode pipeline completed: what changed on the output, in order.
 pub struct Frames {
     /// The server set a new output size (`ResetGraphics`).
     pub resized: Option<(u16, u16)>,
@@ -182,9 +328,7 @@ impl Frames {
             );
         }
     }
-}
 
-impl Frames {
     /// Logs how much these frames change of what the display holds: a
     /// server that sends a picture it sent before shows as a frame that
     /// changes nothing.
@@ -219,82 +363,952 @@ impl Frames {
     }
 }
 
-/// The pipeline's client with its bookkeeping: what the decoding thread
-/// runs for every message of the channel.
-struct Pipeline {
-    client: GraphicsPipelineClient,
-    tally: Arc<Mutex<Tally>>,
-    /// Name of the H.264 decoder, if there is one.
-    decoder: Option<&'static str>,
-    /// The negotiated capabilities were logged.
-    announced: bool,
-    /// Time spent on the messages of the frame under way.
-    frame_time: Duration,
-    frames: Counter,
-    decode: Histogram,
-    /// Frames and decode times over the session, for the summary.
-    total_frames: u64,
-    total_time: Duration,
-    longest: Duration,
+/// One completed frame in H.264 passthrough mode.
+pub struct PassthroughFrame {
+    /// New desktop size if `ResetGraphics` occurred before this frame ended.
+    pub resized: Option<(u16, u16)>,
+    /// Framed `molcajete_protocol::egfx_stream` records ending with `EgfxOp::Commit`.
+    pub ops: Vec<u8>,
+    /// Server frame id from `EndFrame`.
+    pub frame_id: u32,
 }
 
-impl Pipeline {
-    fn new(decoder: Option<PipelineDecoder>) -> Self {
-        let tally = Arc::new(Mutex::new(Tally::default()));
-        let events = PipelineEvents {
-            tally: Arc::clone(&tally),
-            pixels: CODECS
-                .map(|codec| counter!("molcajeted_rdp_gfx_pixels_total", "codec" => codec)),
-            progressive: false,
-        };
-        let (name, decoder) = match decoder {
-            Some(PipelineDecoder { name, decoder }) => (Some(name), Some(decoder)),
-            None => (None, None),
-        };
+/// Mode transitions observed by [`Pipeline`] that `active.rs` acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassthroughTransition {
+    /// Capabilities (initial or after a protocol reset) confirmed AVC passthrough.
+    Active,
+    /// Channel entered or fell back to server-side `GraphicsPipelineClient` decode.
+    ServerDecode,
+}
+
+struct ServerDecodeState {
+    client: GraphicsPipelineClient,
+    /// Name of the H.264 decoder, if any.
+    decoder_name: Option<&'static str>,
+    /// Waiting for `CapabilitiesConfirm` after an in-channel protocol reset
+    /// switched from passthrough to server decode.
+    awaiting_reset_confirm: bool,
+}
+
+struct PassthroughState {
+    negotiated_caps: CapabilitySet,
+    resetting: bool,
+    last_output_size: Option<(u32, u32)>,
+    surfaces: BTreeMap<u16, (u16, u16)>,
+    total_frames_decoded: u32,
+    pending_ops: Vec<u8>,
+    pending_resize: Option<(u16, u16)>,
+    completed_frames: Vec<PassthroughFrame>,
+    pending_acks: Vec<DvcMessage>,
+    dropped_updates: u64,
+    // Non-H.264 decoders for mixed EGFX frames.
+    clearcodec: Option<ClearCodecDecoder>,
+    planar: BitmapStreamDecoder,
+    progressive: ProgressiveDecoder,
+    rfx_msg: RfxMessageDecoder,
+    rfx_tile: RfxTileDecoder,
+    zstd: Option<ZstdEncoder>,
+}
+
+impl PassthroughState {
+    fn new(negotiated_caps: CapabilitySet) -> Self {
         Self {
-            client: GraphicsPipelineClient::new(Box::new(events), decoder),
-            tally,
-            decoder: name,
-            announced: false,
-            frame_time: Duration::ZERO,
-            frames: counter!("molcajeted_rdp_gfx_frames_total"),
-            decode: histogram!("molcajeted_rdp_gfx_frame_decode_seconds"),
-            total_frames: 0,
-            total_time: Duration::ZERO,
-            longest: Duration::ZERO,
+            negotiated_caps,
+            resetting: false,
+            last_output_size: None,
+            surfaces: BTreeMap::new(),
+            total_frames_decoded: 0,
+            pending_ops: Vec::new(),
+            pending_resize: None,
+            completed_frames: Vec::new(),
+            pending_acks: Vec::new(),
+            dropped_updates: 0,
+            clearcodec: None,
+            planar: BitmapStreamDecoder::default(),
+            progressive: ProgressiveDecoder::new(),
+            rfx_msg: RfxMessageDecoder::new(),
+            rfx_tile: RfxTileDecoder::new(),
+            zstd: ZstdEncoder::new().ok(),
         }
     }
 
-    /// What changed on the output in the frames completed since the last
-    /// call, if anything.
+    fn push_op(&mut self, op: &EgfxOp) {
+        encode_op(&mut self.pending_ops, op);
+    }
+
+    fn emit_bitmap_zstd(&mut self, surface_id: u16, rect: Rect16, rgba: &[u8]) {
+        emit_zstd_op(
+            &mut self.zstd,
+            &mut self.pending_ops,
+            &mut self.dropped_updates,
+            surface_id,
+            rect,
+            rgba,
+        );
+    }
+
+    fn drop_update(
+        &mut self,
+        codec: impl std::fmt::Debug,
+        surface_id: u16,
+        err: &dyn std::fmt::Debug,
+    ) {
+        self.dropped_updates = self.dropped_updates.saturating_add(1);
+        if self.dropped_updates == 1 || self.dropped_updates.is_multiple_of(64) {
+            warn!(
+                ?err,
+                ?codec,
+                surface_id,
+                dropped_total = self.dropped_updates,
+                "dropping undecodable non-H.264 EGFX command in passthrough"
+            );
+        }
+    }
+
+    fn handle_pdu(
+        &mut self,
+        pdu: GfxPdu,
+        metrics: &mut PipelineMetrics,
+        transition: &mut Option<PassthroughTransition>,
+    ) -> PduResult<u32> {
+        if self.resetting {
+            if let GfxPdu::CapabilitiesConfirm(confirm) = pdu {
+                if let Ok(Some(cap)) = confirm.0.parsed() {
+                    let (avc420, avc444) = cap_avc_support(&cap);
+                    self.negotiated_caps = cap;
+                    self.resetting = false;
+                    debug!(
+                        version = version(&self.negotiated_caps),
+                        avc420, avc444, "EGFX passthrough protocol reset confirmed"
+                    );
+                    *transition = Some(PassthroughTransition::Active);
+                } else {
+                    return Err(pdu_other_err!(
+                        "invalid CapabilitiesConfirm after passthrough reset"
+                    ));
+                }
+            }
+            return Ok(0);
+        }
+
+        match pdu {
+            GfxPdu::CapabilitiesConfirm(confirm) => {
+                if let Ok(Some(cap)) = confirm.0.parsed() {
+                    self.negotiated_caps = cap;
+                }
+                Ok(0)
+            }
+            GfxPdu::ResetGraphics(reset) => {
+                if reset.width == 0
+                    || reset.height == 0
+                    || reset.width > MAX_OUTPUT_DIM
+                    || reset.height > MAX_OUTPUT_DIM
+                {
+                    return Err(pdu_other_err!(
+                        "reset graphics output dimensions exceed limits"
+                    ));
+                }
+                self.surfaces.clear();
+                self.pending_ops.clear();
+                let (w, h) = (reset.width as u16, reset.height as u16);
+                self.last_output_size = Some((reset.width, reset.height));
+                self.pending_resize = Some((w, h));
+                self.push_op(&EgfxOp::ResetGraphics {
+                    width: w,
+                    height: h,
+                });
+                Ok(0)
+            }
+            GfxPdu::CreateSurface(c) => {
+                if c.width > 0 && c.height > 0 {
+                    self.surfaces.insert(c.surface_id, (c.width, c.height));
+                    self.push_op(&EgfxOp::CreateSurface {
+                        surface_id: c.surface_id,
+                        width: c.width,
+                        height: c.height,
+                    });
+                }
+                Ok(0)
+            }
+            GfxPdu::DeleteSurface(d) => {
+                self.progressive.delete_surface(d.surface_id);
+                if self.surfaces.remove(&d.surface_id).is_some() {
+                    self.push_op(&EgfxOp::DeleteSurface {
+                        surface_id: d.surface_id,
+                    });
+                }
+                Ok(0)
+            }
+            GfxPdu::MapSurfaceToOutput(m) => {
+                if let (Ok(ox), Ok(oy)) = (
+                    u16::try_from(m.output_origin_x),
+                    u16::try_from(m.output_origin_y),
+                ) {
+                    self.push_op(&EgfxOp::MapSurface {
+                        surface_id: m.surface_id,
+                        origin_x: ox,
+                        origin_y: oy,
+                        target_width: 0,
+                        target_height: 0,
+                    });
+                }
+                Ok(0)
+            }
+            GfxPdu::MapSurfaceToScaledOutput(m) => {
+                if let (Ok(ox), Ok(oy), Ok(tw), Ok(th)) = (
+                    u16::try_from(m.output_origin_x),
+                    u16::try_from(m.output_origin_y),
+                    u16::try_from(m.target_width),
+                    u16::try_from(m.target_height),
+                ) {
+                    self.push_op(&EgfxOp::MapSurface {
+                        surface_id: m.surface_id,
+                        origin_x: ox,
+                        origin_y: oy,
+                        target_width: tw,
+                        target_height: th,
+                    });
+                }
+                Ok(0)
+            }
+            GfxPdu::StartFrame(_) => {
+                self.progressive.begin_frame();
+                Ok(0)
+            }
+            GfxPdu::DeleteEncodingContext(d) => {
+                self.progressive
+                    .delete_context(d.surface_id, d.codec_context_id);
+                Ok(0)
+            }
+            GfxPdu::SolidFill(fill) => {
+                let rects: Vec<Rect16> = fill.rectangles.iter().map(rect16_from_ex).collect();
+                self.push_op(&EgfxOp::SolidFill {
+                    surface_id: fill.surface_id,
+                    rgba: [
+                        fill.fill_pixel.r,
+                        fill.fill_pixel.g,
+                        fill.fill_pixel.b,
+                        0xFF,
+                    ],
+                    rects,
+                });
+                Ok(0)
+            }
+            GfxPdu::SurfaceToSurface(s) => {
+                let dst_points = s.destination_points.iter().map(|p| (p.x, p.y)).collect();
+                self.push_op(&EgfxOp::SurfaceToSurface {
+                    src_surface_id: s.source_surface_id,
+                    dst_surface_id: s.destination_surface_id,
+                    src_rect: rect16_from_ex(&s.source_rectangle),
+                    dst_points,
+                });
+                Ok(0)
+            }
+            GfxPdu::SurfaceToCache(c) => {
+                self.push_op(&EgfxOp::SurfaceToCache {
+                    surface_id: c.surface_id,
+                    cache_slot: c.cache_slot,
+                    src_rect: rect16_from_ex(&c.source_rectangle),
+                });
+                Ok(0)
+            }
+            GfxPdu::CacheToSurface(c) => {
+                let dst_points = c.destination_points.iter().map(|p| (p.x, p.y)).collect();
+                self.push_op(&EgfxOp::CacheToSurface {
+                    cache_slot: c.cache_slot,
+                    surface_id: c.surface_id,
+                    dst_points,
+                });
+                Ok(0)
+            }
+            GfxPdu::EvictCacheEntry(e) => {
+                self.push_op(&EgfxOp::EvictCache {
+                    cache_slot: e.cache_slot,
+                });
+                Ok(0)
+            }
+            GfxPdu::WireToSurface1(wire) => {
+                self.handle_wire_to_surface1(wire, metrics)?;
+                Ok(0)
+            }
+            GfxPdu::WireToSurface2(wire) => {
+                self.handle_wire_to_surface2(wire, metrics)?;
+                Ok(0)
+            }
+            GfxPdu::EndFrame(end) => {
+                self.progressive.end_frame();
+                self.total_frames_decoded = self.total_frames_decoded.wrapping_add(1);
+                metrics.tally().frames += 1;
+                self.push_op(&EgfxOp::Commit);
+                self.completed_frames.push(PassthroughFrame {
+                    resized: self.pending_resize.take(),
+                    ops: std::mem::take(&mut self.pending_ops),
+                    frame_id: end.frame_id,
+                });
+                let ack = GfxPdu::FrameAcknowledge(FrameAcknowledgePdu {
+                    queue_depth: QueueDepth::Unavailable,
+                    frame_id: end.frame_id,
+                    total_frames_decoded: self.total_frames_decoded,
+                });
+                self.pending_acks.push(Box::new(ack) as DvcMessage);
+                Ok(1)
+            }
+            _ => Ok(0),
+        }
+    }
+
+    fn handle_wire_to_surface1(
+        &mut self,
+        pdu: WireToSurface1Pdu,
+        metrics: &PipelineMetrics,
+    ) -> PduResult<()> {
+        if !self.surfaces.contains_key(&pdu.surface_id) {
+            return Err(pdu_other_err!("unknown surface in WireToSurface1"));
+        }
+        let rect = &pdu.destination_rectangle;
+        if rect.left > rect.right || rect.top > rect.bottom {
+            return Err(pdu_other_err!("invalid destination rectangle ordering"));
+        }
+        match pdu.codec_id {
+            Codec1Type::Avc420 => {
+                let mut cursor = ReadCursor::new(&pdu.bitmap_data);
+                let stream = Avc420BitmapStream::decode(&mut cursor).map_err(|e| decode_err!(e))?;
+                let mut rects: Vec<Rect16> = stream
+                    .rectangles
+                    .iter()
+                    .filter(|r| r.left < r.right && r.top < r.bottom)
+                    .map(rect16_from_ex)
+                    .collect();
+                if rects.is_empty() && rect.left < rect.right && rect.top < rect.bottom {
+                    rects.push(rect16_from_ex(rect));
+                }
+                let pixels: u64 = rects.iter().map(rect_pixels).sum();
+                metrics.add_pixels(AVC420, pixels);
+                let data = ensure_annex_b(stream.data);
+                let key = is_keyframe_annex_b(&data);
+                self.push_op(&EgfxOp::Avc420 {
+                    surface_id: pdu.surface_id,
+                    key,
+                    rects,
+                    data,
+                });
+            }
+            Codec1Type::Avc444 | Codec1Type::Avc444v2 => {
+                let mut cursor = ReadCursor::new(&pdu.bitmap_data);
+                let stream = Avc444BitmapStream::decode(&mut cursor).map_err(|e| decode_err!(e))?;
+                let version = if pdu.codec_id == Codec1Type::Avc444 {
+                    Avc444Version::V1
+                } else {
+                    Avc444Version::V2
+                };
+                let (main, auxiliary) = match stream.encoding {
+                    Encoding::LUMA => (Some(&stream.stream1), None),
+                    Encoding::CHROMA => (None, Some(&stream.stream1)),
+                    _ => (Some(&stream.stream1), stream.stream2.as_ref()),
+                };
+                let mut pixels = 0u64;
+                if let Some(sub) = main {
+                    let rects = valid_rects(&sub.rectangles);
+                    pixels += rects.iter().map(rect_pixels).sum::<u64>();
+                    let data = ensure_annex_b(sub.data);
+                    let key = is_keyframe_annex_b(&data);
+                    self.push_op(&EgfxOp::Avc444 {
+                        surface_id: pdu.surface_id,
+                        version,
+                        view: Avc444View::Main,
+                        key,
+                        rects,
+                        data,
+                    });
+                }
+                if let Some(sub) = auxiliary {
+                    let rects = valid_rects(&sub.rectangles);
+                    if main.is_none() {
+                        pixels += rects.iter().map(rect_pixels).sum::<u64>();
+                    }
+                    let data = ensure_annex_b(sub.data);
+                    let key = is_keyframe_annex_b(&data);
+                    self.push_op(&EgfxOp::Avc444 {
+                        surface_id: pdu.surface_id,
+                        version,
+                        view: Avc444View::Aux,
+                        key,
+                        rects,
+                        data,
+                    });
+                }
+                metrics.add_pixels(AVC444, pixels);
+            }
+            Codec1Type::Uncompressed => {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                let needed = usize::from(w) * usize::from(h) * 4;
+                if pdu.bitmap_data.len() < needed {
+                    self.drop_update(
+                        pdu.codec_id,
+                        pdu.surface_id,
+                        &"truncated uncompressed bitmap",
+                    );
+                    return Ok(());
+                }
+                let rgba = convert_bgra_opaque_to_rgba(&pdu.bitmap_data[..needed]);
+                metrics.add_pixels(UNCOMPRESSED, u64::from(w) * u64::from(h));
+                self.emit_bitmap_zstd(pdu.surface_id, rect16_from_ex(rect), &rgba);
+            }
+            Codec1Type::ClearCodec => {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                match self
+                    .clearcodec
+                    .get_or_insert_with(ClearCodecDecoder::new)
+                    .decode(&pdu.bitmap_data, w, h)
+                {
+                    Ok(bgra) => {
+                        let rgba = convert_bgra_opaque_to_rgba(&bgra);
+                        metrics.add_pixels(CLEARCODEC, u64::from(w) * u64::from(h));
+                        self.emit_bitmap_zstd(pdu.surface_id, rect16_from_ex(rect), &rgba);
+                    }
+                    Err(err) => self.drop_update(pdu.codec_id, pdu.surface_id, &err),
+                }
+            }
+            Codec1Type::Planar => {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                let mut rgb24 = Vec::new();
+                match self.planar.decode_bitmap_stream_to_rgb24(
+                    &pdu.bitmap_data,
+                    &mut rgb24,
+                    usize::from(w),
+                    usize::from(h),
+                ) {
+                    Ok(()) => {
+                        let rgba = convert_rgb24_to_rgba(&rgb24);
+                        metrics.add_pixels(PLANAR, u64::from(w) * u64::from(h));
+                        self.emit_bitmap_zstd(pdu.surface_id, rect16_from_ex(rect), &rgba);
+                    }
+                    Err(err) => self.drop_update(pdu.codec_id, pdu.surface_id, &err),
+                }
+            }
+            Codec1Type::RemoteFx => {
+                if let Err(err) =
+                    self.decode_remotefx(pdu.surface_id, rect, &pdu.bitmap_data, metrics)
+                {
+                    self.drop_update(pdu.codec_id, pdu.surface_id, &err);
+                }
+            }
+            Codec1Type::Alpha => {
+                trace!(
+                    surface_id = pdu.surface_id,
+                    "ignoring Alpha command in passthrough"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_remotefx(
+        &mut self,
+        surface_id: u16,
+        dest_rect: &ExclusiveRectangle,
+        bitmap_data: &[u8],
+        metrics: &PipelineMetrics,
+    ) -> anyhow::Result<()> {
+        let message = self.rfx_msg.parse(bitmap_data)?;
+        let (surface_w, surface_h) = self
+            .surfaces
+            .get(&surface_id)
+            .copied()
+            .unwrap_or((dest_rect.right, dest_rect.bottom));
+        let bound_right = u32::from(dest_rect.right.min(surface_w));
+        let bound_bottom = u32::from(dest_rect.bottom.min(surface_h));
+        let clip = |left: u32, top: u32, width: u32, height: u32| {
+            let right = left.saturating_add(width).min(bound_right);
+            let bottom = top.saturating_add(height).min(bound_bottom);
+            (left < right && top < bottom).then(|| InclusiveRectangle {
+                left: left as u16,
+                top: top as u16,
+                right: (right - 1) as u16,
+                bottom: (bottom - 1) as u16,
+            })
+        };
+        let origin_x = u32::from(dest_rect.left);
+        let origin_y = u32::from(dest_rect.top);
+        let mut work = 0usize;
+        let mut charge = |units: usize| -> anyhow::Result<()> {
+            work = work.saturating_add(units);
+            anyhow::ensure!(
+                work <= MAX_RFX_CLIPPING_WORK,
+                "RemoteFX region clipping overflow"
+            );
+            Ok(())
+        };
+        let mut regions = Vec::with_capacity(message.frames.len());
+        for frame in &message.frames {
+            let mut region = RfxRegion::new();
+            let rectangles: Vec<InclusiveRectangle> = if frame.rectangles.is_empty() {
+                clip(origin_x, origin_y, u32::MAX, u32::MAX)
+                    .into_iter()
+                    .collect()
+            } else {
+                frame
+                    .rectangles
+                    .iter()
+                    .filter_map(|r| {
+                        clip(
+                            origin_x + u32::from(r.x),
+                            origin_y + u32::from(r.y),
+                            u32::from(r.width),
+                            u32::from(r.height),
+                        )
+                    })
+                    .collect()
+            };
+            for rectangle in rectangles {
+                charge(region.rectangles.len().saturating_add(1))?;
+                region.union_rectangle(rectangle);
+            }
+            charge(
+                frame
+                    .tile_set
+                    .tiles
+                    .len()
+                    .saturating_mul(region.rectangles.len().max(1)),
+            )?;
+            regions.push(region);
+        }
+
+        let tile_size = u32::from(rfx::TILE_SIZE);
+        for (frame, region) in message.frames.iter().zip(&regions) {
+            let tile_set = &frame.tile_set;
+            let mut seen = std::collections::BTreeSet::new();
+            for tile in tile_set.tiles.iter().rev() {
+                if !seen.insert((tile.x, tile.y)) {
+                    continue;
+                }
+                let tile_left = origin_x + u32::from(tile.x) * tile_size;
+                let tile_top = origin_y + u32::from(tile.y) * tile_size;
+                let Some(tile_rect) = clip(tile_left, tile_top, tile_size, tile_size) else {
+                    continue;
+                };
+                let visible = region.intersect_rectangle(&tile_rect).rectangles;
+                if visible.is_empty() {
+                    continue;
+                }
+                let pixels =
+                    self.rfx_tile
+                        .decode(tile, &tile_set.quants, tile_set.entropy_algorithm)?;
+                for rectangle in visible {
+                    let dst = Rect16 {
+                        left: rectangle.left,
+                        top: rectangle.top,
+                        right: rectangle.right + 1,
+                        bottom: rectangle.bottom + 1,
+                    };
+                    let local = ExclusiveRectangle {
+                        left: (u32::from(dst.left) - tile_left) as u16,
+                        top: (u32::from(dst.top) - tile_top) as u16,
+                        right: (u32::from(dst.right) - tile_left) as u16,
+                        bottom: (u32::from(dst.bottom) - tile_top) as u16,
+                    };
+                    let rgba = copy_rgba_region(pixels, tile_size, &local);
+                    metrics.add_pixels(REMOTEFX, rect_pixels(&dst));
+                    emit_zstd_op(
+                        &mut self.zstd,
+                        &mut self.pending_ops,
+                        &mut self.dropped_updates,
+                        surface_id,
+                        dst,
+                        &rgba,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_wire_to_surface2(
+        &mut self,
+        pdu: WireToSurface2Pdu,
+        metrics: &PipelineMetrics,
+    ) -> PduResult<()> {
+        let Some(&(surface_width, surface_height)) = self.surfaces.get(&pdu.surface_id) else {
+            return Err(pdu_other_err!("unknown surface in WireToSurface2"));
+        };
+        let tiles = match self.progressive.decode_bitmap(
+            pdu.surface_id,
+            pdu.codec_context_id,
+            surface_width,
+            surface_height,
+            &pdu.bitmap_data,
+        ) {
+            Ok(tiles) => tiles,
+            Err(err) => {
+                self.drop_update(pdu.codec_id, pdu.surface_id, &err);
+                return Ok(());
+            }
+        };
+        for tile in tiles {
+            let tile_left = tile.x_idx.saturating_mul(TILE_DIM);
+            let tile_top = tile.y_idx.saturating_mul(TILE_DIM);
+            let tile_width = surface_width.saturating_sub(tile_left).min(TILE_DIM);
+            let tile_height = surface_height.saturating_sub(tile_top).min(TILE_DIM);
+            if tile_width == 0 || tile_height == 0 {
+                continue;
+            }
+            for dst_ex in tile.update_rectangles {
+                let dst = rect16_from_ex(&dst_ex);
+                if dst.left >= dst.right || dst.top >= dst.bottom {
+                    continue;
+                }
+                let local = ExclusiveRectangle {
+                    left: dst_ex.left - tile_left,
+                    top: dst_ex.top - tile_top,
+                    right: dst_ex.right - tile_left,
+                    bottom: dst_ex.bottom - tile_top,
+                };
+                let data = copy_rgba_region(&tile.pixels, u32::from(TILE_DIM), &local);
+                metrics.add_pixels(PROGRESSIVE, rect_pixels(&dst));
+                self.emit_bitmap_zstd(pdu.surface_id, dst, &data);
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare_protocol_reset(&mut self) -> Option<Vec<DvcMessage>> {
+        if self.resetting || !supports_protocol_reset(&self.negotiated_caps) {
+            return None;
+        }
+        let advertise = GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu::from_typed(
+            std::slice::from_ref(&self.negotiated_caps),
+        ));
+        self.resetting = true;
+        self.surfaces.clear();
+        self.pending_ops.clear();
+        self.pending_resize = None;
+        self.completed_frames.clear();
+        self.pending_acks.clear();
+        self.total_frames_decoded = 0;
+        self.clearcodec = None;
+        self.planar = BitmapStreamDecoder::default();
+        self.progressive = ProgressiveDecoder::new();
+        Some(vec![Box::new(advertise) as DvcMessage])
+    }
+}
+
+enum PipelineMode {
+    /// Passthrough offered; waiting for `CapabilitiesConfirm` from server.
+    Negotiating,
+    Passthrough(Box<PassthroughState>),
+    ServerDecode(Box<ServerDecodeState>),
+}
+
+/// The pipeline's client with its bookkeeping: what the worker thread runs for
+/// every message of the channel.
+struct Pipeline {
+    mode: PipelineMode,
+    /// Shared ZGFX decompressor across the whole channel lifetime.
+    decompressor: zgfx::Decompressor,
+    decompressed: Vec<u8>,
+    /// Local H.264 decoder held until `ServerDecode` starts (if needed).
+    local_decoder: Option<PipelineDecoder>,
+    tally: Arc<Mutex<Tally>>,
+    metrics: PipelineMetrics,
+    /// The negotiated capabilities were logged.
+    announced: bool,
+    /// Mode transition waiting to be surfaced in the next `Decoded`.
+    pending_transition: Option<PassthroughTransition>,
+    /// Time spent on the messages of the frame under way.
+    frame_time: Duration,
+}
+
+impl Pipeline {
+    fn new(decoder: Option<PipelineDecoder>, passthrough: bool) -> Self {
+        let tally = Arc::new(Mutex::new(Tally::default()));
+        let metrics = PipelineMetrics::new(Arc::clone(&tally));
+        if passthrough {
+            Self {
+                mode: PipelineMode::Negotiating,
+                decompressor: zgfx::Decompressor::new(),
+                decompressed: Vec::new(),
+                local_decoder: decoder,
+                tally,
+                metrics,
+                announced: false,
+                pending_transition: None,
+                frame_time: Duration::ZERO,
+            }
+        } else {
+            let server_decode = build_server_decode(decoder, &tally, false);
+            Self {
+                mode: PipelineMode::ServerDecode(Box::new(server_decode)),
+                decompressor: zgfx::Decompressor::new(),
+                decompressed: Vec::new(),
+                local_decoder: None,
+                tally,
+                metrics,
+                announced: false,
+                pending_transition: None,
+                frame_time: Duration::ZERO,
+            }
+        }
+    }
+
+    fn channel_name(&self) -> &str {
+        ironrdp_egfx::CHANNEL_NAME
+    }
+
+    fn start(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
+        match &mut self.mode {
+            PipelineMode::Negotiating => {
+                let caps = default_passthrough_capabilities();
+                let pdu =
+                    GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu::from_typed(&caps));
+                debug!("Advertising EGFX passthrough capabilities (V10.7..V8)");
+                Ok(vec![Box::new(pdu) as DvcMessage])
+            }
+            PipelineMode::Passthrough(_) => Ok(Vec::new()),
+            PipelineMode::ServerDecode(state) => state.client.start(channel_id),
+        }
+    }
+
+    fn close(&mut self, channel_id: u32) {
+        if let PipelineMode::ServerDecode(state) = &mut self.mode {
+            state.client.close(channel_id);
+        }
+    }
+
+    fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
+        let started = Instant::now();
+        self.decompressed.clear();
+        self.decompressed
+            .shrink_to(MAX_DECOMPRESSED_BUFFER_CAPACITY);
+        self.decompressor
+            .decompress(payload, &mut self.decompressed)
+            .map_err(|e| decode_err!(e))?;
+
+        let replies = match &mut self.mode {
+            PipelineMode::Negotiating => self.process_negotiating(channel_id)?,
+            PipelineMode::Passthrough(_) => self.process_passthrough()?,
+            PipelineMode::ServerDecode(_) => self.process_server_decode(channel_id)?,
+        };
+
+        self.frame_time += started.elapsed();
+        self.announce();
+        self.count_frames();
+        Ok(replies)
+    }
+
+    fn process_negotiating(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
+        let pdus = decode_all_pdus(&self.decompressed)?;
+        let Some(first) = pdus.first() else {
+            return Ok(Vec::new());
+        };
+        let GfxPdu::CapabilitiesConfirm(confirm) = first else {
+            // Unexpected PDU before CapabilitiesConfirm; ignore.
+            return Ok(Vec::new());
+        };
+        let parsed = confirm.0.parsed().ok().flatten();
+        if let Some(cap) = parsed
+            && {
+                let (avc420, avc444) = cap_avc_support(&cap);
+                avc420 || avc444
+            }
+        {
+            self.mode = PipelineMode::Passthrough(Box::new(PassthroughState::new(cap)));
+            self.pending_transition = Some(PassthroughTransition::Active);
+            self.announce();
+            self.dispatch_passthrough_pdus(pdus.into_iter().skip(1))?;
+            Ok(Vec::new())
+        } else {
+            // Server chose V8 or disabled AVC (or unknown version): hand off to
+            // GraphicsPipelineClient on the same decompressed buffer.
+            let mut server_decode =
+                build_server_decode(self.local_decoder.take(), &self.tally, false);
+            let _ = server_decode.client.start(channel_id)?;
+            let wrapped = zgfx::wrap_uncompressed(&self.decompressed);
+            let replies = server_decode.client.process(channel_id, &wrapped)?;
+            self.mode = PipelineMode::ServerDecode(Box::new(server_decode));
+            self.pending_transition = Some(PassthroughTransition::ServerDecode);
+            Ok(replies)
+        }
+    }
+
+    fn process_passthrough(&mut self) -> PduResult<Vec<DvcMessage>> {
+        let pdus = decode_all_pdus(&self.decompressed)?;
+        self.dispatch_passthrough_pdus(pdus.into_iter())?;
+        Ok(Vec::new())
+    }
+
+    fn dispatch_passthrough_pdus(&mut self, pdus: impl Iterator<Item = GfxPdu>) -> PduResult<()> {
+        let PipelineMode::Passthrough(state) = &mut self.mode else {
+            return Ok(());
+        };
+        for pdu in pdus {
+            state.handle_pdu(pdu, &mut self.metrics, &mut self.pending_transition)?;
+        }
+        Ok(())
+    }
+
+    fn process_server_decode(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
+        let PipelineMode::ServerDecode(state) = &mut self.mode else {
+            return Ok(Vec::new());
+        };
+        if !state.awaiting_reset_confirm {
+            let wrapped = zgfx::wrap_uncompressed(&self.decompressed);
+            return state.client.process(channel_id, &wrapped);
+        }
+        // Waiting for CapabilitiesConfirm after a Passthrough -> ServerDecode reset:
+        // scan until CapabilitiesConfirm, forward it and trailing PDUs.
+        let mut cursor = ReadCursor::new(self.decompressed.as_slice());
+        while !cursor.is_empty() {
+            let at = cursor.pos();
+            let pdu: GfxPdu = decode_cursor(&mut cursor).map_err(|e| decode_err!(e))?;
+            if matches!(pdu, GfxPdu::CapabilitiesConfirm(_)) {
+                state.awaiting_reset_confirm = false;
+                let wrapped = zgfx::wrap_uncompressed(&self.decompressed[at..]);
+                return state.client.process(channel_id, &wrapped);
+            }
+        }
+        Ok(Vec::new())
+    }
+
     fn take_frames(&mut self) -> Option<Frames> {
+        let PipelineMode::ServerDecode(state) = &mut self.mode else {
+            return None;
+        };
         let frames = Frames {
-            resized: self.client.take_output_reset(),
-            updates: self.client.drain_output(),
+            resized: state.client.take_output_reset(),
+            updates: state.client.drain_output(),
         };
         (frames.resized.is_some() || !frames.updates.is_empty()).then_some(frames)
     }
 
-    /// Logs once which version the server chose and what it may send.
-    fn announce(&mut self) {
-        if self.announced || !self.client.is_active() {
-            return;
-        }
-        self.announced = true;
-        let codecs = self.client.codec_capabilities();
-        info!(
-            version = self
-                .client
-                .negotiated_capabilities()
-                .map_or("unknown", version),
-            avc420 = codecs.avc420,
-            avc444 = codecs.avc444,
-            h264_decoder = self.decoder.unwrap_or("none"),
-            "RDP graphics pipeline in use"
-        );
+    fn take_passthrough(&mut self) -> (Vec<PassthroughFrame>, Vec<DvcMessage>) {
+        let PipelineMode::Passthrough(state) = &mut self.mode else {
+            return (Vec::new(), Vec::new());
+        };
+        (
+            std::mem::take(&mut state.completed_frames),
+            std::mem::take(&mut state.pending_acks),
+        )
     }
 
-    /// Records the frames that ended in the message just processed.
+    fn take_transition(&mut self) -> Option<PassthroughTransition> {
+        self.pending_transition.take()
+    }
+
+    fn request_protocol_reset(
+        &mut self,
+        channel_id: u32,
+    ) -> Option<(Vec<DvcMessage>, Option<PassthroughTransition>)> {
+        match &mut self.mode {
+            PipelineMode::Passthrough(state) => {
+                if let Some(replies) = state.prepare_protocol_reset() {
+                    Some((replies, None))
+                } else {
+                    // Older negotiated version (V8.1 / V10.0-10.2) lacks in-channel reset;
+                    // switch to ServerDecode so the session falls back cleanly.
+                    self.switch_to_server_decode(channel_id)
+                }
+            }
+            PipelineMode::ServerDecode(state) => state
+                .client
+                .request_protocol_reset()
+                .map(|pdu| (vec![Box::new(pdu) as DvcMessage], None)),
+            PipelineMode::Negotiating => None,
+        }
+    }
+
+    fn switch_to_server_decode(
+        &mut self,
+        channel_id: u32,
+    ) -> Option<(Vec<DvcMessage>, Option<PassthroughTransition>)> {
+        match &mut self.mode {
+            PipelineMode::ServerDecode(_) => None,
+            PipelineMode::Negotiating => {
+                let mut server_decode =
+                    build_server_decode(self.local_decoder.take(), &self.tally, false);
+                let _ = server_decode.client.start(channel_id);
+                self.mode = PipelineMode::ServerDecode(Box::new(server_decode));
+                Some((Vec::new(), Some(PassthroughTransition::ServerDecode)))
+            }
+            PipelineMode::Passthrough(state) => {
+                let negotiated = state.negotiated_caps.clone();
+                let output_size = state.last_output_size;
+                let reset_capable = supports_protocol_reset(&negotiated);
+                let mut server_decode =
+                    build_server_decode(self.local_decoder.take(), &self.tally, reset_capable);
+                let advertise = server_decode.client.start(channel_id).unwrap_or_default();
+                if reset_capable {
+                    self.announced = false;
+                    self.mode = PipelineMode::ServerDecode(Box::new(server_decode));
+                    Some((advertise, Some(PassthroughTransition::ServerDecode)))
+                } else {
+                    // Without V10.3+ protocol reset we prime the client locally
+                    // with the negotiated caps and output size, then let the
+                    // session ask the server for a full redraw.
+                    let mut prime = vec![GfxPdu::CapabilitiesConfirm(
+                        ironrdp_egfx::pdu::CapabilitiesConfirmPdu::from_typed(&negotiated),
+                    )];
+                    if let Some((width, height)) = output_size {
+                        prime.push(GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                            width,
+                            height,
+                            monitors: Vec::new(),
+                        }));
+                    }
+                    if let Ok(bytes) = encode_pdus(&prime) {
+                        let _ = server_decode
+                            .client
+                            .process(channel_id, &zgfx::wrap_uncompressed(&bytes));
+                    }
+                    self.announced = false;
+                    self.mode = PipelineMode::ServerDecode(Box::new(server_decode));
+                    Some((Vec::new(), Some(PassthroughTransition::ServerDecode)))
+                }
+            }
+        }
+    }
+
+    fn announce(&mut self) {
+        if self.announced {
+            return;
+        }
+        match &self.mode {
+            PipelineMode::Negotiating => {}
+            PipelineMode::Passthrough(state) => {
+                self.announced = true;
+                let codecs = cap_avc_support(&state.negotiated_caps);
+                info!(
+                    version = version(&state.negotiated_caps),
+                    avc420 = codecs.0,
+                    avc444 = codecs.1,
+                    passthrough = true,
+                    "RDP graphics pipeline in use"
+                );
+            }
+            PipelineMode::ServerDecode(state) => {
+                if !state.client.is_active() {
+                    return;
+                }
+                self.announced = true;
+                let codecs = state.client.codec_capabilities();
+                info!(
+                    version = state
+                        .client
+                        .negotiated_capabilities()
+                        .map_or("unknown", version),
+                    avc420 = codecs.avc420,
+                    avc444 = codecs.avc444,
+                    h264_decoder = state.decoder_name.unwrap_or("none"),
+                    passthrough = false,
+                    "RDP graphics pipeline in use"
+                );
+            }
+        }
+    }
+
     fn count_frames(&mut self) {
         let ended = std::mem::take(
             &mut self
@@ -306,45 +1320,24 @@ impl Pipeline {
         if ended == 0 {
             return;
         }
-        // Several frames in one message share its time.
-        let each = std::mem::take(&mut self.frame_time) / ended;
-        for _ in 0..ended {
-            self.decode.record(each);
+        let elapsed = std::mem::take(&mut self.frame_time);
+        self.metrics.record_frames(ended, elapsed);
+    }
+
+    #[cfg(test)]
+    fn dropped_updates(&self) -> u64 {
+        match &self.mode {
+            PipelineMode::Negotiating => 0,
+            PipelineMode::Passthrough(s) => s.dropped_updates,
+            PipelineMode::ServerDecode(s) => s.client.dropped_updates(),
         }
-        self.frames.increment(u64::from(ended));
-        self.total_frames += u64::from(ended);
-        self.total_time += each * ended;
-        self.longest = self.longest.max(each);
-    }
-}
-
-impl Pipeline {
-    fn channel_name(&self) -> &str {
-        self.client.channel_name()
-    }
-
-    fn start(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
-        self.client.start(channel_id)
-    }
-
-    fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
-        let started = Instant::now();
-        let replies = self.client.process(channel_id, payload);
-        self.frame_time += started.elapsed();
-        self.announce();
-        self.count_frames();
-        replies
-    }
-
-    fn close(&mut self, channel_id: u32) {
-        self.client.close(channel_id);
     }
 }
 
 impl Drop for Pipeline {
     /// Logs the session's totals, like the display does for its own.
     fn drop(&mut self) {
-        if self.total_frames == 0 {
+        if self.metrics.total_frames == 0 {
             return;
         }
         let pixels = self
@@ -353,33 +1346,215 @@ impl Drop for Pipeline {
             .unwrap_or_else(PoisonError::into_inner)
             .pixels;
         info!(
-            frames = self.total_frames,
-            decode_ms_avg = self.total_time.as_secs_f64() * 1000.0 / self.total_frames as f64,
-            decode_ms_max = self.longest.as_secs_f64() * 1000.0,
-            dropped_updates = self.client.dropped_updates(),
-            avc420_pixels = pixels[0],
-            avc444_pixels = pixels[1],
-            progressive_pixels = pixels[2],
-            remotefx_pixels = pixels[3],
-            clearcodec_pixels = pixels[4],
-            planar_pixels = pixels[5],
-            uncompressed_pixels = pixels[6],
-            alpha_pixels = pixels[7],
+            frames = self.metrics.total_frames,
+            decode_ms_avg =
+                self.metrics.total_time.as_secs_f64() * 1000.0 / self.metrics.total_frames as f64,
+            decode_ms_max = self.metrics.longest.as_secs_f64() * 1000.0,
+            dropped_updates = match &self.mode {
+                PipelineMode::Passthrough(s) => s.dropped_updates,
+                PipelineMode::ServerDecode(s) => s.client.dropped_updates(),
+                PipelineMode::Negotiating => 0,
+            },
+            avc420_pixels = pixels[AVC420],
+            avc444_pixels = pixels[AVC444],
+            progressive_pixels = pixels[PROGRESSIVE],
+            remotefx_pixels = pixels[REMOTEFX],
+            clearcodec_pixels = pixels[CLEARCODEC],
+            planar_pixels = pixels[PLANAR],
+            uncompressed_pixels = pixels[UNCOMPRESSED],
+            alpha_pixels = pixels[ALPHA],
             "RDP graphics pipeline summary"
         );
     }
 }
 
-/// What the decoding thread made of one message of the channel, for the
+fn emit_zstd_op(
+    zstd: &mut Option<ZstdEncoder>,
+    pending_ops: &mut Vec<u8>,
+    dropped_updates: &mut u64,
+    surface_id: u16,
+    rect: Rect16,
+    rgba: &[u8],
+) {
+    if rect.left >= rect.right || rect.top >= rect.bottom {
+        return;
+    }
+    let width = u32::from(rect.right - rect.left);
+    let height = u32::from(rect.bottom - rect.top);
+    let expected = width as usize * height as usize * 4;
+    if rgba.len() < expected {
+        return;
+    }
+    if zstd.is_none() {
+        *zstd = ZstdEncoder::new().ok();
+    }
+    let Some(encoder) = zstd.as_mut() else {
+        *dropped_updates = dropped_updates.saturating_add(1);
+        return;
+    };
+    let region = Region {
+        width,
+        height,
+        rgba: &rgba[..expected],
+    };
+    let Some(data) = encoder.encode_opaque_rgba(&region) else {
+        *dropped_updates = dropped_updates.saturating_add(1);
+        return;
+    };
+    encode_op(
+        pending_ops,
+        &EgfxOp::BitmapZstd {
+            surface_id,
+            rect,
+            data,
+        },
+    );
+}
+
+fn build_server_decode(
+    decoder: Option<PipelineDecoder>,
+    tally: &Arc<Mutex<Tally>>,
+    awaiting_reset_confirm: bool,
+) -> ServerDecodeState {
+    let events = PipelineEvents {
+        tally: Arc::clone(tally),
+        pixels: CODECS.map(|codec| counter!("molcajeted_rdp_gfx_pixels_total", "codec" => codec)),
+        progressive: false,
+    };
+    let (decoder_name, decoder) = match decoder {
+        Some(PipelineDecoder { name, decoder }) => (Some(name), Some(decoder)),
+        None => (None, None),
+    };
+    ServerDecodeState {
+        client: GraphicsPipelineClient::new(Box::new(events), decoder),
+        decoder_name,
+        awaiting_reset_confirm,
+    }
+}
+
+fn decode_all_pdus(bytes: &[u8]) -> PduResult<Vec<GfxPdu>> {
+    let mut pdus = Vec::new();
+    let mut cursor = ReadCursor::new(bytes);
+    while !cursor.is_empty() {
+        let pdu: GfxPdu = decode_cursor(&mut cursor).map_err(|e| decode_err!(e))?;
+        pdus.push(pdu);
+    }
+    Ok(pdus)
+}
+
+fn encode_pdus(pdus: &[GfxPdu]) -> PduResult<Vec<u8>> {
+    let mut out = Vec::new();
+    for pdu in pdus {
+        out.extend(encode_vec(pdu).map_err(|e| decode_err!(e))?);
+    }
+    Ok(out)
+}
+
+fn rect16_from_ex(r: &ExclusiveRectangle) -> Rect16 {
+    Rect16 {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+fn valid_rects(rects: &[ExclusiveRectangle]) -> Vec<Rect16> {
+    rects
+        .iter()
+        .filter(|r| r.left < r.right && r.top < r.bottom)
+        .map(rect16_from_ex)
+        .collect()
+}
+
+fn rect_pixels(r: &Rect16) -> u64 {
+    u64::from(r.right.saturating_sub(r.left)) * u64::from(r.bottom.saturating_sub(r.top))
+}
+
+fn ensure_annex_b(data: &[u8]) -> Vec<u8> {
+    if is_avc_format(data) {
+        avc_to_annex_b(data)
+    } else {
+        data.to_vec()
+    }
+}
+
+fn is_keyframe_annex_b(data: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 3 < data.len() {
+        let nal_start = if i + 4 <= data.len() && data[i..i + 4] == [0, 0, 0, 1] {
+            Some(i + 4)
+        } else if data[i..i + 3] == [0, 0, 1] {
+            Some(i + 3)
+        } else {
+            None
+        };
+        if let Some(pos) = nal_start {
+            if let Some(&hdr) = data.get(pos) {
+                let nal_type = hdr & 0x1F;
+                if nal_type == 5 || nal_type == 7 {
+                    return true;
+                }
+            }
+            i = pos;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn convert_bgra_opaque_to_rgba(src: &[u8]) -> Vec<u8> {
+    let mut dst = Vec::with_capacity(src.len());
+    for p in src.chunks_exact(4) {
+        dst.extend_from_slice(&[p[2], p[1], p[0], 0xFF]);
+    }
+    dst
+}
+
+fn convert_rgb24_to_rgba(src: &[u8]) -> Vec<u8> {
+    let mut dst = Vec::with_capacity(src.len() / 3 * 4);
+    for p in src.chunks_exact(3) {
+        dst.extend_from_slice(&[p[0], p[1], p[2], 0xFF]);
+    }
+    dst
+}
+
+fn copy_rgba_region(frame_data: &[u8], frame_width: u32, region: &ExclusiveRectangle) -> Vec<u8> {
+    let src_stride = frame_width as usize * 4;
+    let region_w = usize::from(region.right - region.left);
+    let region_h = usize::from(region.bottom - region.top);
+    let row_bytes = region_w * 4;
+    let left_off = usize::from(region.left) * 4;
+    let mut out = Vec::with_capacity(row_bytes * region_h);
+    for row in 0..region_h {
+        let src_start = (usize::from(region.top) + row) * src_stride + left_off;
+        if let Some(slice) = frame_data.get(src_start..src_start + row_bytes) {
+            out.extend_from_slice(slice);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// What the decoding thread made of one message or control command, for the
 /// session to act on.
 pub struct Decoded {
     /// The channel the replies go to.
     pub channel_id: u32,
-    /// The client's replies for the server (the acknowledgement of a frame
-    /// among them), or why the message could not be processed.
+    /// Immediate replies for the server (capability ads, reset requests, or
+    /// `GraphicsPipelineClient` replies in server-decode mode).
     pub replies: Result<Vec<DvcMessage>, String>,
-    /// The frames the message completed.
+    /// `FrameAcknowledge` replies for completed passthrough frames, kept
+    /// separate so the session can hold them back for backpressure.
+    pub frame_acks: Vec<DvcMessage>,
+    /// Completed frames in server-decode mode.
     pub frames: Option<Frames>,
+    /// Completed frames in H.264 passthrough mode.
+    pub passthrough: Vec<PassthroughFrame>,
+    /// Mode transition triggered while handling this item, if any.
+    pub transition: Option<PassthroughTransition>,
     /// When the thread was done with the message.
     pub decoded_at: Instant,
 }
@@ -392,6 +1567,12 @@ struct Job {
     received: Instant,
 }
 
+enum Command {
+    Message(Job),
+    ResetProtocol { channel_id: u32 },
+    SwitchToServerDecode { channel_id: u32 },
+}
+
 /// The graphics pipeline's dynamic channel.
 ///
 /// The server may close the channel and open it again, each time as a new
@@ -399,8 +1580,10 @@ struct Job {
 pub struct GraphicsChannel {
     name: String,
     pipeline: Arc<Mutex<Pipeline>>,
-    /// Messages for the decoding thread, which ends when this is dropped.
-    jobs: mpsc::Sender<Job>,
+    /// Channel ID assigned by `start()`, for control commands.
+    channel_id: Option<u32>,
+    /// Commands for the worker thread, which ends when this is dropped.
+    jobs: mpsc::Sender<Command>,
     /// What the thread made of them, until the session takes it.
     decoded: Option<UnboundedReceiver<Decoded>>,
     /// The server closed the channel: what is still queued is void.
@@ -408,8 +1591,8 @@ pub struct GraphicsChannel {
 }
 
 impl GraphicsChannel {
-    pub fn new(decoder: Option<PipelineDecoder>) -> Self {
-        let pipeline = Pipeline::new(decoder);
+    pub fn new(decoder: Option<PipelineDecoder>, passthrough: Arc<AtomicBool>) -> Self {
+        let pipeline = Pipeline::new(decoder, passthrough.load(Ordering::Acquire));
         let name = pipeline.channel_name().to_owned();
         let pipeline = Arc::new(Mutex::new(pipeline));
         let closed = Arc::new(AtomicBool::new(false));
@@ -432,6 +1615,7 @@ impl GraphicsChannel {
         Self {
             name,
             pipeline,
+            channel_id: None,
             jobs,
             decoded: Some(decoded),
             closed,
@@ -444,6 +1628,23 @@ impl GraphicsChannel {
         self.decoded.take()
     }
 
+    /// Requests an MS-RDPEGFX 3.3.5.19 in-channel protocol reset (e.g., on
+    /// client refresh or attach). If the negotiated capability version does not
+    /// support resets, falls back to server decode.
+    pub fn request_protocol_reset(&self) {
+        if let Some(channel_id) = self.channel_id {
+            let _ = self.jobs.send(Command::ResetProtocol { channel_id });
+        }
+    }
+
+    /// Switches the channel out of passthrough into [`GraphicsPipelineClient`]
+    /// server-side decoding.
+    pub fn switch_to_server_decode(&self) {
+        if let Some(channel_id) = self.channel_id {
+            let _ = self.jobs.send(Command::SwitchToServerDecode { channel_id });
+        }
+    }
+
     fn pipeline(&self) -> std::sync::MutexGuard<'_, Pipeline> {
         self.pipeline.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -453,10 +1654,10 @@ fn ms(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 10_000.0).round() / 10.0
 }
 
-/// The decoding thread: runs the client for every message, in order, until
-/// the channel is dropped or the session no longer listens.
+/// The worker thread: runs the pipeline for every message or control command,
+/// in order, until the channel is dropped or the session no longer listens.
 fn decode_messages(
-    queue: &mpsc::Receiver<Job>,
+    queue: &mpsc::Receiver<Command>,
     pipeline: &Mutex<Pipeline>,
     closed: &AtomicBool,
     results: &UnboundedSender<Decoded>,
@@ -466,52 +1667,92 @@ fn decode_messages(
     // them.
     let mut first_received = None;
     let (mut messages, mut bytes, mut busy) = (0u32, 0usize, Duration::ZERO);
-    for Job {
-        channel_id,
-        payload,
-        received,
-    } in queue
-    {
+    for cmd in queue {
         if closed.load(Ordering::Acquire) {
             continue;
         }
-        let started = Instant::now();
-        let mut pipeline = pipeline.lock().unwrap_or_else(PoisonError::into_inner);
-        let replies = pipeline
-            .process(channel_id, &payload)
-            .map_err(|err| format!("{err:#}"));
-        let frames = pipeline.take_frames();
-        drop(pipeline);
-        let decoded_at = Instant::now();
-        let first = *first_received.get_or_insert(received);
-        messages += 1;
-        bytes += payload.len();
-        busy += decoded_at - started;
-        if frames.is_some() {
-            debug!(
-                messages,
-                bytes,
-                // From the frame's first message to its last.
-                arrive_ms = ms(received - first),
-                // The last message waited this long for the thread.
-                queued_ms = ms(started.saturating_duration_since(received)),
-                decode_ms = ms(busy),
-                total_ms = ms(decoded_at - first),
-                "pipeline frame decoded"
-            );
-            first_received = None;
-            (messages, bytes, busy) = (0, 0, Duration::ZERO);
-        }
+        let decoded = match cmd {
+            Command::ResetProtocol { channel_id } => {
+                let mut pipeline = pipeline.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some((replies, transition)) = pipeline.request_protocol_reset(channel_id)
+                else {
+                    continue;
+                };
+                Decoded {
+                    channel_id,
+                    replies: Ok(replies),
+                    frame_acks: Vec::new(),
+                    frames: None,
+                    passthrough: Vec::new(),
+                    transition,
+                    decoded_at: Instant::now(),
+                }
+            }
+            Command::SwitchToServerDecode { channel_id } => {
+                let mut pipeline = pipeline.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some((replies, transition)) = pipeline.switch_to_server_decode(channel_id)
+                else {
+                    continue;
+                };
+                Decoded {
+                    channel_id,
+                    replies: Ok(replies),
+                    frame_acks: Vec::new(),
+                    frames: None,
+                    passthrough: Vec::new(),
+                    transition,
+                    decoded_at: Instant::now(),
+                }
+            }
+            Command::Message(Job {
+                channel_id,
+                payload,
+                received,
+            }) => {
+                let started = Instant::now();
+                let mut pipeline = pipeline.lock().unwrap_or_else(PoisonError::into_inner);
+                let replies = pipeline
+                    .process(channel_id, &payload)
+                    .map_err(|err| format!("{err:#}"));
+                let frames = pipeline.take_frames();
+                let (passthrough, frame_acks) = pipeline.take_passthrough();
+                let transition = pipeline.take_transition();
+                drop(pipeline);
+                let decoded_at = Instant::now();
+                let first = *first_received.get_or_insert(received);
+                messages += 1;
+                bytes += payload.len();
+                busy += decoded_at - started;
+                if frames.is_some() || !passthrough.is_empty() {
+                    debug!(
+                        messages,
+                        bytes,
+                        // From the frame's first message to its last.
+                        arrive_ms = ms(received - first),
+                        // The last message waited this long for the thread.
+                        queued_ms = ms(started.saturating_duration_since(received)),
+                        decode_ms = ms(busy),
+                        total_ms = ms(decoded_at - first),
+                        "pipeline frame decoded"
+                    );
+                    first_received = None;
+                    (messages, bytes, busy) = (0, 0, Duration::ZERO);
+                }
+                Decoded {
+                    channel_id,
+                    replies,
+                    frame_acks,
+                    frames,
+                    passthrough,
+                    transition,
+                    decoded_at,
+                }
+            }
+        };
         // A channel closed meanwhile takes no replies any more.
         if closed.load(Ordering::Acquire) {
             continue;
         }
-        let decoded = Decoded {
-            channel_id,
-            replies,
-            frames,
-            decoded_at,
-        };
         if results.send(decoded).is_err() {
             return;
         }
@@ -526,17 +1767,18 @@ impl DvcProcessor for GraphicsChannel {
     }
 
     fn start(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
+        self.channel_id = Some(channel_id);
         self.pipeline().start(channel_id)
     }
 
-    /// Queues the message for the decoding thread. Its replies reach the
+    /// Queues the message for the worker thread. Its replies reach the
     /// server through [`Decoded`], not from here.
     fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
-        let job = Job {
+        let job = Command::Message(Job {
             channel_id,
             payload: payload.to_vec(),
             received: Instant::now(),
-        };
+        });
         // The thread only ends early when the session is gone.
         let _ = self.jobs.send(job);
         Ok(Vec::new())
@@ -552,7 +1794,7 @@ impl DvcClientProcessor for GraphicsChannel {}
 
 #[cfg(test)]
 mod tests {
-    use ironrdp_core::{Decode as _, ReadCursor, encode_vec};
+    use ironrdp_core::{ReadCursor, encode_vec};
     use ironrdp_egfx::pdu::{
         Avc420Region, CacheToSurfacePdu, CapabilitiesConfirmPdu, CapabilitiesV8Flags,
         CapabilitiesV107Flags, Color, CreateSurfacePdu, EndFramePdu, GfxPdu, MapSurfaceToOutputPdu,
@@ -561,6 +1803,7 @@ mod tests {
     };
     use ironrdp_graphics::zgfx;
     use ironrdp_pdu::geometry::ExclusiveRectangle;
+    use molcajete_protocol::egfx_stream::EgfxStreamReader;
 
     use super::*;
     use crate::display::ImageFormats;
@@ -610,7 +1853,7 @@ mod tests {
         surface: (u16, u16),
         origin: (u32, u32),
     ) -> Pipeline {
-        let mut channel = Pipeline::new(decoder);
+        let mut channel = Pipeline::new(decoder, false);
         channel.start(CHANNEL).expect("start");
         let confirmed = CapabilitySet::V10_7 {
             flags: CapabilitiesV107Flags::SMALL_CACHE,
@@ -694,7 +1937,7 @@ mod tests {
     /// the order of the messages.
     #[test]
     fn the_channel_decodes_on_its_own_thread() {
-        let mut channel = GraphicsChannel::new(None);
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(false)));
         assert_eq!(channel.channel_name(), ironrdp_egfx::CHANNEL_NAME);
         let mut decoded = channel.take_decoded().expect("results");
         assert!(channel.take_decoded().is_none(), "given out once");
@@ -763,7 +2006,7 @@ mod tests {
 
     #[test]
     fn without_a_decoder_no_h264_is_advertised() {
-        let mut channel = Pipeline::new(None);
+        let mut channel = Pipeline::new(None, false);
         assert_eq!(channel.channel_name(), ironrdp_egfx::CHANNEL_NAME);
         assert_eq!(
             advertised(&mut channel),
@@ -774,11 +2017,346 @@ mod tests {
     }
 
     #[test]
+    fn passthrough_advertises_v10_7_without_local_decoder() {
+        let mut channel = Pipeline::new(None, true);
+        let sets = advertised(&mut channel);
+        assert_eq!(sets.first().map(version), Some("10.7"));
+        assert!(sets.iter().any(|set| version(set) == "8.1"));
+        assert_eq!(sets.last().map(version), Some("8"));
+    }
+
+    #[test]
+    fn passthrough_emits_avc444v2_and_surface_ops_and_separates_frame_ack() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        let ads = decode(channel.start(CHANNEL).expect("start"));
+        assert!(matches!(ads.as_slice(), [GfxPdu::CapabilitiesAdvertise(_)]));
+
+        let main_au = [0u8, 0, 0, 1, 0x67, 0x64, 0x00, 0x20, 0, 0, 0, 1, 0x65, 0x88];
+        let aux_au = [0u8, 0, 0, 1, 0x41, 0x9A];
+        let avc444 = Avc444BitmapStream {
+            encoding: Encoding::LUMA_AND_CHROMA,
+            stream1: Avc420BitmapStream {
+                rectangles: vec![rect(0, 0, 16, 16)],
+                quant_qual_vals: vec![ironrdp_egfx::pdu::QuantQuality {
+                    quantization_parameter: 22,
+                    progressive: false,
+                    quality: 100,
+                }],
+                data: &main_au,
+            },
+            stream2: Some(Avc420BitmapStream {
+                rectangles: vec![rect(0, 0, 16, 16)],
+                quant_qual_vals: vec![ironrdp_egfx::pdu::QuantQuality {
+                    quantization_parameter: 24,
+                    progressive: false,
+                    quality: 90,
+                }],
+                data: &aux_au,
+            }),
+        };
+        let avc444_bytes = encode_vec(&avc444).expect("encode avc444");
+
+        let pdus = [
+            GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(
+                &CapabilitySet::V10_7 {
+                    flags: CapabilitiesV107Flags::SMALL_CACHE,
+                },
+            )),
+            GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                width: 64,
+                height: 48,
+                monitors: Vec::new(),
+            }),
+            GfxPdu::CreateSurface(CreateSurfacePdu {
+                surface_id: SURFACE,
+                width: 64,
+                height: 48,
+                pixel_format: PixelFormat::XRgb,
+            }),
+            GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                surface_id: SURFACE,
+                output_origin_x: 0,
+                output_origin_y: 0,
+            }),
+            start_frame(1),
+            GfxPdu::WireToSurface1(WireToSurface1Pdu {
+                surface_id: SURFACE,
+                codec_id: Codec1Type::Avc444v2,
+                pixel_format: PixelFormat::XRgb,
+                destination_rectangle: rect(0, 0, 16, 16),
+                bitmap_data: avc444_bytes,
+            }),
+            GfxPdu::SolidFill(SolidFillPdu {
+                surface_id: SURFACE,
+                fill_pixel: Color {
+                    b: 30,
+                    g: 20,
+                    r: 10,
+                    xa: 255,
+                },
+                rectangles: vec![rect(16, 0, 24, 8)],
+            }),
+            GfxPdu::SurfaceToCache(SurfaceToCachePdu {
+                surface_id: SURFACE,
+                cache_key: 1,
+                cache_slot: 2,
+                source_rectangle: rect(0, 0, 16, 16),
+            }),
+            GfxPdu::CacheToSurface(CacheToSurfacePdu {
+                cache_slot: 2,
+                surface_id: SURFACE,
+                destination_points: vec![Point { x: 32, y: 0 }],
+            }),
+            paint(rect(48, 0, 52, 4), [200, 150, 100]),
+            GfxPdu::EndFrame(EndFramePdu { frame_id: 1 }),
+        ];
+        let bytes: Vec<u8> = pdus.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+        channel
+            .process(CHANNEL, &zgfx::wrap_uncompressed(&bytes))
+            .expect("process");
+
+        let res = decoded.blocking_recv().expect("decoded");
+        assert!(res.replies.expect("replies").is_empty());
+        assert_eq!(res.transition, Some(PassthroughTransition::Active));
+        let acks = decode(res.frame_acks);
+        assert!(matches!(
+            acks.as_slice(),
+            [GfxPdu::FrameAcknowledge(a)] if a.frame_id == 1 && a.total_frames_decoded == 1
+        ));
+        assert!(res.frames.is_none());
+        assert_eq!(res.passthrough.len(), 1);
+        let pf = &res.passthrough[0];
+        assert_eq!(pf.resized, Some((64, 48)));
+
+        let mut reader = EgfxStreamReader::default();
+        reader.push(&pf.ops);
+        let mut ops = Vec::new();
+        while let Some(op) = reader.next_op().expect("parse ops") {
+            ops.push(op);
+        }
+        assert!(reader.is_empty());
+        assert!(matches!(
+            ops[0],
+            EgfxOp::ResetGraphics {
+                width: 64,
+                height: 48
+            }
+        ));
+        assert!(matches!(
+            ops[1],
+            EgfxOp::CreateSurface {
+                surface_id: SURFACE,
+                width: 64,
+                height: 48
+            }
+        ));
+        assert!(matches!(
+            ops[2],
+            EgfxOp::MapSurface {
+                surface_id: SURFACE,
+                ..
+            }
+        ));
+        assert!(matches!(
+            ops[3],
+            EgfxOp::Avc444 {
+                surface_id: SURFACE,
+                version: Avc444Version::V2,
+                view: Avc444View::Main,
+                key: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            ops[4],
+            EgfxOp::Avc444 {
+                surface_id: SURFACE,
+                version: Avc444Version::V2,
+                view: Avc444View::Aux,
+                key: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            ops[5],
+            EgfxOp::SolidFill {
+                rgba: [10, 20, 30, 255],
+                ..
+            }
+        ));
+        assert!(matches!(
+            ops[6],
+            EgfxOp::SurfaceToCache { cache_slot: 2, .. }
+        ));
+        assert!(matches!(
+            ops[7],
+            EgfxOp::CacheToSurface { cache_slot: 2, .. }
+        ));
+        assert!(matches!(
+            ops[8],
+            EgfxOp::BitmapZstd {
+                surface_id: SURFACE,
+                ..
+            }
+        ));
+        assert_eq!(ops[9], EgfxOp::Commit);
+    }
+
+    #[test]
+    fn passthrough_falls_back_to_server_decode_when_server_picks_v8() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        channel.start(CHANNEL).expect("start");
+
+        let pdus = [
+            GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(&CapabilitySet::V8 {
+                flags: CapabilitiesV8Flags::SMALL_CACHE,
+            })),
+            GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                width: 64,
+                height: 48,
+                monitors: Vec::new(),
+            }),
+            GfxPdu::CreateSurface(CreateSurfacePdu {
+                surface_id: SURFACE,
+                width: 64,
+                height: 48,
+                pixel_format: PixelFormat::XRgb,
+            }),
+            GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                surface_id: SURFACE,
+                output_origin_x: 0,
+                output_origin_y: 0,
+            }),
+            start_frame(1),
+            paint(rect(2, 2, 6, 6), [10, 200, 30]),
+            GfxPdu::EndFrame(EndFramePdu { frame_id: 1 }),
+        ];
+        let bytes: Vec<u8> = pdus.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+        channel
+            .process(CHANNEL, &zgfx::wrap_uncompressed(&bytes))
+            .expect("process");
+
+        let res = decoded.blocking_recv().expect("decoded");
+        assert_eq!(res.transition, Some(PassthroughTransition::ServerDecode));
+        assert!(res.passthrough.is_empty());
+        let mut disp = display(64, 48);
+        res.frames.expect("server decoded frames").draw(&mut disp);
+        assert_eq!(pixel(&disp, 4, 4), [10, 200, 30]);
+    }
+
+    #[test]
+    fn passthrough_switches_to_server_decode_preserving_zgfx_stream() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        channel.start(CHANNEL).expect("start");
+
+        let mut compressor = zgfx::Compressor::new();
+        let wrap_pdus = |comp: &mut zgfx::Compressor, pdus: &[GfxPdu]| -> Vec<u8> {
+            let raw: Vec<u8> = pdus.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+            zgfx::compress_and_wrap_egfx(&raw, comp, zgfx::CompressionMode::Always)
+                .expect("zgfx compress")
+        };
+
+        let init = wrap_pdus(
+            &mut compressor,
+            &[
+                GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(
+                    &CapabilitySet::V10_7 {
+                        flags: CapabilitiesV107Flags::SMALL_CACHE,
+                    },
+                )),
+                GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                    width: 64,
+                    height: 48,
+                    monitors: Vec::new(),
+                }),
+                GfxPdu::CreateSurface(CreateSurfacePdu {
+                    surface_id: SURFACE,
+                    width: 64,
+                    height: 48,
+                    pixel_format: PixelFormat::XRgb,
+                }),
+                GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                    surface_id: SURFACE,
+                    output_origin_x: 0,
+                    output_origin_y: 0,
+                }),
+                start_frame(1),
+                paint(rect(0, 0, 8, 8), [1, 2, 3]),
+                GfxPdu::EndFrame(EndFramePdu { frame_id: 1 }),
+            ],
+        );
+        channel.process(CHANNEL, &init).expect("process");
+        let r1 = decoded.blocking_recv().expect("r1");
+        assert_eq!(r1.transition, Some(PassthroughTransition::Active));
+
+        // Switch to server decode mid-stream.
+        channel.switch_to_server_decode();
+        let sw = decoded.blocking_recv().expect("switch");
+        assert_eq!(sw.transition, Some(PassthroughTransition::ServerDecode));
+        assert!(matches!(
+            decode(sw.replies.expect("advertise")).as_slice(),
+            [GfxPdu::CapabilitiesAdvertise(_)]
+        ));
+
+        // In-flight frame prior to CapabilitiesConfirm must keep ZGFX in sync and be ignored.
+        let inflight = wrap_pdus(
+            &mut compressor,
+            &[
+                start_frame(2),
+                paint(rect(0, 0, 8, 8), [9, 9, 9]),
+                GfxPdu::EndFrame(EndFramePdu { frame_id: 2 }),
+            ],
+        );
+        channel.process(CHANNEL, &inflight).expect("inflight");
+        let r_inflight = decoded.blocking_recv().expect("inflight res");
+        assert!(r_inflight.frames.is_none());
+
+        // Now server confirms V8 and draws after reset.
+        let post_confirm = wrap_pdus(
+            &mut compressor,
+            &[
+                GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(
+                    &CapabilitySet::V8 {
+                        flags: CapabilitiesV8Flags::SMALL_CACHE,
+                    },
+                )),
+                GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                    width: 64,
+                    height: 48,
+                    monitors: Vec::new(),
+                }),
+                GfxPdu::CreateSurface(CreateSurfacePdu {
+                    surface_id: SURFACE,
+                    width: 64,
+                    height: 48,
+                    pixel_format: PixelFormat::XRgb,
+                }),
+                GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                    surface_id: SURFACE,
+                    output_origin_x: 0,
+                    output_origin_y: 0,
+                }),
+                start_frame(1),
+                paint(rect(4, 4, 12, 12), [44, 55, 66]),
+                GfxPdu::EndFrame(EndFramePdu { frame_id: 1 }),
+            ],
+        );
+        channel.process(CHANNEL, &post_confirm).expect("post");
+        let r_post = decoded.blocking_recv().expect("post res");
+        let mut disp = display(64, 48);
+        r_post.frames.expect("frames").draw(&mut disp);
+        assert_eq!(pixel(&disp, 8, 8), [44, 55, 66]);
+    }
+
+    #[test]
     fn with_a_decoder_every_version_is_advertised() {
         let Some(decoder) = crate::video::h264_decoder() else {
             return;
         };
-        let mut channel = Pipeline::new(Some(decoder));
+        let mut channel = Pipeline::new(Some(decoder), false);
         let sets = advertised(&mut channel);
         // The server takes the newest it knows; all of 10.x imply AVC444.
         assert_eq!(sets.first().map(version), Some("10.7"));
@@ -823,7 +2401,7 @@ mod tests {
         }
         // Taken once.
         assert!(channel.take_frames().is_none());
-        assert_eq!(channel.total_frames, 1);
+        assert_eq!(channel.metrics.total_frames, 1);
     }
 
     #[test]
@@ -917,7 +2495,7 @@ mod tests {
             ],
         );
         assert!(channel.take_frames().is_none());
-        assert_eq!(channel.total_frames, 2);
+        assert_eq!(channel.metrics.total_frames, 2);
     }
 
     #[test]
@@ -1029,9 +2607,9 @@ mod tests {
         // The left half was not in the changed region.
         assert_eq!(pixel(&display, ORIGIN.0 + 80, ORIGIN.1 + 100), [0, 0, 0]);
         assert_eq!(
-            channel.tally.lock().unwrap().pixels[0],
+            channel.tally.lock().unwrap().pixels[AVC420],
             u64::from(WIDTH / 2) * u64::from(HEIGHT)
         );
-        assert_eq!(channel.client.dropped_updates(), 0);
+        assert_eq!(channel.dropped_updates(), 0);
     }
 }

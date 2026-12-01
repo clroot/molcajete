@@ -21,6 +21,8 @@
 pub const MIMETYPE_H264: &str = "video/h264";
 pub const MIMETYPE_H265: &str = "video/h265";
 pub const MIMETYPE_AV1: &str = "video/av1";
+/// Mimetype of the MS-RDPEGFX H.264 passthrough stream (`crates::egfx_stream`).
+pub const MIMETYPE_EGFX_H264: &str = "video/x-molcajete-egfx-h264-v1";
 
 /// Video codecs, in order of preference (best compression first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -28,6 +28,9 @@ mod settings;
 mod slow_path;
 mod tls;
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use molcajete_protocol::Status;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -181,12 +184,19 @@ async fn connect_and_run(
         }
         None => (None, None),
     };
+    let passthrough_eligible = settings.gfx
+        && !settings.force_lossless
+        && session::video_allows_h264()
+        && session::client_supports_egfx_h264(info);
+    let passthrough = Arc::new(AtomicBool::new(passthrough_eligible));
+
     let mut negotiated = match client
         .alongside(connect::begin(
             settings,
             jump,
             sound.as_ref(),
             drive_channel,
+            Arc::clone(&passthrough),
         ))
         .await
     {
@@ -214,7 +224,16 @@ async fn connect_and_run(
         client.decoder.accept_files();
         files::Transfers::drive(directory, client.writer.buffer())
     });
-    let session = Session::new(settings, info, client.writer, result, framed, audio, files);
+    let session = Session::new(
+        settings,
+        info,
+        client.writer,
+        result,
+        framed,
+        audio,
+        files,
+        passthrough,
+    );
     session.run(client.inputs, &mut client.decoder, early).await;
 }
 
