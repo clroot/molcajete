@@ -37,6 +37,7 @@ fn layer_kind(layer: i32) -> Kind {
 fn kind(op: &Op) -> Kind {
     match op {
         Op::Sync { .. } => Kind::Sync,
+        Op::Egfx(_) => Kind::Visible,
         Op::Image { layer, .. } => layer_kind(*layer),
         Op::Draw(op) => match op {
             DrawOp::Cursor { .. } => Kind::Cursor,

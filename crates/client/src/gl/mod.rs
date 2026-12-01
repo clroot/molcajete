@@ -11,7 +11,10 @@
 //! framebuffer equals layer pixel coordinates. Only the final composite onto
 //! the canvas flips the Y axis.
 
+mod egfx;
 mod shaders;
+
+use egfx::{EgfxPrograms, EgfxState};
 
 use molcajete_protocol::{CompositeMode, TransferFunction};
 use wasm_bindgen::{JsCast, JsValue};
@@ -323,6 +326,8 @@ struct Programs {
     t_dst_origin: Option<WebGlUniformLocation>,
     t_target_origin: Option<WebGlUniformLocation>,
     t_function: Option<WebGlUniformLocation>,
+
+    egfx: EgfxPrograms,
 }
 
 /// What an image is uploaded from.
@@ -388,6 +393,7 @@ pub struct Renderer {
     /// `ImageDecoder` is present and the source is not a `VideoDecoder` frame).
     staged_uploads: Option<bool>,
     verts: Vec<f32>,
+    egfx: EgfxState,
     /// Number of draw calls issued since the last call to `take_draw_calls`.
     draw_calls: u32,
     /// `WEBGL_lose_context`, kept from losing the context to restoring it:
@@ -500,6 +506,7 @@ impl Resources {
         let basic = link(gl, shaders::BASIC_FRAGMENT)?;
         let masked = link(gl, shaders::MASKED_FRAGMENT)?;
         let transfer = link(gl, shaders::TRANSFER_FRAGMENT)?;
+        let egfx = EgfxPrograms::create(gl, link)?;
         let loc = |p: &WebGlProgram, n: &str| gl.get_uniform_location(p, n);
         let programs = Programs {
             basic_proj: loc(&basic, "u_proj"),
@@ -523,6 +530,7 @@ impl Resources {
             t_dst_origin: loc(&transfer, "u_dst_origin"),
             t_target_origin: loc(&transfer, "u_target_origin"),
             t_function: loc(&transfer, "u_function"),
+            egfx,
             basic,
             masked,
             transfer,
@@ -634,6 +642,7 @@ impl Renderer {
             staging: None,
             staged_uploads: None,
             verts: Vec::with_capacity(1024),
+            egfx: EgfxState::default(),
             draw_calls: 0,
             lose_context: None,
         })
@@ -661,6 +670,7 @@ impl Renderer {
         self.mask = None;
         self.upload = None;
         self.verts.clear();
+        self.egfx.clear_gpu();
     }
 
     /// The browser restored the context (`webglcontextrestored`), empty:

@@ -45,6 +45,9 @@ pub enum QueuedImage {
     /// A JPEG as it was received, decoded in wasm when it is drawn (while
     /// seeking through a recording, or when `ImageDecoder` is absent).
     Jpeg(Vec<u8>),
+    /// Raw YUV 4:2:0 planes from WebCodecs (`VideoFrame.copyTo`) for EGFX
+    /// H.264/AVC444 GPU decoding.
+    Yuv(crate::egfx::YuvPlanes),
 }
 
 impl From<DecodedImage> for QueuedImage {
@@ -193,6 +196,7 @@ pub enum DrawOp {
 
 pub enum Op {
     Draw(DrawOp),
+    Egfx(crate::egfx::EgfxDisplayOp),
     Image {
         layer: i32,
         mode: CompositeMode,
@@ -630,6 +634,7 @@ impl Display {
         self.last_cursor = None;
         self.pending_cursor = None;
         self.last_cursor_image = None;
+        self.renderer.egfx_reset();
         self.unpresented = Unpresented::default();
         self.width = 0;
         self.height = 0;
@@ -649,8 +654,15 @@ impl Display {
                 self.stats.receive.add(self.arrival.sync(received_at));
             }
             _ => {
-                if let Op::Image { slot, .. } = &op {
-                    self.frames.add_image(slot);
+                match &op {
+                    Op::Image { slot, .. }
+                    | Op::Egfx(
+                        crate::egfx::EgfxDisplayOp::Avc420 { slot, .. }
+                        | crate::egfx::EgfxDisplayOp::Avc444 { slot, .. },
+                    ) => {
+                        self.frames.add_image(slot);
+                    }
+                    _ => {}
                 }
                 self.arrival.op(&op, crate::scope::performance_now);
             }
@@ -712,6 +724,7 @@ impl Display {
                         break;
                     }
                     Op::Draw(op) => self.execute(op),
+                    Op::Egfx(op) => self.execute_egfx(op),
                     Op::Image {
                         layer,
                         mode,
@@ -732,6 +745,7 @@ impl Display {
                         ImageState::Ready(QueuedImage::Jpeg(data)) => {
                             self.draw_jpeg_image(layer, mode, x, y, &data);
                         }
+                        ImageState::Ready(QueuedImage::Yuv(_)) => {}
                         ImageState::Pending | ImageState::Failed => {}
                     },
                 }
@@ -1098,6 +1112,110 @@ impl Display {
                 src,
                 rect,
             } => self.set_cursor(hotspot_x, hotspot_y, src, rect),
+        }
+    }
+
+    fn execute_egfx(&mut self, op: crate::egfx::EgfxDisplayOp) {
+        use crate::egfx::EgfxDisplayOp as E;
+        match op {
+            E::ResetGraphics { width, height } => {
+                self.renderer.egfx_reset_graphics(width, height);
+                self.resize_layer(0, u32::from(width), u32::from(height));
+            }
+            E::CreateSurface {
+                surface_id,
+                width,
+                height,
+            } => self.renderer.egfx_create_surface(surface_id, width, height),
+            E::DeleteSurface { surface_id } => self.renderer.egfx_delete_surface(surface_id),
+            E::MapSurface {
+                surface_id,
+                origin_x,
+                origin_y,
+                target_width,
+                target_height,
+            } => self.renderer.egfx_map_surface(
+                surface_id,
+                origin_x,
+                origin_y,
+                target_width,
+                target_height,
+            ),
+            E::Avc420 {
+                surface_id,
+                rects,
+                slot,
+            } => {
+                if let ImageState::Ready(QueuedImage::Yuv(planes)) = slot.take() {
+                    self.renderer.egfx_avc420(surface_id, &rects, &planes);
+                }
+            }
+            E::Avc444 {
+                surface_id,
+                version,
+                view,
+                rects,
+                slot,
+            } => {
+                if let ImageState::Ready(QueuedImage::Yuv(planes)) = slot.take() {
+                    self.renderer
+                        .egfx_avc444(surface_id, version, view, &rects, &planes);
+                }
+            }
+            E::SolidFill {
+                surface_id,
+                rgba,
+                rects,
+            } => self.renderer.egfx_solid_fill(surface_id, rgba, &rects),
+            E::SurfaceToSurface {
+                src_surface_id,
+                dst_surface_id,
+                src_rect,
+                dst_points,
+            } => self.renderer.egfx_surface_to_surface(
+                src_surface_id,
+                dst_surface_id,
+                src_rect,
+                &dst_points,
+            ),
+            E::SurfaceToCache {
+                surface_id,
+                cache_slot,
+                src_rect,
+            } => self
+                .renderer
+                .egfx_surface_to_cache(surface_id, cache_slot, src_rect),
+            E::CacheToSurface {
+                cache_slot,
+                surface_id,
+                dst_points,
+            } => self
+                .renderer
+                .egfx_cache_to_surface(cache_slot, surface_id, &dst_points),
+            E::EvictCache { cache_slot } => self.renderer.egfx_evict_cache(cache_slot),
+            E::BitmapZstd {
+                surface_id,
+                rect,
+                data,
+            } => {
+                let mut pixels = std::mem::take(&mut self.pixels);
+                match self.zstd.decode(&data, &mut pixels) {
+                    Ok(_) => self.renderer.egfx_bitmap_rgba(surface_id, rect, &pixels),
+                    Err(err) => {
+                        web_sys::console::warn_1(&format!("egfx zstd decode failed: {err}").into());
+                    }
+                }
+                if pixels.capacity() <= KEPT_PIXEL_BYTES {
+                    self.pixels = pixels;
+                }
+            }
+            E::Commit => {
+                if let Some(layer0) = self.layers.get(&0).and_then(|l| l.surface.as_ref()) {
+                    self.renderer.egfx_commit(layer0);
+                    self.touch(0);
+                    self.needs_composite = true;
+                }
+            }
         }
     }
 

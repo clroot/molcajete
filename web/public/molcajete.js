@@ -92,6 +92,13 @@ async function supportedVideo() {
       // Unknown codec string: not supported.
     }
   }
+  if (
+    supported.includes("video/h264") &&
+    typeof VideoFrame !== "undefined" &&
+    typeof VideoFrame.prototype.copyTo === "function"
+  ) {
+    supported.push("video/x-molcajete-egfx-h264-v1");
+  }
   return supported;
 }
 
