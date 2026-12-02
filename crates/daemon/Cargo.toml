@@ -78,3 +78,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # The same library decodes the H.264 of the RDP graphics pipeline where the
 # platform has no decoder of its own.
 openh264 = ["dep:openh264", "ironrdp-egfx/openh264-bundled"]
+
+[dev-dependencies]
+# A recorder that tests read the metrics back from.
+metrics-util = { version = "0.20", default-features = false, features = ["debugging"] }

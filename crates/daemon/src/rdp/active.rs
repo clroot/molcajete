@@ -1519,6 +1519,100 @@ mod tests {
 
     use super::*;
 
+    /// The value of every metric `body` recorded, by name and labels.
+    fn recorded(body: impl FnOnce()) -> Vec<(String, String)> {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, body);
+        let mut values: Vec<_> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(key, _, _, value)| {
+                let key = key.key();
+                let mut labels: Vec<_> = key
+                    .labels()
+                    .map(|l| format!("{}={}", l.key(), l.value()))
+                    .collect();
+                labels.sort();
+                let value = match value {
+                    DebugValue::Counter(n) => n.to_string(),
+                    DebugValue::Gauge(g) => g.into_inner().to_string(),
+                    DebugValue::Histogram(h) => format!("{} samples", h.len()),
+                };
+                (format!("{}{{{}}}", key.name(), labels.join(",")), value)
+            })
+            .collect();
+        values.sort();
+        values
+    }
+
+    #[test]
+    fn passthrough_metrics_count_sessions_frames_and_switches() {
+        let values = recorded(|| {
+            let mut first = PassthroughMetrics::new();
+            let mut second = PassthroughMetrics::new();
+            first.set_active(true);
+            first.set_active(true);
+            second.set_active(true);
+            first.frame(1000);
+            first.frame(500);
+            // A viewer joins the first session and leaves again.
+            PassthroughMetrics::switch("server_decode", fallback_reason_label("viewer joined"));
+            first.set_active(false);
+            PassthroughMetrics::switch("passthrough", "no_viewers_left");
+            first.set_active(true);
+            // The second session ends while passthrough drives it; the first
+            // is still open when the values are read.
+            drop(second);
+            std::mem::forget(first);
+        });
+        let get = |name: &str| {
+            values
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(get("molcajeted_egfx_passthrough_sessions{}"), Some("1"));
+        assert_eq!(get("molcajeted_egfx_passthrough_frames_total{}"), Some("2"));
+        assert_eq!(
+            get("molcajeted_egfx_passthrough_bytes_total{}"),
+            Some("1500")
+        );
+        assert_eq!(
+            get(
+                "molcajeted_egfx_passthrough_switches_total{reason=viewer_joined,to=server_decode}"
+            ),
+            Some("1")
+        );
+        assert_eq!(
+            get(
+                "molcajeted_egfx_passthrough_switches_total{reason=no_viewers_left,to=passthrough}"
+            ),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn every_fallback_reason_has_its_own_label() {
+        for (reason, label) in [
+            ("viewer joined", "viewer_joined"),
+            ("client rejected stream", "client_rejected_stream"),
+            (
+                "attached client does not support passthrough",
+                "client_unsupported",
+            ),
+            (
+                "passthrough disallowed before activation",
+                "disallowed_before_activation",
+            ),
+            ("something new", "other"),
+        ] {
+            assert_eq!(fallback_reason_label(reason), label);
+        }
+    }
+
     /// A fast-path update PDU holding one Frame Marker surface command.
     fn frame_marker(end: bool, frame_id: u32) -> Vec<u8> {
         // Surface command: cmdType (frame marker), frameAction, frameId.
