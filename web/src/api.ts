@@ -23,6 +23,8 @@ export type User = {
 export type Me = User & {
   /** False for users created through single sign-on or without a password: there is none to change. */
   hasPassword: boolean;
+  /** Signs in with a password, here or in the directory: two-step sign-in applies. */
+  passwordSignIn: boolean;
 };
 
 /** What a user or group is granted directly. */
@@ -33,7 +35,12 @@ export type Grants = {
   folders: string[];
 };
 
-export type UserDetail = User & Grants & {groups: string[]};
+export type UserDetail = User &
+  Grants & {
+    groups: string[];
+    /** The user has a password here; without one they sign in through single sign-on or the directory. */
+    hasPassword: boolean;
+  };
 
 export type Group = {
   id: string;
@@ -239,6 +246,8 @@ export type GatewaySettings = {clientReports: boolean; recordings: boolean};
 export type UserInput = Partial<Grants> & {
   username?: string;
   password?: string;
+  /** Remove the password, so that the user signs in through single sign-on or the directory. */
+  removePassword?: boolean;
   role?: Role;
   disabled?: boolean;
   groups?: string[];
@@ -249,6 +258,8 @@ export type AuthProviders = {
   passwordLogin: boolean;
   /** Single sign-on through an OpenID Connect provider, when configured. */
   oidc: {displayName: string} | null;
+  /** Users without a password here sign in with their directory password. */
+  ldap: boolean;
 };
 
 /**

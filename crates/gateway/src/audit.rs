@@ -86,6 +86,15 @@ pub mod action {
     pub const OIDC_USER_GROUPS: &str = "oidc.user.groups";
     /// A user's role was set from the provider's groups.
     pub const OIDC_USER_ROLE: &str = "oidc.user.role";
+    /// What the LDAP directory changed at sign-in, as the `oidc.user.*`
+    /// actions for single sign-on: a user created or linked on their first
+    /// sign-in (`issuer` `ldap`, `subject`), renamed after the directory,
+    /// groups or role set from the directory's groups.
+    pub const LDAP_USER_CREATE: &str = "ldap.user.create";
+    pub const LDAP_USER_LINK: &str = "ldap.user.link";
+    pub const LDAP_USER_RENAME: &str = "ldap.user.rename";
+    pub const LDAP_USER_GROUPS: &str = "ldap.user.groups";
+    pub const LDAP_USER_ROLE: &str = "ldap.user.role";
 
     pub const USER_CREATE: &str = "user.create";
     /// Username, role, disabled, password (redacted), groups or grants.
@@ -179,6 +188,11 @@ pub mod action {
         OIDC_USER_RENAME,
         OIDC_USER_GROUPS,
         OIDC_USER_ROLE,
+        LDAP_USER_CREATE,
+        LDAP_USER_LINK,
+        LDAP_USER_RENAME,
+        LDAP_USER_GROUPS,
+        LDAP_USER_ROLE,
         USER_CREATE,
         USER_UPDATE,
         USER_DELETE,

@@ -7,6 +7,7 @@ use tower::ServiceExt as _;
 use super::fake_provider::{CLIENT_ID, CLIENT_SECRET, FakeProvider, Login};
 use super::*;
 use crate::config::Config;
+use crate::db::{Role, UserUpdate};
 use crate::{bootstrap, db, router};
 
 struct Sso {
@@ -64,6 +65,7 @@ async fn sso(extra: &str) -> Sso {
         tunnels: Default::default(),
         sessions: Default::default(),
         oidc: Some(oidc),
+        ldap: None,
     });
     Sso {
         router: router(state.clone()),
@@ -166,7 +168,11 @@ async fn first_sign_in_creates_the_user() {
     let providers = body_json(sso.get("/api/auth/providers", None).await).await;
     assert_eq!(
         providers,
-        serde_json::json!({ "passwordLogin": true, "oidc": { "displayName": "single sign-on" } })
+        serde_json::json!({
+            "passwordLogin": true,
+            "oidc": { "displayName": "single sign-on" },
+            "ldap": false,
+        })
     );
 
     let session = sso
@@ -648,6 +654,7 @@ async fn unreachable_provider_is_reported() {
         tunnels: Default::default(),
         sessions: Default::default(),
         oidc: Some(Oidc::new(config).unwrap()),
+        ldap: None,
     });
     let response = router(state)
         .oneshot(

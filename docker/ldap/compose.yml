@@ -1,0 +1,38 @@
+# Test directories for LDAP sign-in (GH-225).
+#   docker compose -f docker/ldap/compose.yml up -d --build
+#
+# OpenLDAP (dc=example,dc=org):
+#   ldap://localhost:13389 (StartTLS), ldaps://localhost:13636
+#   CA: docker/ldap/certs/openldap/ca.pem
+#   Search account: cn=molcajete,ou=services,dc=example,dc=org / search-password
+#   Users (ou=people): alice / alice-password (molcajete-admins, staff),
+#                      bob / bob-password (staff),
+#                      "carol (ops)" / carol-password (no groups)
+#
+# Samba Active Directory (EXAMPLE.TEST, DC=example,DC=test):
+#   ldaps://localhost:23636 (plain binds over ldap:// are refused)
+#   CA: docker/ldap/certs/samba/ca.pem
+#   Search account: molcajete@example.test / search-password
+#   Users (CN=Users): alice / alice-password (molcajete-admins, staff),
+#                     bob / bob-password (ops, which is a member of staff),
+#                     dave / dave-password (disabled)
+#
+# gateway.openldap.toml and gateway.ad.toml next to this file run a
+# gateway against each on port 18084.
+services:
+  openldap:
+    build: openldap
+    volumes:
+      - ./certs/openldap:/certs
+    ports:
+      - "127.0.0.1:13389:389"
+      - "127.0.0.1:13636:636"
+  samba:
+    build: samba
+    hostname: dc1
+    privileged: true
+    volumes:
+      - ./certs/samba:/certs
+    ports:
+      - "127.0.0.1:23389:389"
+      - "127.0.0.1:23636:636"

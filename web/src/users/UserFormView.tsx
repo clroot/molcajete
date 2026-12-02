@@ -2,12 +2,14 @@ import {useState, type FormEvent} from 'react';
 import {VStack} from '@astryxdesign/core/Stack';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Switch} from '@astryxdesign/core/Switch';
+import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {Selector} from '@astryxdesign/core/Selector';
 import {MultiSelector} from '@astryxdesign/core/MultiSelector';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Text} from '@astryxdesign/core/Text';
 import {api, errorMessage, type Role, type UserDetail} from '../api';
+import {signInElsewhere} from './signInElsewhere';
 import {useApiData} from '../useApiData';
 import {FormActions, FormDrawerLayout} from '../shell/FormDrawer';
 import {MIN_PASSWORD_LENGTH, PASSWORD_RULE, isPasswordTooShort} from '../auth/password';
@@ -40,6 +42,8 @@ type Props = {
   isSelf: boolean;
   /** The user's two-step sign-in is on; false for a new user. */
   totpEnabled: boolean;
+  /** The user has a password here; false for a new user. */
+  hasPassword: boolean;
   onClose: () => void;
   onSaved: (user: UserDetail) => void;
   onTotpReset: () => void;
@@ -54,6 +58,7 @@ export default function UserFormView({
   choices,
   isSelf,
   totpEnabled,
+  hasPassword,
   onClose,
   onSaved,
   onTotpReset,
@@ -65,10 +70,11 @@ export default function UserFormView({
   const [error, setError] = useState('');
   const [isTotpEnabled, setIsTotpEnabled] = useState(totpEnabled);
   const update = (patch: Partial<UserFormValues>) => setValues(v => ({...v, ...patch}));
-  // With single sign-on, new users may sign in through the provider only.
+  const [removePassword, setRemovePassword] = useState(false);
+  // With single sign-on or a directory, users may sign in through those only.
   const providers = useApiData(api.providers);
-  const hasSso = providers.status === 'ready' && providers.data.oidc !== null;
-  const isPasswordRequired = isNew && !hasSso;
+  const elsewhere = providers.status === 'ready' ? signInElsewhere(providers.data) : null;
+  const isPasswordRequired = isNew && elsewhere === null;
 
   // The highest role among the selected groups raises the user's own.
   const groupRole = choices.groups
@@ -88,7 +94,12 @@ export default function UserFormView({
     }
     setError('');
     setIsSaving(true);
-    const input = {...values, username: values.username.trim(), ...(password ? {password} : {})};
+    const input = {
+      ...values,
+      username: values.username.trim(),
+      ...(password ? {password} : {}),
+      ...(removePassword ? {removePassword} : {}),
+    };
     try {
       onSaved(isNew ? await api.createUser(input) : await api.updateUser(userId, input));
     } catch (err) {
@@ -129,10 +140,22 @@ export default function UserFormView({
               value={password}
               onChange={setPassword}
               autoComplete="new-password"
-              description={passwordDescription(isNew, hasSso)}
+              description={passwordDescription(isNew, elsewhere)}
               status={isPasswordTooShort(password) ? {type: 'error', message: PASSWORD_RULE} : undefined}
               isRequired={isPasswordRequired}
+              isDisabled={removePassword}
             />
+            {!isNew && hasPassword && elsewhere !== null && !isSelf && (
+              <CheckboxInput
+                label="Remove password"
+                description={`The user signs in through ${elsewhere} instead, and is signed out now.`}
+                value={removePassword}
+                onChange={checked => {
+                  setRemovePassword(checked);
+                  if (checked) setPassword('');
+                }}
+              />
+            )}
           </VStack>
 
           <Divider />
@@ -208,8 +231,9 @@ export default function UserFormView({
     </FormDrawerLayout>
   );
 }
-function passwordDescription(isNew: boolean, hasSso: boolean) {
+function passwordDescription(isNew: boolean, elsewhere: string | null) {
   if (!isNew) return 'Leave empty to keep the current password. A new one signs the user out.';
-  if (hasSso) return `${PASSWORD_RULE} Leave empty for a user who signs in only with single sign-on.`;
+  if (elsewhere !== null)
+    return `${PASSWORD_RULE} Leave empty for a user who signs in only through ${elsewhere}.`;
   return PASSWORD_RULE;
 }

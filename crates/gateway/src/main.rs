@@ -12,8 +12,10 @@ mod bootstrap;
 mod client_report;
 mod config;
 mod db;
+mod directory;
 mod guacd;
 mod ironrdp;
+mod ldap;
 mod mfa;
 mod oidc;
 mod proxy;
@@ -105,6 +107,8 @@ pub struct AppState {
     pub sessions: Arc<sessions::Registry>,
     /// Single sign-on, when `[oidc]` is configured.
     pub oidc: Option<oidc::Oidc>,
+    /// Password sign-in against a directory, when `[ldap]` is configured.
+    pub ldap: Option<ldap::Directory>,
     /// Failed password sign-ins and the Argon2 verification slots.
     pub throttle: throttle::LoginThrottle,
     /// One-time credentials for IronRDP's web client.
@@ -112,6 +116,12 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Whether users can sign in without a password here: through single
+    /// sign-on or a directory.
+    pub fn has_external_accounts(&self) -> bool {
+        self.oidc.is_some() || self.ldap.is_some()
+    }
+
     /// Whether the username and password form is offered.
     pub fn password_login(&self) -> bool {
         self.oidc.as_ref().is_none_or(|o| o.config.password_login)
@@ -454,6 +464,14 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let oidc = config.oidc.clone().map(oidc::Oidc::new).transpose()?;
+    let ldap = config
+        .ldap
+        .clone()
+        .map(|config| ldap::Ldap::new(config).map(ldap::Directory::Ldap))
+        .transpose()?;
+    if let Some(ldap) = &ldap {
+        info!(urls = ?ldap.config().urls, "password sign-in against an LDAP directory");
+    }
     if let Some(oidc) = &oidc {
         info!(
             issuer = %oidc.config.issuer,
@@ -495,6 +513,7 @@ async fn main() -> anyhow::Result<()> {
         tunnels: Default::default(),
         sessions: Default::default(),
         oidc,
+        ldap,
     });
     let listener = tokio::net::TcpListener::bind(listen).await?;
     info!(%listen, "gateway listening");
@@ -522,6 +541,8 @@ mod tests {
 
     /// IronRDP's web client and the RDP relay (src/tests/ironrdp.rs).
     mod ironrdp;
+    /// LDAP sign-in (src/tests/ldap.rs).
+    mod ldap;
     /// Live sessions and the connection history (src/tests/live_sessions.rs).
     mod live_sessions;
     /// Two-step sign-in with TOTP (src/tests/mfa.rs).
@@ -582,6 +603,7 @@ mod tests {
             tunnels: Default::default(),
             sessions: Default::default(),
             oidc: None,
+            ldap: None,
         });
         TestApp {
             router: router(state.clone()),

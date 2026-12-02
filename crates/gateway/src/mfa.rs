@@ -286,7 +286,8 @@ pub async fn verify_login(
         secure,
     )
     .await?;
-    Ok((cookies, Json(Me::new(user, true))).into_response())
+    let me = Me::load(&state, user).await?;
+    Ok((cookies, Json(me)).into_response())
 }
 
 /// Opens the session of a sign-in whose code was accepted; the cookies to
@@ -437,7 +438,7 @@ pub async fn confirm_login(
     .await?;
     let user = state.db.user(&user.id).await?;
     let body = Enrolled {
-        me: Me::new(user, true),
+        me: Me::load(&state, user).await?,
         recovery_codes,
     };
     Ok((cookies, Json(body)).into_response())

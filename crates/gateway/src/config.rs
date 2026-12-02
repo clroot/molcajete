@@ -21,6 +21,9 @@ pub struct Config {
     /// Sign-in through an OpenID Connect identity provider.
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
+    /// `[ldap]`: password sign-in against an LDAP directory.
+    #[serde(default)]
+    pub ldap: Option<LdapConfig>,
     #[serde(default)]
     pub recordings: RecordingsConfig,
     #[serde(default)]
@@ -263,6 +266,21 @@ pub struct OidcConfig {
     pub post_logout_redirect_url: Option<String>,
 }
 
+impl OidcConfig {
+    /// What to do with the provider's accounts.
+    pub fn mapping(&self) -> crate::directory::Mapping<'_> {
+        crate::directory::Mapping {
+            auto_create_users: self.auto_create_users,
+            admin_groups: &self.admin_groups,
+            connection_manager_groups: &self.connection_manager_groups,
+            sync_role: self.sync_role,
+            sync_groups: self.sync_groups,
+            create_groups: self.create_groups,
+            group_prefix: self.group_prefix.as_deref(),
+        }
+    }
+}
+
 fn default_oidc_scopes() -> Vec<String> {
     vec!["profile".into(), "email".into()]
 }
@@ -296,6 +314,176 @@ impl OidcConfig {
             return Ok(Some(secret.trim().to_owned()));
         }
         Ok(self.client_secret.clone().filter(|s| !s.is_empty()))
+    }
+}
+
+/// `[ldap]`: users of an LDAP directory (OpenLDAP, Active Directory, …)
+/// sign in on the password form (see `ldap.rs`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LdapConfig {
+    /// `ldaps://` or `ldap://` URLs, tried in order when one cannot be
+    /// reached.
+    pub urls: Vec<String>,
+    /// Upgrade `ldap://` connections with StartTLS.
+    #[serde(default)]
+    pub start_tls: bool,
+    /// PEM certificates of the CA that signed the directory's certificate,
+    /// trusted besides the system's.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+    /// Allow `ldap://` without StartTLS: passwords cross the network in
+    /// clear.
+    #[serde(default)]
+    pub allow_insecure: bool,
+    /// Seconds for connecting and for each request.
+    #[serde(default = "default_ldap_timeout_secs")]
+    pub timeout_secs: u64,
+    /// The account the gateway searches with. Without it, entries are
+    /// found through `user_dn_template` and read as the user.
+    #[serde(default)]
+    pub bind_dn: Option<String>,
+    #[serde(default)]
+    pub bind_password: Option<String>,
+    #[serde(default)]
+    pub bind_password_file: Option<PathBuf>,
+    /// Where users are searched for, with `user_filter`.
+    #[serde(default)]
+    pub user_base_dn: Option<String>,
+    /// `{username}` is replaced with the name typed, escaped.
+    #[serde(default = "default_ldap_user_filter")]
+    pub user_filter: String,
+    /// Instead of a search: the user's DN, `{username}` replaced with the
+    /// name typed (escaped), such as `uid={username},ou=people,dc=example,dc=org`.
+    #[serde(default)]
+    pub user_dn_template: Option<String>,
+    /// Attribute holding the molcajete username.
+    #[serde(default = "default_ldap_username_attribute")]
+    pub username_attribute: String,
+    /// Attribute holding an id that does not change when the entry is
+    /// renamed or moved.
+    #[serde(default = "default_ldap_id_attribute")]
+    pub id_attribute: String,
+    /// Where groups are searched for; without it, users have no groups.
+    #[serde(default)]
+    pub group_base_dn: Option<String>,
+    /// `{dn}` is replaced with the user's DN, `{username}` with their
+    /// username, both escaped.
+    #[serde(default = "default_ldap_group_filter")]
+    pub group_filter: String,
+    /// Attribute holding a group's name.
+    #[serde(default = "default_ldap_group_name_attribute")]
+    pub group_name_attribute: String,
+    /// As in `[oidc]`.
+    #[serde(default = "default_true")]
+    pub auto_create_users: bool,
+    #[serde(default)]
+    pub admin_groups: Vec<String>,
+    #[serde(default)]
+    pub connection_manager_groups: Vec<String>,
+    #[serde(default = "default_true")]
+    pub sync_role: bool,
+    #[serde(default)]
+    pub sync_groups: bool,
+    #[serde(default)]
+    pub create_groups: bool,
+    #[serde(default)]
+    pub group_prefix: Option<String>,
+}
+
+fn default_ldap_timeout_secs() -> u64 {
+    10
+}
+
+fn default_ldap_user_filter() -> String {
+    "(uid={username})".into()
+}
+
+fn default_ldap_username_attribute() -> String {
+    "uid".into()
+}
+
+fn default_ldap_id_attribute() -> String {
+    "entryUUID".into()
+}
+
+fn default_ldap_group_filter() -> String {
+    "(member={dn})".into()
+}
+
+fn default_ldap_group_name_attribute() -> String {
+    "cn".into()
+}
+
+pub const LDAP_BIND_PASSWORD_ENV: &str = "MOLCAJETE_LDAP_BIND_PASSWORD";
+
+impl LdapConfig {
+    /// The search account's password from the environment,
+    /// `bind_password_file` or `bind_password`, in that order.
+    pub fn resolve_bind_password(&self) -> anyhow::Result<Option<String>> {
+        if let Ok(password) = std::env::var(LDAP_BIND_PASSWORD_ENV)
+            && !password.is_empty()
+        {
+            return Ok(Some(password));
+        }
+        if let Some(path) = &self.bind_password_file {
+            let password = std::fs::read_to_string(path)
+                .with_context(|| format!("reading ldap.bind_password_file {}", path.display()))?;
+            return Ok(Some(password.trim_end_matches(['\r', '\n']).to_owned()));
+        }
+        Ok(self.bind_password.clone())
+    }
+
+    /// What to do with the directory's accounts.
+    pub fn mapping(&self) -> crate::directory::Mapping<'_> {
+        crate::directory::Mapping {
+            auto_create_users: self.auto_create_users,
+            admin_groups: &self.admin_groups,
+            connection_manager_groups: &self.connection_manager_groups,
+            sync_role: self.sync_role,
+            sync_groups: self.sync_groups,
+            create_groups: self.create_groups,
+            group_prefix: self.group_prefix.as_deref(),
+        }
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        if self.urls.is_empty() {
+            bail!("ldap: urls needs at least one URL");
+        }
+        for url in &self.urls {
+            let scheme = url.split_once("://").map(|(scheme, _)| scheme);
+            match scheme {
+                Some("ldaps") => {}
+                Some("ldap") if self.start_tls || self.allow_insecure => {}
+                Some("ldap") => bail!(
+                    "ldap: {url} would send passwords in clear; use ldaps://, \
+                     start_tls = true, or allow_insecure = true"
+                ),
+                _ => bail!("ldap: {url} is not an ldap:// or ldaps:// URL"),
+            }
+        }
+        if self.bind_password.is_some() && self.bind_password_file.is_some() {
+            bail!("ldap: set bind_password or bind_password_file, not both");
+        }
+        match (&self.user_dn_template, &self.user_base_dn) {
+            (Some(template), _) if !template.contains("{username}") => {
+                bail!("ldap: user_dn_template needs {{username}}")
+            }
+            (Some(_), _) => {}
+            (None, Some(_)) if !self.user_filter.contains("{username}") => {
+                bail!("ldap: user_filter needs {{username}}")
+            }
+            (None, Some(_)) => {}
+            (None, None) => bail!("ldap: set user_base_dn (to search) or user_dn_template"),
+        }
+        if self.username_attribute.is_empty() || self.id_attribute.is_empty() {
+            bail!("ldap: username_attribute and id_attribute must not be empty");
+        }
+        if !(1..=300).contains(&self.timeout_secs) {
+            bail!("ldap: timeout_secs needs 1–300 seconds");
+        }
+        Ok(())
     }
 }
 
@@ -716,6 +904,9 @@ impl Config {
                 bail!("oidc: username_claim must not be empty");
             }
         }
+        if let Some(ldap) = &self.ldap {
+            ldap.validate()?;
+        }
         Ok(())
     }
 }
@@ -878,5 +1069,74 @@ mod tests {
         )
         .unwrap();
         assert!(both.validate().is_err());
+    }
+
+    #[test]
+    fn ldap_needs_tls_and_a_way_to_find_users() {
+        let parse = |toml: &str| -> anyhow::Result<Config> {
+            let config: Config = toml::from_str(toml)?;
+            config.validate()?;
+            Ok(config)
+        };
+        let ok = parse(
+            r#"
+            [ldap]
+            urls = ["ldaps://dc1.example"]
+            bind_dn = "cn=molcajete"
+            bind_password = "x"
+            user_base_dn = "dc=example"
+            "#,
+        )
+        .unwrap();
+        let ldap = ok.ldap.unwrap();
+        assert_eq!(ldap.user_filter, "(uid={username})");
+        assert_eq!(ldap.id_attribute, "entryUUID");
+        assert!(ldap.auto_create_users && ldap.sync_role && !ldap.sync_groups);
+
+        for (toml, error) in [
+            (
+                r#"urls = ["ldap://dc1"]
+                user_dn_template = "uid={username}""#,
+                "in clear",
+            ),
+            (
+                r#"urls = ["http://dc1"]
+                user_dn_template = "uid={username}""#,
+                "not an ldap",
+            ),
+            (
+                r#"urls = []
+                user_dn_template = "uid={username}""#,
+                "at least one",
+            ),
+            (r#"urls = ["ldaps://dc1"]"#, "user_base_dn"),
+            (
+                r#"urls = ["ldaps://dc1"]
+                user_dn_template = "uid=alice""#,
+                "{username}",
+            ),
+            (
+                r#"urls = ["ldaps://dc1"]
+                user_base_dn = "dc=x"
+                user_filter = "(uid=alice)""#,
+                "{username}",
+            ),
+            (
+                r#"urls = ["ldaps://dc1"]
+                user_dn_template = "uid={username}"
+                bind_password = "a"
+                bind_password_file = "/b""#,
+                "not both",
+            ),
+        ] {
+            let err = parse(&format!("[ldap]\n{toml}")).unwrap_err();
+            assert!(err.to_string().contains(error), "{toml}: {err}");
+        }
+        for toml in [
+            "urls = [\"ldap://dc1\"]\nstart_tls = true\nuser_dn_template = \"uid={username}\"",
+            "urls = [\"ldap://dc1\"]\nallow_insecure = true\nuser_dn_template = \"uid={username}\"",
+        ] {
+            parse(&format!("[ldap]\n{toml}")).unwrap();
+        }
     }
 }

@@ -25,7 +25,7 @@ Administrators manage users under *Users*: username, password, role, groups, dir
 - Setting a new password, or disabling a user, signs that user out of every browser. Disabling or deleting a user also ends their open remote desktop sessions ([Sessions that end by themselves](#sessions-that-end-by-themselves)). A disabled user cannot sign in, whichever way they try.
 - Everyone with a password can change it with *Change password* in the side menu; this signs them out everywhere too. Users without a password do not see the item.
 - Administrators cannot remove their own administrator role, disable themselves or delete their own account, and at least one enabled administrator always remains: a change that would leave none is refused.
-- With [single sign-on](#single-sign-on-openid-connect) configured, a user can be created without a password; such a user signs in only through the identity provider.
+- With [single sign-on](#single-sign-on-openid-connect) or a [directory](#directory-sign-in-ldap) configured, a user can be created without a password, or have theirs removed (*Remove password*); such a user signs in only through those.
 
 A login session lasts 12 hours (`[auth] session_ttl_hours`). The session cookie is `HttpOnly` and `SameSite=Strict`, and `Secure` when the browser reached the gateway over HTTPS.
 
@@ -294,6 +294,71 @@ How the flow is secured: the ID token's signature, issuer, audience, expiry, non
 - **Authentik.** Create an OAuth2/OpenID provider and an application. The issuer is `https://<host>/application/o/<application-slug>/`, including the trailing slash. The default `profile` scope mapping includes `groups` and `preferred_username`.
 - **Entra ID.** Register an application with a web redirect URI and a client secret. The issuer is `https://login.microsoftonline.com/<tenant-id>/v2.0`, and `preferred_username` is the user principal name (`user@domain`). For groups, add a groups claim under *Token configuration*. Entra sends group object ids unless the groups come from on-premises AD, so list those ids in `admin_groups` and `connection_manager_groups` (and expect them as group names with `sync_groups`).
 
+## Directory sign-in (LDAP)
+
+With an `[ldap]` section in `gateway.toml`, users of an LDAP directory (Active Directory, OpenLDAP, FreeIPA, …) sign in on the usual password form with their directory username and password. There is no extra button. Every key and its default is in the [configuration reference](deployment.md#ldap).
+
+```toml
+[ldap]
+urls = ["ldaps://dc1.example.com", "ldaps://dc2.example.com"]
+ca_file = "/etc/molcajete/directory-ca.pem"
+bind_dn = "molcajete@example.com"
+bind_password_file = "/run/secrets/ldap-bind-password"
+user_base_dn = "OU=Staff,DC=example,DC=com"
+user_filter = "(&(objectClass=user)(sAMAccountName={username}))"
+username_attribute = "sAMAccountName"
+id_attribute = "objectGUID"
+group_base_dn = "OU=Groups,DC=example,DC=com"
+group_filter = "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={dn}))"
+admin_groups = ["molcajete-admins"]
+```
+
+### Which password is checked
+
+- **Users with a password here** are checked here only, never against the directory. Keep a local administrator with a password: it still gets in when the directory is down.
+- **Users without a password here** (created from the directory, created by an administrator without a password, or not known yet) are checked against the directory.
+- To move an existing user to the directory, tick *Remove password* in their settings under *Users* (or send `"removePassword": true`). This signs them out; their next sign-in uses the directory and links them to their entry.
+- With `[oidc] password_login = false` the password form is gone, and with it directory sign-in.
+
+### How a sign-in works
+
+1. The gateway connects to the first of `urls` that answers. Connections are encrypted: `ldaps://`, or `ldap://` with `start_tls = true`. The directory's certificate must be valid for the host name in the URL and signed by a CA the system trusts or one in `ca_file`. Plain `ldap://` needs `allow_insecure = true`, and passwords then cross the network in clear.
+2. It finds the user's entry. With a search account (`bind_dn` and its password), it searches `user_base_dn` with `user_filter`, where `{username}` is the name typed (escaped, so that it cannot change the filter). Exactly one entry must match. Without a search account, `user_dn_template` gives the entry's DN directly, such as `uid={username},ou=people,dc=example,dc=org`.
+3. It reads the entry's groups: a search of `group_base_dn` with `group_filter`, where `{dn}` is the user's DN and `{username}` their name, done with the search account when there is one and as the user otherwise.
+4. It binds as the entry with the password typed: this is the actual check. An empty password is refused before anything is sent, because a bind with no password is an anonymous bind that directories accept.
+
+A user disabled, locked or expired in Active Directory cannot bind and is refused like a wrong password.
+
+### Users and groups
+
+The rules are those of [single sign-on](#users):
+
+- A user is created on their first sign-in, with the `user` role and no password (`auto_create_users = false` admits only users an administrator created first, matched by username).
+- The entry is linked to its user by `id_attribute` (`entryUUID` by default; `objectGUID` on Active Directory), so a renamed or moved entry keeps its account, and the molcajete username follows `username_attribute` when the new one is free.
+- `admin_groups`, `connection_manager_groups`, `sync_role`, `sync_groups`, `create_groups` and `group_prefix` apply the directory's groups, by the value of `group_name_attribute` (`cn`), as they apply the provider's groups ([Roles and groups from the provider](#roles-and-groups-from-the-provider)).
+- Changes are checked at each sign-in only. Someone removed or disabled in the directory cannot sign in again, but their open login session lasts until it expires (`[auth] session_ttl_hours`); disable them here too to end it at once.
+- [Two-step sign-in](#two-step-sign-in) and the [limits on failed sign-ins](#repeated-failed-sign-ins) apply as for local passwords. A directory that cannot be reached answers *The directory cannot be reached* (`503`) and is not counted as a failed sign-in.
+
+### Directory notes
+
+- **Active Directory.** `user_filter = "(&(objectClass=user)(sAMAccountName={username}))"`, `username_attribute = "sAMAccountName"`, `id_attribute = "objectGUID"`. The search account can be a user principal name (`molcajete@example.com`) and needs only read access. For nested groups use `group_filter = "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={dn}))"`, which finds the groups the user is in directly or through other groups. Domain controllers that require LDAP signing (and Samba by default) refuse simple binds over plain `ldap://`, and passwords would cross the network in clear anyway; use `ldaps://` (port 636) and the domain's CA in `ca_file`.
+- **OpenLDAP.** The defaults fit `inetOrgPerson` entries in `groupOfNames` groups. For `posixGroup` use `group_filter = "(memberUid={username})"`.
+- `docker/ldap/compose.yml` starts an OpenLDAP and a Samba Active Directory domain controller with test users and groups; `docker/ldap/gateway.openldap.toml` and `gateway.ad.toml` run a gateway against each on `http://localhost:18084`.
+
+### When directory sign-in fails
+
+The login page says *Incorrect username or password.*; the reason is in the audit log (`login.failure` with `source` `ldap`) and, for errors of the directory, in the gateway log as `directory sign-in failed`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `unknown_user`, `wrong_password` | No entry for the name, or the directory refused the password (also for a disabled or locked account). |
+| `not_allowed` | The password was right, but there is no user with that name here and `auto_create_users` is off. |
+| `username_taken` | The username belongs to a user linked to another directory entry. |
+| `disabled` | The user is disabled here. |
+| `invalid_username` | The directory's `username_attribute` is not a valid molcajete username. |
+| `directory_unavailable` | No URL answered, or TLS failed (an untrusted or wrong certificate). |
+| `directory_error` | The directory answered something else: the search account was refused, a search failed, or the entry has no `username_attribute` or `id_attribute`. |
+
 ## Session recordings
 
 The gateway can write every session of a connection to a file, whichever daemon serves it, stock guacd or molcajeted, or let the user of a session record parts of it from the session menu. Administrators play the recordings back in the browser, download them, or turn them into video with Guacamole's `guacenc`.
@@ -455,7 +520,7 @@ The gateway keeps a record of every administrative change and every sign-in in i
 
 | Action | When |
 | --- | --- |
-| `login.success`, `login.failure` | Password sign-in. With [two-step sign-in](#two-step-sign-in), `login.success` is recorded once the code is accepted and carries `secondFactor` (`totp` or `recovery_code`). Failures carry `reason`: `unknown_user`, `wrong_password`, `disabled`, `no_password` (a single sign-on account) or `wrong_code`. |
+| `login.success`, `login.failure` | Password sign-in. With [two-step sign-in](#two-step-sign-in), `login.success` is recorded once the code is accepted and carries `secondFactor` (`totp` or `recovery_code`). A [directory sign-in](#directory-sign-in-ldap) carries `source` `ldap` and its own [reasons](#when-directory-sign-in-fails). Failures carry `reason`: `unknown_user`, `wrong_password`, `disabled`, `no_password` (a single sign-on account) or `wrong_code`. |
 | `login.throttled` | Too many failed sign-ins: attempts are refused for a while ([Repeated failed sign-ins](#repeated-failed-sign-ins)). Recorded once when the lockout starts, with the username typed in that attempt, `reason` (`address`, `username`, or `code` for ten wrong codes in a row) and `retryAfterSecs`. |
 | `logout` | Signing out. Sessions that expire are not recorded. |
 | `user.password` | A user changed their own password. |
@@ -464,6 +529,7 @@ The gateway keeps a record of every administrative change and every sign-in in i
 | `mfa.reset` | Two-step sign-in turned off for a user by an administrator, or with `reset-mfa` (no actor, source `command line`). The target is the user. |
 | `oidc.login.success`, `oidc.login.failure` | Single sign-on. Failures carry the `reason` the browser sees (`expired`, `cancelled`, `not_allowed`, ...) and the `error` the gateway logged. |
 | `oidc.user.create`, `oidc.user.link`, `oidc.user.rename`, `oidc.user.groups`, `oidc.user.role` | What the provider changed at sign-in: a user created on their first sign-in or linked to their identity, renamed after the provider, groups or role set from the provider's groups. The actor is the user signing in. |
+| `ldap.user.create`, `ldap.user.link`, `ldap.user.rename`, `ldap.user.groups`, `ldap.user.role` | The same for [directory sign-in](#directory-sign-in-ldap); the link has `issuer` `ldap` and the entry's id as `subject`. |
 | `user.create`, `user.update`, `user.delete` | Users, including their role, disabled state, groups and grants. A password set by an administrator shows as a changed `password`. |
 | `group.create`, `group.update`, `group.delete` | Groups, including their role, members and grants. |
 | `connection.create`, `connection.update`, `connection.delete`, `connection.move` | Connections and their parameters and settings. A [stored credential](#stored-credentials) shows only as set, replaced (any value typed again, even the same one) or removed, never its value. |
