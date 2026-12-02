@@ -2031,6 +2031,18 @@ mod tests {
     }
 
     #[test]
+    fn video_frames_are_counted_apart_from_images() {
+        let (mut display, _log) = display_in(VideoMode::FullScreen, 640, 480);
+        display.put(0, 0, 640, 480, &noise(2, 640, 480));
+        let stats = display.flush(&mut Output::text());
+        assert_eq!(stats.images, 1);
+        assert_eq!(stats.video.count, 1);
+        assert_eq!(stats.video.bytes, stats.bytes);
+        assert_eq!(stats.png.count + stats.jpeg.count + stats.zstd.count, 0);
+        assert_eq!(stats.largest_image_pixels, 0);
+    }
+
+    #[test]
     fn full_screen_video_covers_the_display_from_the_first_frame() {
         let mut out = Output::text();
         let (mut display, log) = display_in(VideoMode::FullScreen, 1, 1);
