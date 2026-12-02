@@ -533,6 +533,18 @@ async fn passkeys_work_only_at_their_address() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    // A GET has no Origin: its Referer says where the page is, even when
+    // a proxy rewrote Host.
+    let status = app
+        .send(
+            Request::get("/api/auth/providers")
+                .header(header::HOST, "internal.test")
+                .header(header::REFERER, "https://other.test/#/connections")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(body_json(status).await["passkeys"], true);
     // Nowhere else at all.
     let elsewhere = app
         .send(

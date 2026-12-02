@@ -113,11 +113,18 @@ impl RelyingParties {
     }
 }
 
-/// The browser-visible origin of a request.
+/// The browser-visible origin of a request: its `Origin`, else the origin
+/// of its `Referer` (a `GET` has no `Origin`, and proxies on the way may
+/// rewrite `Host`), else its `Host`. It only chooses the relying party:
+/// the browser signs the origin it saw into each answer, which
+/// webauthn-rs checks.
 fn request_origin(headers: &HeaderMap) -> Option<String> {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     if let Some(origin) = text(header::ORIGIN.as_str()) {
         return Some(origin.trim_end_matches('/').to_owned());
+    }
+    if let Some(referer) = text(header::REFERER.as_str()).and_then(|r| Url::parse(r).ok()) {
+        return Some(referer.origin().ascii_serialization());
     }
     let host = text("x-forwarded-host")
         .and_then(|v| v.split(',').next())
