@@ -23,7 +23,7 @@ use molcajete_protocol::video::{VideoCodec, encode_frame};
 use molcajete_protocol::{InstructionBuilder, Status};
 use tracing::{debug, info, warn};
 
-use super::{Display, FlushStats, Rect, TILE};
+use super::{Display, FlushStats, FormatStats, Rect, TILE};
 use crate::io::Output;
 use crate::video::{EncoderConfig, VideoEncoder, VideoError};
 
@@ -892,6 +892,10 @@ impl Display {
             images: 1,
             bytes: framed.len(),
             pixels: rect.area(),
+            video: FormatStats {
+                count: 1,
+                bytes: framed.len(),
+            },
             ..FlushStats::default()
         }
     }
@@ -2024,6 +2028,18 @@ mod tests {
         display.flush(&mut out);
         display.sync(&mut out);
         (out.to_string(), log.lock().unwrap().len())
+    }
+
+    #[test]
+    fn video_frames_are_counted_apart_from_images() {
+        let (mut display, _log) = display_in(VideoMode::FullScreen, 640, 480);
+        display.put(0, 0, 640, 480, &noise(2, 640, 480));
+        let stats = display.flush(&mut Output::text());
+        assert_eq!(stats.images, 1);
+        assert_eq!(stats.video.count, 1);
+        assert_eq!(stats.video.bytes, stats.bytes);
+        assert_eq!(stats.png.count + stats.jpeg.count + stats.zstd.count, 0);
+        assert_eq!(stats.largest_image_pixels, 0);
     }
 
     #[test]

@@ -448,6 +448,15 @@ async fn send_frame(display: &mut Display, writer: &mut GuacWriter) -> std::io::
         fills = stats.fills,
         copies = stats.copies,
         bytes = stats.bytes,
+        png_images = stats.png.count,
+        png_bytes = stats.png.bytes,
+        jpeg_images = stats.jpeg.count,
+        jpeg_bytes = stats.jpeg.bytes,
+        zstd_images = stats.zstd.count,
+        zstd_bytes = stats.zstd.bytes,
+        video_frames = stats.video.count,
+        video_bytes = stats.video.bytes,
+        largest_image_px = stats.largest_image_pixels,
         lag_ms,
         "frame sent"
     );

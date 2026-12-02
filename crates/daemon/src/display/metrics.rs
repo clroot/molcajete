@@ -16,12 +16,22 @@ use tracing::info;
 use super::video::VideoMode;
 
 /// Image encodings timed separately.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ImageKind {
     Png,
     Jpeg,
     /// `molcajete_protocol::zimage`.
     Zstd,
+}
+
+impl ImageKind {
+    pub(super) fn mimetype(self) -> &'static str {
+        match self {
+            ImageKind::Png => "image/png",
+            ImageKind::Jpeg => "image/jpeg",
+            ImageKind::Zstd => molcajete_protocol::zimage::MIMETYPE,
+        }
+    }
 }
 
 /// Steps of [`super::Display::flush`].

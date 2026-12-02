@@ -857,6 +857,48 @@ fn zstd_images_go_to_clients_that_announce_them() {
 }
 
 #[test]
+fn flush_stats_count_images_per_format() {
+    let mut d = Display::new(
+        ImageFormats {
+            jpeg: true,
+            zstd: true,
+        },
+        false,
+    );
+    let mut c = Client::new();
+    let mut out = Output::text();
+    d.resize(800, 400, &mut out);
+    c.apply(&out);
+    flush_into(&mut d, &mut c);
+
+    // One frame with a window (zstd), a small photograph (PNG) and a large
+    // one (JPEG).
+    d.put(0, 0, 160, 60, &window_block(160, 60, 1));
+    d.put(0, 200, 96, 64, &photo_block(96, 64, 2));
+    d.put(384, 64, 320, 320, &photo_block(320, 320, 3));
+    let mut out = Output::text();
+    let stats = d.flush(&mut out);
+    let mut types = image_types(&out);
+    types.sort();
+    assert_eq!(types, ["image/jpeg", "image/png", zimage::MIMETYPE]);
+    let formats = [stats.png, stats.jpeg, stats.zstd];
+    assert!(formats.iter().all(|f| f.count == 1 && f.bytes > 0));
+    assert_eq!(formats.iter().map(|f| f.bytes).sum::<usize>(), stats.bytes);
+    assert_eq!(stats.video.count, 0);
+    assert_eq!(stats.largest_image_pixels, 320 * 320);
+
+    // The lossless refinement of the JPEG is one PNG.
+    d.heat.iter_mut().for_each(|h| *h = 0.0);
+    let stats = d.flush(&mut Output::text());
+    assert_eq!(
+        (stats.png.count, stats.jpeg.count, stats.zstd.count),
+        (1, 0, 0)
+    );
+    assert_eq!(stats.png.bytes, stats.bytes);
+    assert_eq!(stats.largest_image_pixels, 320 * 320);
+}
+
+#[test]
 fn photographs_and_transparency_stay_png() {
     let (mut d, mut c, _) = setup_for(320, 200, true);
     // A window with more than 256 colours is a zstd image (RGB).
