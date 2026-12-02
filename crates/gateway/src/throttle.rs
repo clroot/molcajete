@@ -55,6 +55,9 @@ pub enum Reason {
     Username,
     /// Every verification slot stayed busy.
     Busy,
+    /// Too many wrong TOTP codes in a row for the user (counted in the
+    /// database, so for every replica; see `mfa.rs`).
+    Code,
 }
 
 impl Reason {
@@ -63,6 +66,7 @@ impl Reason {
             Self::Address => "address",
             Self::Username => "username",
             Self::Busy => "busy",
+            Self::Code => "code",
         }
     }
 }
@@ -92,7 +96,7 @@ impl IntoResponse for Throttled {
             ),
             // The same answer for both, so that it does not tell whether
             // the username exists or is under attack.
-            Reason::Address | Reason::Username => (
+            Reason::Address | Reason::Username | Reason::Code => (
                 StatusCode::TOO_MANY_REQUESTS,
                 format!(
                     "Too many failed sign-ins. Try again in {}.",

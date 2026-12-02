@@ -65,11 +65,14 @@ pub struct User {
     /// `effective_role == Admin`, for clients from before roles.
     pub is_admin: bool,
     pub disabled: bool,
+    /// The user signs in with a TOTP code after their password.
+    pub totp_enabled: bool,
     pub created_at: i64,
     pub last_login_at: Option<i64>,
 }
 
-const USER_COLUMNS: &str = "user_id, username, role, disabled, created_at, last_login_at";
+const USER_COLUMNS: &str =
+    "user_id, username, role, disabled, totp_secret, created_at, last_login_at";
 
 impl User {
     /// The user in `row`, given the highest role of their groups.
@@ -83,6 +86,7 @@ impl User {
             effective_role,
             is_admin: effective_role == Role::Admin,
             disabled: row.try_get::<i64, _>("disabled")? != 0,
+            totp_enabled: row.try_get::<Option<String>, _>("totp_secret")?.is_some(),
             created_at: row.try_get("created_at")?,
             last_login_at: row.try_get("last_login_at")?,
         })

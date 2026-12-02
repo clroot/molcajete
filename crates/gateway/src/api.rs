@@ -19,6 +19,7 @@ use crate::db::{
     Access, ConnectionRecord, DbError, Folder, Group, GroupUpdate, NewUser, Principal, Recording,
     Role, Target, User, UserUpdate, attributes,
 };
+use crate::mfa;
 use crate::proxy::Client;
 use crate::recording;
 use crate::sessions;
@@ -178,6 +179,11 @@ pub async fn login(
         }
     };
 
+    // A user with two-step sign-in gets a code to enter instead of a
+    // session; the failure counters are cleared once the code is right.
+    if let Some(ask) = mfa::after_password(&state, &user, auth::is_https(&headers)).await? {
+        return Ok(ask);
+    }
     state.throttle.succeeded(&body.username, client.ip);
     let cookie = start_session(&state, &user, auth::is_https(&headers), None).await?;
     let entry = Entry::new(action::LOGIN_SUCCESS).by(&user).from(&address);
@@ -264,6 +270,12 @@ pub struct Me {
     /// Users created through single sign-on, or by an administrator without
     /// a password, have none.
     has_password: bool,
+}
+
+impl Me {
+    pub fn new(user: User, has_password: bool) -> Self {
+        Self { user, has_password }
+    }
 }
 
 pub async fn me(
@@ -1159,6 +1171,7 @@ fn group_snapshot(detail: &GroupDetail, names: &Names) -> Value {
     json!({
         "name": detail.group.name,
         "role": detail.group.role,
+        "mfaRequired": detail.group.mfa_required,
         "members": names.users(&detail.members),
         "connections": detail.connections,
         "folders": names.folders(&detail.folders),
@@ -1186,6 +1199,8 @@ pub async fn get_group(
 pub struct GroupRequest {
     name: Option<String>,
     role: Option<Role>,
+    /// Members must use two-step sign-in.
+    mfa_required: Option<bool>,
     /// Ids of the members; leaving it out keeps them.
     members: Option<Vec<String>>,
     /// Ids of the connections granted; leaving it out keeps them.
@@ -1225,6 +1240,13 @@ pub async fn create_group(
         .create_group(&name, body.role.unwrap_or_default())
         .await
         .map_err(group_name_taken)?;
+    if body.mfa_required == Some(true) {
+        let update = GroupUpdate {
+            mfa_required: Some(true),
+            ..Default::default()
+        };
+        state.db.update_group(&group.id, update).await?;
+    }
     if let Some(ids) = &body.members {
         state.db.set_group_members(&group.id, ids).await?;
     }
@@ -1264,6 +1286,7 @@ pub async fn update_group(
             GroupUpdate {
                 name: name.as_deref(),
                 role: body.role,
+                mfa_required: body.mfa_required,
             },
         )
         .await

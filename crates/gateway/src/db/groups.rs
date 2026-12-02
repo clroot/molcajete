@@ -13,11 +13,13 @@ pub struct Group {
     pub id: String,
     pub name: String,
     pub role: Role,
+    /// Members must use two-step sign-in (TOTP) for password sign-ins.
+    pub mfa_required: bool,
     pub member_count: i64,
     pub created_at: i64,
 }
 
-const GROUP_SELECT: &str = "SELECT g.group_id, g.name, g.role, g.created_at, \
+const GROUP_SELECT: &str = "SELECT g.group_id, g.name, g.role, g.mfa_required, g.created_at, \
      (SELECT COUNT(*) FROM molcajete_group_member m WHERE m.group_id = g.group_id) \
        AS member_count \
      FROM molcajete_group g";
@@ -28,6 +30,7 @@ impl Group {
             id: row.try_get("group_id")?,
             name: row.try_get("name")?,
             role: Role::from_db(&row.try_get::<String, _>("role")?),
+            mfa_required: row.try_get::<i64, _>("mfa_required")? != 0,
             member_count: row.try_get("member_count")?,
             created_at: row.try_get("created_at")?,
         })
@@ -39,6 +42,7 @@ impl Group {
 pub struct GroupUpdate<'a> {
     pub name: Option<&'a str>,
     pub role: Option<Role>,
+    pub mfa_required: Option<bool>,
 }
 
 impl Database {
@@ -97,10 +101,14 @@ impl Database {
         let admins = self.count_admins(&mut tx).await?;
         query!(
             self,
-            "UPDATE molcajete_group SET name = ?, role = ?, updated_at = ? WHERE group_id = ?"
+            "UPDATE molcajete_group SET name = ?, role = ?, mfa_required = ?, updated_at = ? \
+             WHERE group_id = ?"
         )
         .bind(update.name.unwrap_or(&current.name))
         .bind(update.role.unwrap_or(current.role).as_str())
+        .bind(i64::from(
+            update.mfa_required.unwrap_or(current.mfa_required),
+        ))
         .bind(now_millis())
         .bind(id)
         .execute(&mut *tx)

@@ -3,15 +3,17 @@
 //! The values of sensitive connection parameters ([`is_sensitive`]) are
 //! stored encrypted with AES-256-GCM under a key the database does not hold
 //! (`[secrets]` in the configuration). They are decrypted only to build the
-//! guacd handshake; the API never returns them.
+//! guacd handshake; the API never returns them. Users' TOTP secrets
+//! ([`crate::totp`]) are stored the same way, and decrypted only to check a
+//! code.
 //!
 //! A stored value looks like `enc:v1:<key id>:<base64 of nonce, ciphertext
 //! and tag>`. `v1` names the format (AES-256-GCM with a random 96-bit nonce);
 //! the key id is derived from the key, so a gateway that knows several keys
 //! (during rotation) picks the right one and one that has the wrong key says
 //! so instead of sending garbage to guacd. The connection id and parameter
-//! name are authenticated with the value, so an encrypted value copied to
-//! another row does not decrypt.
+//! name (or the user id) are authenticated with the value, so an encrypted
+//! value copied to another row does not decrypt.
 //!
 //! AES-256-GCM rather than XChaCha20-Poly1305: it is the common choice that
 //! auditors expect, CPUs accelerate it, and the RustCrypto implementation
@@ -142,6 +144,14 @@ fn associated_data(connection_id: &str, name: &str) -> Vec<u8> {
     aad
 }
 
+/// What a user's TOTP secret is authenticated with: a value copied to
+/// another user, or into a connection parameter, does not decrypt.
+fn user_associated_data(user_id: &str) -> Vec<u8> {
+    let mut aad = b"molcajete user totp secret\0".to_vec();
+    aad.extend_from_slice(user_id.as_bytes());
+    aad
+}
+
 /// Whether a stored value is an encrypted one (as opposed to a plain value
 /// stored before encryption, or by an older gateway).
 pub fn is_sealed(value: &str) -> bool {
@@ -199,9 +209,32 @@ impl SecretKeys {
     /// Encrypts the value of parameter `name` of connection `connection_id`
     /// with the current key.
     pub fn seal(&self, connection_id: &str, name: &str, plaintext: &str) -> String {
+        self.seal_with(&associated_data(connection_id, name), plaintext)
+    }
+
+    /// Decrypts a value made by [`SecretKeys::seal`] for the same row.
+    pub fn open(
+        &self,
+        connection_id: &str,
+        name: &str,
+        sealed: &str,
+    ) -> Result<String, SecretError> {
+        self.open_with(&associated_data(connection_id, name), sealed)
+    }
+
+    /// Encrypts the TOTP secret of user `user_id` with the current key.
+    pub fn seal_user(&self, user_id: &str, plaintext: &str) -> String {
+        self.seal_with(&user_associated_data(user_id), plaintext)
+    }
+
+    /// Decrypts a value made by [`SecretKeys::seal_user`] for the same user.
+    pub fn open_user(&self, user_id: &str, sealed: &str) -> Result<String, SecretError> {
+        self.open_with(&user_associated_data(user_id), sealed)
+    }
+
+    fn seal_with(&self, aad: &[u8], plaintext: &str) -> String {
         let mut nonce = [0u8; NONCE_LEN];
         rand::rng().fill_bytes(&mut nonce);
-        let aad = associated_data(connection_id, name);
         let ciphertext = self
             .current
             .cipher
@@ -209,7 +242,7 @@ impl SecretKeys {
                 &Nonce::from(nonce),
                 Payload {
                     msg: plaintext.as_bytes(),
-                    aad: &aad,
+                    aad,
                 },
             )
             .expect("AES-GCM encrypts any value this size");
@@ -222,13 +255,7 @@ impl SecretKeys {
         )
     }
 
-    /// Decrypts a value made by [`SecretKeys::seal`] for the same row.
-    pub fn open(
-        &self,
-        connection_id: &str,
-        name: &str,
-        sealed: &str,
-    ) -> Result<String, SecretError> {
+    fn open_with(&self, aad: &[u8], sealed: &str) -> Result<String, SecretError> {
         let (key_id, data) = parse(sealed).ok_or(SecretError::Malformed)?;
         let key = self.key(key_id).ok_or_else(|| SecretError::UnknownKey {
             key_id: key_id.to_owned(),
@@ -241,14 +268,13 @@ impl SecretKeys {
         }
         let (nonce, ciphertext) = data.split_at(NONCE_LEN);
         let nonce: [u8; NONCE_LEN] = nonce.try_into().expect("split at the nonce length");
-        let aad = associated_data(connection_id, name);
         let plaintext = key
             .cipher
             .decrypt(
                 &Nonce::from(nonce),
                 Payload {
                     msg: ciphertext,
-                    aad: &aad,
+                    aad,
                 },
             )
             .map_err(|_| SecretError::Undecryptable {
