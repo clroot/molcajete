@@ -1070,4 +1070,73 @@ mod tests {
         .unwrap();
         assert!(both.validate().is_err());
     }
+
+    #[test]
+    fn ldap_needs_tls_and_a_way_to_find_users() {
+        let parse = |toml: &str| -> anyhow::Result<Config> {
+            let config: Config = toml::from_str(toml)?;
+            config.validate()?;
+            Ok(config)
+        };
+        let ok = parse(
+            r#"
+            [ldap]
+            urls = ["ldaps://dc1.example"]
+            bind_dn = "cn=molcajete"
+            bind_password = "x"
+            user_base_dn = "dc=example"
+            "#,
+        )
+        .unwrap();
+        let ldap = ok.ldap.unwrap();
+        assert_eq!(ldap.user_filter, "(uid={username})");
+        assert_eq!(ldap.id_attribute, "entryUUID");
+        assert!(ldap.auto_create_users && ldap.sync_role && !ldap.sync_groups);
+
+        for (toml, error) in [
+            (
+                r#"urls = ["ldap://dc1"]
+                user_dn_template = "uid={username}""#,
+                "in clear",
+            ),
+            (
+                r#"urls = ["http://dc1"]
+                user_dn_template = "uid={username}""#,
+                "not an ldap",
+            ),
+            (
+                r#"urls = []
+                user_dn_template = "uid={username}""#,
+                "at least one",
+            ),
+            (r#"urls = ["ldaps://dc1"]"#, "user_base_dn"),
+            (
+                r#"urls = ["ldaps://dc1"]
+                user_dn_template = "uid=alice""#,
+                "{username}",
+            ),
+            (
+                r#"urls = ["ldaps://dc1"]
+                user_base_dn = "dc=x"
+                user_filter = "(uid=alice)""#,
+                "{username}",
+            ),
+            (
+                r#"urls = ["ldaps://dc1"]
+                user_dn_template = "uid={username}"
+                bind_password = "a"
+                bind_password_file = "/b""#,
+                "not both",
+            ),
+        ] {
+            let err = parse(&format!("[ldap]\n{toml}")).unwrap_err();
+            assert!(err.to_string().contains(error), "{toml}: {err}");
+        }
+        for toml in [
+            "urls = [\"ldap://dc1\"]\nstart_tls = true\nuser_dn_template = \"uid={username}\"",
+            "urls = [\"ldap://dc1\"]\nallow_insecure = true\nuser_dn_template = \"uid={username}\"",
+        ] {
+            parse(&format!("[ldap]\n{toml}")).unwrap();
+        }
+    }
 }

@@ -541,6 +541,8 @@ mod tests {
 
     /// IronRDP's web client and the RDP relay (src/tests/ironrdp.rs).
     mod ironrdp;
+    /// LDAP sign-in (src/tests/ldap.rs).
+    mod ldap;
     /// Live sessions and the connection history (src/tests/live_sessions.rs).
     mod live_sessions;
     /// Two-step sign-in with TOTP (src/tests/mfa.rs).

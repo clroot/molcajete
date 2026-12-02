@@ -490,3 +490,45 @@ pub mod fake {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guids_read_as_active_directory_writes_them() {
+        // objectGUID bytes of {0102 0304-0506-0708-090a-0b0c0d0e0f10}.
+        let bytes = [4, 3, 2, 1, 6, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15, 16];
+        assert_eq!(guid_string(&bytes), "01020304-0506-0708-090a-0b0c0d0e0f10");
+    }
+
+    #[test]
+    fn names_are_escaped_into_filters() {
+        assert_eq!(
+            group_filter("(member={dn})", "uid=a*b (c),ou=people", "a*b (c)"),
+            r"(member=uid=a\2ab \28c\29,ou=people)"
+        );
+        assert_eq!(
+            group_filter("(memberUid={username})", "uid=x", r"x)(uid=*"),
+            r"(memberUid=x\29\28uid=\2a)"
+        );
+    }
+
+    #[test]
+    fn attributes_are_read_whatever_their_case() {
+        let entry = SearchEntry {
+            dn: "cn=x".into(),
+            attrs: [("sAMAccountName".to_owned(), vec!["alice".to_owned()])].into(),
+            bin_attrs: [("objectGUID".to_owned(), vec![vec![0u8; 16]])].into(),
+        };
+        assert_eq!(
+            text_attribute(&entry, "samaccountname").as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            id_attribute(&entry, "objectguid").as_deref(),
+            Some("00000000-0000-0000-0000-000000000000")
+        );
+        assert_eq!(text_attribute(&entry, "uid"), None);
+    }
+}
