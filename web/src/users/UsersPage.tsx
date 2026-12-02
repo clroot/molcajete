@@ -57,6 +57,12 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
       },
     },
     {
+      key: 'totpEnabled',
+      header: 'Two-step sign-in',
+      width: pixel(160),
+      renderCell: u => (u.totpEnabled ? <Text>On</Text> : <Text color="secondary">Off</Text>),
+    },
+    {
       key: 'lastLoginAt',
       header: 'Last sign-in',
       width: pixel(180),
@@ -112,6 +118,7 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
           showToast({body: `Saved ${saved.username}.`});
           users.reload();
         }}
+        onTotpReset={users.reload}
       />
 
       <ConfirmDeleteDialog

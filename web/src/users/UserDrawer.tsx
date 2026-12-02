@@ -11,6 +11,8 @@ type Props = {
   currentUserId: string;
   onClose: () => void;
   onSaved: (user: UserDetail) => void;
+  /** A user's two-step sign-in was reset. */
+  onTotpReset: () => void;
 };
 
 const NEW_USER: UserFormValues = {
@@ -24,10 +26,10 @@ const NEW_USER: UserFormValues = {
 
 export type Choices = {connections: ConnectionSummary[]; folders: Folder[]; groups: Group[]};
 
-type Loaded = {values: UserFormValues; choices: Choices};
+type Loaded = {values: UserFormValues; choices: Choices; totpEnabled: boolean};
 
 /** Creates a user, or edits one; the form mounts once its data has loaded. */
-export default function UserDrawer({state, currentUserId, onClose, onSaved}: Props) {
+export default function UserDrawer({state, currentUserId, onClose, onSaved, onTotpReset}: Props) {
   const userId = state.mode === 'edit' ? state.id : null;
   return (
     <FormDrawer isOpen={state.mode !== 'closed'} title="User" width={480} onClose={onClose}>
@@ -38,6 +40,7 @@ export default function UserDrawer({state, currentUserId, onClose, onSaved}: Pro
           isSelf={userId === currentUserId}
           onClose={onClose}
           onSaved={onSaved}
+          onTotpReset={onTotpReset}
         />
       )}
     </FormDrawer>
@@ -50,9 +53,10 @@ type LoadedUserFormProps = {
   isSelf: boolean;
   onClose: () => void;
   onSaved: (user: UserDetail) => void;
+  onTotpReset: () => void;
 };
 
-function LoadedUserForm({userId, isSelf, onClose, onSaved}: LoadedUserFormProps) {
+function LoadedUserForm({userId, isSelf, onClose, onSaved, onTotpReset}: LoadedUserFormProps) {
   const load = useCallback(async (): Promise<Loaded> => {
     const [user, connections, folders, groups] = await Promise.all([
       userId === null ? null : api.user(userId),
@@ -70,7 +74,7 @@ function LoadedUserForm({userId, isSelf, onClose, onSaved}: LoadedUserFormProps)
           folders: user.folders,
         }
       : NEW_USER;
-    return {values, choices: {connections, folders, groups}};
+    return {values, choices: {connections, folders, groups}, totpEnabled: user?.totpEnabled ?? false};
   }, [userId]);
   const data = useApiData(load);
   const title = userId === null ? 'New user' : 'Edit user';
@@ -91,8 +95,10 @@ function LoadedUserForm({userId, isSelf, onClose, onSaved}: LoadedUserFormProps)
       initial={data.data.values}
       choices={data.data.choices}
       isSelf={isSelf}
+      totpEnabled={data.data.totpEnabled}
       onClose={onClose}
       onSaved={onSaved}
+      onTotpReset={onTotpReset}
     />
   );
 }

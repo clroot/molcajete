@@ -34,6 +34,12 @@ export default function GroupsPage() {
       renderCell: g => <Text>{g.memberCount}</Text>,
     },
     {
+      key: 'mfaRequired',
+      header: 'Two-step sign-in',
+      width: pixel(160),
+      renderCell: g => (g.mfaRequired ? <Text>Required</Text> : <Text color="secondary">Optional</Text>),
+    },
+    {
       key: 'actions',
       header: 'Actions',
       align: 'end',

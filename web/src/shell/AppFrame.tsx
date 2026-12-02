@@ -14,12 +14,14 @@ import {
   SignalIcon,
   ClockIcon,
   CommandLineIcon,
+  ShieldCheckIcon,
 } from '@heroicons/react/24/outline';
 import {api, type Me} from '../api';
 import {useApiData} from '../useApiData';
 import {href, type Route} from '../route';
 import Logo from './Logo';
 import ChangePasswordDialog from '../auth/ChangePasswordDialog';
+import TwoStepDialog from '../auth/TwoStepDialog';
 
 type Props = {
   user: Me;
@@ -30,6 +32,7 @@ type Props = {
 
 export default function AppFrame({user, route, onSignOut, children}: Props) {
   const [isPasswordOpen, setIsPasswordOpen] = useState(false);
+  const [isTwoStepOpen, setIsTwoStepOpen] = useState(false);
   const settings = useApiData(api.settings);
   // Users see the recordings they made from the session menu, while the gateway records.
   const hasOwnRecordings = !user.isAdmin && settings.status === 'ready' && settings.data.recordings;
@@ -55,6 +58,14 @@ export default function AppFrame({user, route, onSignOut, children}: Props) {
               />
               {user.hasPassword && (
                 <SideNavItem label="Change password" icon={KeyIcon} onClick={() => setIsPasswordOpen(true)} />
+              )}
+              {/* Single sign-on leaves the second step to the identity provider. */}
+              {user.hasPassword && (
+                <SideNavItem
+                  label="Two-step sign-in"
+                  icon={ShieldCheckIcon}
+                  onClick={() => setIsTwoStepOpen(true)}
+                />
               )}
               <SideNavItem label="Sign out" icon={ArrowRightStartOnRectangleIcon} onClick={onSignOut} />
             </SideNavSection>
@@ -119,6 +130,7 @@ export default function AppFrame({user, route, onSignOut, children}: Props) {
       }>
       {children}
       <ChangePasswordDialog isOpen={isPasswordOpen} onOpenChange={setIsPasswordOpen} onChanged={onSignOut} />
+      <TwoStepDialog isOpen={isTwoStepOpen} onOpenChange={setIsTwoStepOpen} username={user.username} />
     </AppShell>
   );
 }
