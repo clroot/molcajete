@@ -280,7 +280,7 @@ pub async fn verify_login(
 ) -> ApiResult<Response> {
     let token_hash = pending_hash(&headers)?;
     let user = pending_user(&state, &token_hash, true).await?;
-    if let Err(throttled) = state.throttle.check(&user.username, client.ip) {
+    if let Err(throttled) = state.throttle.check(&user.username, client.ip).await {
         return Ok(throttle::refuse(&state, &user.username, &address, throttled).await);
     }
     let totp = state.db.totp(&user.id).await?;
@@ -290,7 +290,7 @@ pub async fn verify_login(
     let accepted = match check_code(&state, &user, &totp, &body.code).await? {
         Ok(accepted) => accepted,
         Err(lockout) => {
-            state.throttle.failed(&user.username, client.ip);
+            state.throttle.failed(&user.username, client.ip).await;
             let entry = Entry::new(action::LOGIN_FAILURE)
                 .by(&user)
                 .from(&address)
@@ -332,7 +332,7 @@ pub(crate) async fn finish_sign_in(
     secure: bool,
 ) -> ApiResult<AppendHeaders<[(header::HeaderName, HeaderValue); 2]>> {
     state.db.delete_mfa_login(token_hash).await?;
-    state.throttle.succeeded(&user.username, client.ip);
+    state.throttle.succeeded(&user.username, client.ip).await;
     let session = api::start_session(state, user, secure, None).await?;
     let entry = Entry::new(action::LOGIN_SUCCESS)
         .by(user)

@@ -53,6 +53,11 @@ pub mod action {
     /// wrong codes in a row for the user). Once per lockout; the actor is
     /// the name typed in the attempt that started it.
     pub const LOGIN_THROTTLED: &str = "login.throttled";
+    /// Failed sign-ins forgotten so that they can sign in at once
+    /// (`kind` `username`, `address` or `all`, `key`, `failures`): an
+    /// administrator, or `molcajete-gateway clear-throttle` (source
+    /// `command line`).
+    pub const LOGIN_UNLOCK: &str = "login.unlock";
     /// Signed out.
     pub const LOGOUT: &str = "logout";
     /// Changed their own password.
@@ -188,6 +193,7 @@ pub mod action {
         LOGIN_SUCCESS,
         LOGIN_FAILURE,
         LOGIN_THROTTLED,
+        LOGIN_UNLOCK,
         LOGOUT,
         USER_PASSWORD,
         MFA_ENABLE,
