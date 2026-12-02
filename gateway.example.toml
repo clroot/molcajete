@@ -32,6 +32,22 @@ port = 4822
 # max_age_days = 90                             # 0 keeps recordings forever
 # max_total_size = "200 GiB"                    # the oldest go first; 0 = no limit
 
+# Sign-in against an LDAP directory or Active Directory (docs/administration.md,
+# "Directory sign-in (LDAP)"): users without a password here are checked
+# against it. Active Directory example; see docs/deployment.md, "[ldap]".
+# [ldap]
+# urls = ["ldaps://dc1.example.com"]
+# ca_file = "/etc/molcajete/directory-ca.pem"   # private CA of the directory
+# bind_dn = "molcajete@example.com"             # read-only search account
+# bind_password_file = "/run/secrets/ldap-bind-password"
+# user_base_dn = "OU=Staff,DC=example,DC=com"
+# user_filter = "(&(objectClass=user)(sAMAccountName={username}))"
+# username_attribute = "sAMAccountName"
+# id_attribute = "objectGUID"
+# group_base_dn = "OU=Groups,DC=example,DC=com"
+# group_filter = "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={dn}))"
+# admin_groups = ["molcajete-admins"]
+
 # Two-step sign-in with an authenticator app (docs/administration.md,
 # "Two-step sign-in"). Users can turn it on for themselves; `required` makes
 # everyone set it up at their next password sign-in. Groups can require it

@@ -13,7 +13,7 @@ written in Rust and compiled to WebAssembly.
 |---|---|---|
 | `molcajete-protocol` | protocol code in libguac / guacamole-common / guacamole-common-js | complete: streaming parser, encoder, typed instructions, video framing |
 | `molcajete-client` (wasm) | `guacamole-common-js` (`Guacamole.Client`, `Display`, `Keyboard`, `Mouse`, …) | WebGL2 renderer, WebCodecs video, input, clipboard, audio, recording playback |
-| `molcajete-gateway` | the Guacamole web application (`guacamole-common`, JDBC authentication, session recording) | WebSocket tunnel, web UI, users, groups, connections and grants in PostgreSQL, MySQL or SQLite, single sign-on, two-step sign-in (TOTP), session recordings, active sessions and connection history, audit log, API tokens and one-time session links |
+| `molcajete-gateway` | the Guacamole web application (`guacamole-common`, JDBC authentication, session recording) | WebSocket tunnel, web UI, users, groups, connections and grants in PostgreSQL, MySQL or SQLite, single sign-on, LDAP and Active Directory sign-in, two-step sign-in (TOTP), session recordings, active sessions and connection history, audit log, API tokens and one-time session links |
 | `molcajete-daemon` (`molcajeted`) | `guacd` + libguac + protocol plugins | VNC, SSH, RDP (incl. audio); video mode (AV1/H.265/H.264) for busy areas |
 
 The gateway is wire-compatible with the stock `guacd`, and accepts the same
@@ -99,6 +99,9 @@ Worker**, rendering into an `OffscreenCanvas` with WebGL2:
 - **Single sign-on** through any OpenID Connect provider (Keycloak,
   Authentik, Entra ID, …), with roles and group memberships that can follow
   the provider's groups.
+- **Directory sign-in** against Active Directory or another LDAP directory,
+  with roles and group memberships from the directory's groups (nested
+  groups on Active Directory).
 - **Two-step sign-in** with an authenticator app (TOTP) and recovery
   codes, chosen by each user or required for everyone or for chosen groups.
 - **Session recordings** in Guacamole's format, for stock guacd and
@@ -267,6 +270,14 @@ scripts/build-web.sh                         # then: renderer pixel, keyboard/IM
 (cd tests/browser && node video.test.mjs)    # video decoding (needs ffmpeg with libx264/libsvtav1)
 (cd tests/browser && node files.e2e.mjs)     # file transfer against a running gateway (see the file)
 scripts/fuzz.sh 60                           # each fuzz target for 60 s (needs nightly and cargo-fuzz)
+```
+
+The LDAP client runs against real directories when they are up:
+
+```sh
+docker compose -f docker/ldap/compose.yml up -d --build   # OpenLDAP and Samba AD
+MOLCAJETE_TEST_OPENLDAP=$PWD/docker/ldap MOLCAJETE_TEST_AD=$PWD/docker/ldap \
+  cargo test -p molcajete-gateway tests::ldap
 ```
 
 The fuzz targets in `fuzz/` feed arbitrary bytes to every parser that reads

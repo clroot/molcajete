@@ -149,7 +149,7 @@ What differs from Linux:
 
 ### From source
 
-For development, `cargo run -p molcajete-gateway -- --config gateway.toml` and `cargo run -p molcajete-daemon -- -l 4823` run both processes from the checkout; the README's quick start builds the web client first. `docker/compose.yml` starts test targets (stock guacd, VNC, SSH, xrdp) that `gateway.example.toml` points at, and `docker/keycloak/` a Keycloak test realm with a matching `gateway.keycloak.toml`.
+For development, `cargo run -p molcajete-gateway -- --config gateway.toml` and `cargo run -p molcajete-daemon -- -l 4823` run both processes from the checkout; the README's quick start builds the web client first. `docker/compose.yml` starts test targets (stock guacd, VNC, SSH, xrdp) that `gateway.example.toml` points at, and `docker/keycloak/` a Keycloak test realm with a matching `gateway.keycloak.toml`, and `docker/ldap/` an OpenLDAP and a Samba Active Directory with `gateway.openldap.toml` and `gateway.ad.toml`.
 
 ## Reverse proxy
 
@@ -386,6 +386,47 @@ post_logout_redirect_url = "https://molcajete.example.com/"
 | `post_logout_redirect_url` | none | Where the provider sends the browser after signing out there; register it with the provider. |
 
 Discovery happens at the first sign-in, not at startup, so a provider that is down does not stop the gateway. Sign-ins in progress are kept in the database, so several gateway replicas that share a database can share them. Cookies set during single sign-on are `Secure` when `redirect_url` is HTTPS.
+
+### `[ldap]`
+
+Password sign-in against an LDAP directory (Active Directory, OpenLDAP, …): users without a password here are checked against it. Which users are checked where, how a sign-in works and notes for Active Directory are in [administration.md](administration.md#directory-sign-in-ldap).
+
+```toml
+[ldap]
+urls = ["ldaps://dc1.example.com"]
+ca_file = "/etc/molcajete/directory-ca.pem"
+bind_dn = "molcajete@example.com"
+bind_password_file = "/run/secrets/ldap-bind-password"
+user_base_dn = "OU=Staff,DC=example,DC=com"
+user_filter = "(&(objectClass=user)(sAMAccountName={username}))"
+username_attribute = "sAMAccountName"
+id_attribute = "objectGUID"
+group_base_dn = "OU=Groups,DC=example,DC=com"
+group_filter = "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={dn}))"
+admin_groups = ["molcajete-admins"]
+```
+
+| Key | Default | |
+| --- | --- | --- |
+| `urls` | required | `ldaps://` or `ldap://` URLs, tried in order when one cannot be reached. |
+| `start_tls` | `false` | Upgrade `ldap://` connections with StartTLS. |
+| `ca_file` | none | PEM file of CA certificates trusted besides the system's, for a directory with a private CA. The certificate must also be valid for the URL's host name. |
+| `allow_insecure` | `false` | Allow `ldap://` without StartTLS. Passwords then cross the network in clear; the gateway refuses to start without it and warns with it. |
+| `timeout_secs` | `10` | For connecting and for each request, 1–300. |
+| `bind_dn` | none | The search account, which only needs to read users and groups. Without it, set `user_dn_template`. |
+| `bind_password` | none | Its password. |
+| `bind_password_file` | none | Reads it from a file (trailing newlines removed). Set this or `bind_password`, not both. `MOLCAJETE_LDAP_BIND_PASSWORD` wins over both. |
+| `user_base_dn` | none | Where users are searched for, with the search account. |
+| `user_filter` | `(uid={username})` | Must contain `{username}`, the name typed, escaped. |
+| `user_dn_template` | none | Without a search account: the user's DN, with `{username}` (escaped), such as `uid={username},ou=people,dc=example,dc=org`. Groups are then read as the user. |
+| `username_attribute` | `uid` | Gives the molcajete username (`sAMAccountName` on Active Directory). |
+| `id_attribute` | `entryUUID` | An id that does not change when the entry is renamed or moved (`objectGUID` on Active Directory). |
+| `group_base_dn` | none | Where groups are searched for; without it, users have no groups. |
+| `group_filter` | `(member={dn})` | `{dn}` is the user's DN and `{username}` their username, both escaped. |
+| `group_name_attribute` | `cn` | The group names that `admin_groups`, `sync_groups` and the others see. |
+| `auto_create_users`, `admin_groups`, `connection_manager_groups`, `sync_role`, `sync_groups`, `create_groups`, `group_prefix` | as in [`[oidc]`](#oidc) | Applied to the directory's groups at every sign-in. |
+
+The gateway does not connect at startup, so a directory that is down does not stop it; each sign-in opens its own connection.
 
 ### `[recordings]`
 
