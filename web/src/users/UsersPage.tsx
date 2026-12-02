@@ -15,6 +15,7 @@ import AsyncContent from '../shell/AsyncContent';
 import ConfirmDeleteDialog from '../shell/ConfirmDeleteDialog';
 import {CLOSED, CREATE, edit, type DrawerState} from '../shell/drawerState';
 import UserDrawer from './UserDrawer';
+import LockoutsDialog from './LockoutsDialog';
 import RoleBadge from '../access/RoleBadge';
 import {hasTwoStep} from '../auth/mfa';
 
@@ -22,6 +23,7 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
   const users = useApiData(api.users);
   const [drawer, setDrawer] = useState<DrawerState>(CLOSED);
   const [deleting, setDeleting] = useState<User | null>(null);
+  const [isShowingLockouts, setIsShowingLockouts] = useState(false);
   const showToast = useToast();
   const isCurrentUser = (u: User) => u.id === currentUser.id;
 
@@ -99,12 +101,15 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
     <PageFrame
       title="Users"
       action={
-        <Button
-          label="New user"
-          variant="primary"
-          icon={<PlusIcon width={16} height={16} />}
-          onClick={() => setDrawer(CREATE)}
-        />
+        <HStack gap={3} vAlign="center" wrap="wrap">
+          <Button label="Sign-in lockouts" onClick={() => setIsShowingLockouts(true)} />
+          <Button
+            label="New user"
+            variant="primary"
+            icon={<PlusIcon width={16} height={16} />}
+            onClick={() => setDrawer(CREATE)}
+          />
+        </HStack>
       }>
       <AsyncContent data={users} errorTitle="Could not load users">
         {list => <Table data={list} columns={columns} idKey="id" hasHover />}
@@ -121,6 +126,8 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
         }}
         onTwoStepChange={users.reload}
       />
+
+      <LockoutsDialog isOpen={isShowingLockouts} onClose={() => setIsShowingLockouts(false)} />
 
       <ConfirmDeleteDialog
         target={deleting}

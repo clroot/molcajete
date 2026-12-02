@@ -16,6 +16,7 @@ import {MIN_PASSWORD_LENGTH, PASSWORD_RULE, isPasswordTooShort} from '../auth/pa
 import {ROLES, roleLabel} from '../access/roles';
 import GrantFields from '../access/GrantFields';
 import TwoStepSection from './TwoStepSection';
+import UnlockSignInSection from './UnlockSignInSection';
 import type {Choices} from './UserDrawer';
 
 const FORM_ID = 'user-form';
@@ -206,6 +207,8 @@ export default function UserFormView({
                 totpEnabled={totpEnabled}
                 onChange={onTwoStepChange}
               />
+              <Divider />
+              <UnlockSignInSection username={initial.username} />
             </>
           )}
 

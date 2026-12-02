@@ -322,6 +322,28 @@ export type AddedPasskey = {passkey: Passkey; recoveryCodes: string[]};
 /** One-time codes for when the authenticator app is not at hand; shown once. */
 export type RecoveryCodes = {recoveryCodes: string[]};
 
+/** A username or an address locked out after too many failed sign-ins. */
+export type Lockout = {
+  kind: 'address' | 'username';
+  /** The username, or the client address. */
+  key: string;
+  /** When the lockout ends, in Unix milliseconds. */
+  until: number;
+};
+
+/** The lockouts in force (`/api/throttle`, administrators). */
+export type Lockouts = {
+  /**
+   * The gateway's servers share failed sign-ins. When false, only the
+   * lockouts of the server that answered are listed.
+   */
+  shared: boolean;
+  lockouts: Lockout[];
+};
+
+/** Whose failed sign-ins to forget. */
+export type UnlockTarget = {username: string} | {address: string} | {all: true};
+
 /** Where single sign-on starts; a page navigation, not a fetch. */
 export const OIDC_LOGIN_URL = 'api/auth/oidc/login';
 
@@ -454,6 +476,10 @@ export const api = {
   userPasskeys: (userId: string) => request<Passkey[]>('GET', `users/${id(userId)}/passkeys`),
   removeUserPasskey: (userId: string, passkeyId: string) =>
     request<void>('DELETE', `users/${id(userId)}/passkeys/${id(passkeyId)}`),
+
+  lockouts: () => request<Lockouts>('GET', 'throttle'),
+  /** Forgets failed sign-ins, which ends the lockouts they caused; `failures` is how many were forgotten. */
+  unlock: (target: UnlockTarget) => request<{failures: number}>('POST', 'throttle/clear', target),
 
   groups: () => request<Group[]>('GET', 'groups'),
   group: (groupId: string) => request<GroupDetail>('GET', `groups/${id(groupId)}`),
