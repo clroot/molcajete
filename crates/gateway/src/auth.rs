@@ -11,6 +11,7 @@
 //! token's owner from the request then.
 
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use argon2::Argon2;
@@ -167,7 +168,18 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
         .any(|host| host.trim().eq_ignore_ascii_case(origin_host))
 }
 
-pub async fn user_from_headers(state: &AppState, headers: &HeaderMap) -> Result<User, ApiError> {
+/// The user an authenticating proxy names ([`crate::header_auth`]), when
+/// the request comes from one; otherwise the user of the session cookie.
+pub async fn user_from_headers(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Result<User, ApiError> {
+    if let Some(header_auth) = &state.header_auth
+        && let Some(user) = header_auth.user(state, headers, peer).await
+    {
+        return user;
+    }
     let token = session_token(headers).ok_or_else(ApiError::unauthorized)?;
     match state.db.session_user(&token_hash(token)).await {
         Ok(user) => Ok(user),
@@ -177,11 +189,33 @@ pub async fn user_from_headers(state: &AppState, headers: &HeaderMap) -> Result<
 }
 
 /// The owner of the request's API token (see [`crate::tokens`]), otherwise
-/// the user of the session cookie.
+/// the user the proxy names or the user of the session cookie.
 async fn user_from_parts(state: &AppState, parts: &Parts) -> Result<User, ApiError> {
     match parts.extensions.get::<TokenAuth>() {
         Some(auth) => Ok(auth.user.clone()),
-        None => user_from_headers(state, &parts.headers).await,
+        None => user_from_headers(state, &parts.headers, peer(parts)).await,
+    }
+}
+
+/// The request's TCP peer.
+pub fn peer(parts: &Parts) -> Option<SocketAddr> {
+    parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|info| info.0)
+}
+
+/// The request's TCP peer, `None` without one (as in tests).
+pub struct Peer(pub Option<SocketAddr>);
+
+impl FromRequestParts<Arc<AppState>> for Peer {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(peer(parts)))
     }
 }
 

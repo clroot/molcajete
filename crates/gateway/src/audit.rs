@@ -95,6 +95,14 @@ pub mod action {
     pub const LDAP_USER_RENAME: &str = "ldap.user.rename";
     pub const LDAP_USER_GROUPS: &str = "ldap.user.groups";
     pub const LDAP_USER_ROLE: &str = "ldap.user.role";
+    /// The same for users named by an authenticating proxy
+    /// (`[header_auth]`), with `issuer` `header` and the username as
+    /// `subject`.
+    pub const HEADER_USER_CREATE: &str = "header.user.create";
+    pub const HEADER_USER_LINK: &str = "header.user.link";
+    pub const HEADER_USER_RENAME: &str = "header.user.rename";
+    pub const HEADER_USER_GROUPS: &str = "header.user.groups";
+    pub const HEADER_USER_ROLE: &str = "header.user.role";
 
     pub const USER_CREATE: &str = "user.create";
     /// Username, role, disabled, password (redacted), groups or grants.
@@ -193,6 +201,11 @@ pub mod action {
         LDAP_USER_RENAME,
         LDAP_USER_GROUPS,
         LDAP_USER_ROLE,
+        HEADER_USER_CREATE,
+        HEADER_USER_LINK,
+        HEADER_USER_RENAME,
+        HEADER_USER_GROUPS,
+        HEADER_USER_ROLE,
         USER_CREATE,
         USER_UPDATE,
         USER_DELETE,

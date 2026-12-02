@@ -1,5 +1,6 @@
 //! Accounts that come from elsewhere: an OpenID Connect provider
-//! ([`crate::oidc`]) or an LDAP directory ([`crate::ldap`]).
+//! ([`crate::oidc`]), an LDAP directory ([`crate::ldap`]) or an
+//! authenticating reverse proxy ([`crate::header_auth`]).
 //!
 //! Each source says who signed in (a stable subject, a username and group
 //! names). [`sign_in`] finds the user linked to that subject in
@@ -72,6 +73,14 @@ pub const LDAP: Actions = Actions {
     rename: action::LDAP_USER_RENAME,
     groups: action::LDAP_USER_GROUPS,
     role: action::LDAP_USER_ROLE,
+};
+
+pub const HEADER: Actions = Actions {
+    create: action::HEADER_USER_CREATE,
+    link: action::HEADER_USER_LINK,
+    rename: action::HEADER_USER_RENAME,
+    groups: action::HEADER_USER_GROUPS,
+    role: action::HEADER_USER_ROLE,
 };
 
 /// Why an account from elsewhere was not let in.

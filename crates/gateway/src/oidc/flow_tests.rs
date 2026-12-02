@@ -66,6 +66,7 @@ async fn sso(extra: &str) -> Sso {
         sessions: Default::default(),
         oidc: Some(oidc),
         ldap: None,
+        header_auth: None,
     });
     Sso {
         router: router(state.clone()),
@@ -655,6 +656,7 @@ async fn unreachable_provider_is_reported() {
         sessions: Default::default(),
         oidc: Some(Oidc::new(config).unwrap()),
         ldap: None,
+        header_auth: None,
     });
     let response = router(state)
         .oneshot(

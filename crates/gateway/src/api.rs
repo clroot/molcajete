@@ -346,9 +346,20 @@ pub async fn start_session(
 pub async fn logout(
     State(state): State<Arc<AppState>>,
     address: ClientAddress,
+    auth::Peer(peer): auth::Peer,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let mut logout_url = None;
+    // A user the proxy names signs out at the proxy.
+    if let Some(header_auth) = &state.header_auth
+        && let Some(username) = header_auth.username(&headers, peer)
+    {
+        if let Ok((user, _)) = state.db.user_credentials(username).await {
+            let entry = Entry::new(action::LOGOUT).by(&user).from(&address);
+            audit::record(&state.db, entry).await;
+        }
+        logout_url = header_auth.config.logout_url.clone();
+    }
     if let Some(token) = auth::session_token(&headers) {
         let token_hash = auth::token_hash(token);
         let user = match state.db.session_user(&token_hash).await {

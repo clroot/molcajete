@@ -24,6 +24,9 @@ pub struct Config {
     /// `[ldap]`: password sign-in against an LDAP directory.
     #[serde(default)]
     pub ldap: Option<LdapConfig>,
+    /// `[header_auth]`: users named by an authenticating reverse proxy.
+    #[serde(default)]
+    pub header_auth: Option<HeaderAuthConfig>,
     #[serde(default)]
     pub recordings: RecordingsConfig,
     #[serde(default)]
@@ -487,6 +490,89 @@ impl LdapConfig {
     }
 }
 
+/// `[header_auth]`: an authenticating reverse proxy in front of the
+/// gateway names the user in a header (see `header_auth.rs`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderAuthConfig {
+    /// The proxies whose header is believed: the TCP peer of the request
+    /// must be one of these.
+    #[serde(deserialize_with = "ip_networks")]
+    pub trusted_proxies: Vec<ipnet::IpNet>,
+    /// Header holding the username.
+    #[serde(default = "default_user_header")]
+    pub user_header: String,
+    /// Header holding the user's groups.
+    #[serde(default)]
+    pub groups_header: Option<String>,
+    /// What separates groups in `groups_header`.
+    #[serde(default = "default_groups_separator")]
+    pub groups_separator: String,
+    /// Where signing out sends the browser: the proxy's sign-out.
+    #[serde(default)]
+    pub logout_url: Option<String>,
+    /// How often a user's groups and role are applied again.
+    #[serde(default = "default_header_sync_interval_secs")]
+    pub sync_interval_secs: u64,
+    /// As in `[oidc]`.
+    #[serde(default = "default_true")]
+    pub auto_create_users: bool,
+    #[serde(default)]
+    pub admin_groups: Vec<String>,
+    #[serde(default)]
+    pub connection_manager_groups: Vec<String>,
+    #[serde(default = "default_true")]
+    pub sync_role: bool,
+    #[serde(default)]
+    pub sync_groups: bool,
+    #[serde(default)]
+    pub create_groups: bool,
+    #[serde(default)]
+    pub group_prefix: Option<String>,
+}
+
+fn default_user_header() -> String {
+    "Remote-User".into()
+}
+
+fn default_groups_separator() -> String {
+    ",".into()
+}
+
+fn default_header_sync_interval_secs() -> u64 {
+    300
+}
+
+impl HeaderAuthConfig {
+    /// What to do with the proxy's users.
+    pub fn mapping(&self) -> crate::directory::Mapping<'_> {
+        crate::directory::Mapping {
+            auto_create_users: self.auto_create_users,
+            admin_groups: &self.admin_groups,
+            connection_manager_groups: &self.connection_manager_groups,
+            sync_role: self.sync_role,
+            sync_groups: self.sync_groups,
+            create_groups: self.create_groups,
+            group_prefix: self.group_prefix.as_deref(),
+        }
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        if self.trusted_proxies.is_empty() {
+            bail!("header_auth: trusted_proxies needs the addresses of the authenticating proxies");
+        }
+        for name in std::iter::once(&self.user_header).chain(&self.groups_header) {
+            if axum::http::HeaderName::from_bytes(name.as_bytes()).is_err() {
+                bail!("header_auth: {name:?} is not a header name");
+            }
+        }
+        if self.groups_separator.is_empty() {
+            bail!("header_auth: groups_separator must not be empty");
+        }
+        Ok(())
+    }
+}
+
 /// `[audit]`: the audit log of administrative changes and sign-ins.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -906,6 +992,9 @@ impl Config {
         }
         if let Some(ldap) = &self.ldap {
             ldap.validate()?;
+        }
+        if let Some(header_auth) = &self.header_auth {
+            header_auth.validate()?;
         }
         Ok(())
     }

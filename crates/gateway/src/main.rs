@@ -14,6 +14,7 @@ mod config;
 mod db;
 mod directory;
 mod guacd;
+mod header_auth;
 mod ironrdp;
 mod ldap;
 mod mfa;
@@ -109,6 +110,9 @@ pub struct AppState {
     pub oidc: Option<oidc::Oidc>,
     /// Password sign-in against a directory, when `[ldap]` is configured.
     pub ldap: Option<ldap::Directory>,
+    /// Users named by an authenticating proxy, when `[header_auth]` is
+    /// configured.
+    pub header_auth: Option<header_auth::HeaderAuth>,
     /// Failed password sign-ins and the Argon2 verification slots.
     pub throttle: throttle::LoginThrottle,
     /// One-time credentials for IronRDP's web client.
@@ -119,7 +123,7 @@ impl AppState {
     /// Whether users can sign in without a password here: through single
     /// sign-on or a directory.
     pub fn has_external_accounts(&self) -> bool {
-        self.oidc.is_some() || self.ldap.is_some()
+        self.oidc.is_some() || self.ldap.is_some() || self.header_auth.is_some()
     }
 
     /// Whether the username and password form is offered.
@@ -167,7 +171,7 @@ async fn websocket_tunnel(
             return ApiError::new(StatusCode::FORBIDDEN, "Cross-origin tunnel refused.")
                 .into_response();
         }
-        let user = match auth::user_from_headers(&state, &headers).await {
+        let user = match auth::user_from_headers(&state, &headers, Some(peer)).await {
             Ok(user) => user,
             Err(err) => return err.into_response(),
         };
@@ -235,7 +239,11 @@ async fn require_session(
     request: Request,
     next: Next,
 ) -> Response {
-    match auth::user_from_headers(&state, request.headers()).await {
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|info| info.0);
+    match auth::user_from_headers(&state, request.headers(), peer).await {
         Ok(_) => next.run(request).await,
         Err(err) => err.into_response(),
     }
@@ -472,6 +480,20 @@ async fn main() -> anyhow::Result<()> {
     if let Some(ldap) = &ldap {
         info!(urls = ?ldap.config().urls, "password sign-in against an LDAP directory");
     }
+    let header_auth = config.header_auth.clone().map(header_auth::HeaderAuth::new);
+    if let Some(header_auth) = &header_auth {
+        info!(
+            header = %header_auth.config.user_header,
+            proxies = ?header_auth.config.trusted_proxies,
+            "users named by an authenticating proxy"
+        );
+        if header_auth.config.logout_url.is_none() {
+            warn!(
+                "header_auth has no logout_url: signing out here does nothing while the proxy \
+                 keeps sending the user's name"
+            );
+        }
+    }
     if let Some(oidc) = &oidc {
         info!(
             issuer = %oidc.config.issuer,
@@ -514,6 +536,7 @@ async fn main() -> anyhow::Result<()> {
         sessions: Default::default(),
         oidc,
         ldap,
+        header_auth,
     });
     let listener = tokio::net::TcpListener::bind(listen).await?;
     info!(%listen, "gateway listening");
@@ -596,6 +619,10 @@ mod tests {
             .unwrap();
         let state = Arc::new(AppState {
             throttle: throttle::LoginThrottle::new(&config.auth.throttle),
+            header_auth: config
+                .header_auth
+                .clone()
+                .map(crate::header_auth::HeaderAuth::new),
             ironrdp: crate::ironrdp::Grants::default(),
             config,
             db,
