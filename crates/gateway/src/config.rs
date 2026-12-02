@@ -263,6 +263,21 @@ pub struct OidcConfig {
     pub post_logout_redirect_url: Option<String>,
 }
 
+impl OidcConfig {
+    /// What to do with the provider's accounts.
+    pub fn mapping(&self) -> crate::directory::Mapping<'_> {
+        crate::directory::Mapping {
+            auto_create_users: self.auto_create_users,
+            admin_groups: &self.admin_groups,
+            connection_manager_groups: &self.connection_manager_groups,
+            sync_role: self.sync_role,
+            sync_groups: self.sync_groups,
+            create_groups: self.create_groups,
+            group_prefix: self.group_prefix.as_deref(),
+        }
+    }
+}
+
 fn default_oidc_scopes() -> Vec<String> {
     vec!["profile".into(), "email".into()]
 }

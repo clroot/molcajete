@@ -12,6 +12,7 @@ mod bootstrap;
 mod client_report;
 mod config;
 mod db;
+mod directory;
 mod guacd;
 mod ironrdp;
 mod mfa;

@@ -7,6 +7,7 @@ use tower::ServiceExt as _;
 use super::fake_provider::{CLIENT_ID, CLIENT_SECRET, FakeProvider, Login};
 use super::*;
 use crate::config::Config;
+use crate::db::{Role, UserUpdate};
 use crate::{bootstrap, db, router};
 
 struct Sso {

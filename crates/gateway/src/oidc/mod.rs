@@ -27,7 +27,7 @@ use openidconnect::{
     ProviderMetadataWithLogout, RedirectUrl, Scope, TokenResponse as _, reqwest,
 };
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use tracing::warn;
 
 use crate::AppState;
@@ -35,7 +35,8 @@ use crate::api::{self, ApiError};
 use crate::audit::{self, Entry, action};
 use crate::auth::{self, ClientAddress};
 use crate::config::OidcConfig;
-use crate::db::{Database, DbError, NewUser, PendingLogin, Role, User, UserUpdate};
+use crate::db::{Database, DbError, PendingLogin, User};
+use crate::directory::{self, Account, SignInError};
 
 /// Holds the `state` of the sign-in this browser started.
 pub const STATE_COOKIE: &str = "molcajete_oidc_state";
@@ -419,225 +420,31 @@ fn string_list(value: &Value) -> Vec<String> {
 // Accounts
 
 /// Finds, links or creates the user for an identity and applies what the
-/// provider says about them.
-///
-/// What it changes is recorded in the audit log as done by the user, from
-/// `address`.
+/// provider says about them ([`crate::directory::sign_in`]).
 pub async fn sign_in(
     db: &Database,
     config: &OidcConfig,
     identity: &Identity,
     address: &ClientAddress,
 ) -> Result<User, LoginError> {
-    let user = match db
-        .user_by_identity(&identity.issuer, &identity.subject)
-        .await
-    {
-        Ok(user) => user,
-        Err(DbError::NotFound) => link_or_create(db, config, identity, address).await?,
-        Err(err) => return Err(err.into()),
+    let account = Account {
+        issuer: &identity.issuer,
+        subject: &identity.subject,
+        username: &identity.username,
+        groups: &identity.groups,
     };
-    if user.disabled {
-        return Err(LoginError::Disabled);
-    }
-    let user = follow_username(db, user, &identity.username, address).await?;
-    sync_from_provider(db, config, user, &identity.groups, address).await
+    Ok(directory::sign_in(db, &config.mapping(), &directory::OIDC, &account, address).await?)
 }
 
-/// An audit entry about `user` done by themselves through the provider.
-fn provider_entry(action: &'static str, user: &User, address: &ClientAddress) -> Entry {
-    Entry::new(action)
-        .by(user)
-        .from(address)
-        .target(audit::target::USER, &user.id, &user.username)
-}
-
-/// First sign-in of an identity: link the user with that username (when it
-/// is not linked to someone else at this provider), or create one.
-async fn link_or_create(
-    db: &Database,
-    config: &OidcConfig,
-    identity: &Identity,
-    address: &ClientAddress,
-) -> Result<User, LoginError> {
-    let username = identity.username.as_str();
-    let (user, action) = match db.user_credentials(username).await {
-        Ok((user, _)) => {
-            if db.has_identity(&user.id, &identity.issuer).await? {
-                return Err(LoginError::UsernameTaken(username.to_owned()));
-            }
-            (user, action::OIDC_USER_LINK)
-        }
-        Err(DbError::NotFound) if config.auto_create_users => {
-            let user = db
-                .create_user(NewUser {
-                    username,
-                    password_hash: auth::NO_PASSWORD,
-                    role: Role::User,
-                    disabled: false,
-                })
-                .await
-                .map_err(|err| match err {
-                    DbError::Conflict => LoginError::UsernameTaken(username.to_owned()),
-                    err => err.into(),
-                })?;
-            (user, action::OIDC_USER_CREATE)
-        }
-        Err(DbError::NotFound) => return Err(LoginError::NotAllowed(username.to_owned())),
-        Err(err) => return Err(err.into()),
-    };
-    db.link_identity(&identity.issuer, &identity.subject, &user.id)
-        .await?;
-    let entry = provider_entry(action, &user, address)
-        .detail("issuer", identity.issuer.as_str())
-        .detail("subject", identity.subject.as_str());
-    audit::record(db, entry).await;
-    Ok(user)
-}
-
-/// Renames the user when the provider's username changed and the new one
-/// is free here.
-async fn follow_username(
-    db: &Database,
-    user: User,
-    username: &str,
-    address: &ClientAddress,
-) -> Result<User, LoginError> {
-    if user.username == username {
-        return Ok(user);
-    }
-    let update = UserUpdate {
-        username: Some(username),
-        ..Default::default()
-    };
-    match db.update_user(&user.id, update).await {
-        Ok(renamed) => {
-            let entry =
-                provider_entry(action::OIDC_USER_RENAME, &renamed, address).changes(audit::diff(
-                    &json!({ "username": user.username }),
-                    &json!({ "username": renamed.username }),
-                ));
-            audit::record(db, entry).await;
-            Ok(renamed)
-        }
-        Err(DbError::Conflict) => {
-            warn!(
-                username = %user.username,
-                wanted = %username,
-                "the provider's username is taken here; keeping the old one"
-            );
-            Ok(user)
-        }
-        Err(err) => Err(err.into()),
-    }
-}
-
-/// Applies the provider's groups on every sign-in: memberships in molcajete
-/// user groups (`sync_groups`) and the user's own role (`admin_groups`,
-/// `connection_manager_groups`).
-///
-/// A change that would leave no enabled administrator is skipped with a
-/// warning and the user still signs in: the provider cannot lock everyone
-/// out of administration.
-async fn sync_from_provider(
-    db: &Database,
-    config: &OidcConfig,
-    user: User,
-    groups: &[String],
-    address: &ClientAddress,
-) -> Result<User, LoginError> {
-    if config.sync_groups {
-        let names: Vec<String> = groups
-            .iter()
-            .filter(|g| {
-                config
-                    .group_prefix
-                    .as_deref()
-                    .is_none_or(|prefix| g.starts_with(prefix))
-            })
-            .cloned()
-            .collect();
-        let before = group_names(db, &user.id).await?;
-        match db
-            .sync_user_groups_by_name(&user.id, &names, config.create_groups)
-            .await
-        {
-            Ok(joined) => {
-                let after: Vec<&str> = joined.iter().map(|g| g.name.as_str()).collect();
-                let changes =
-                    audit::diff(&json!({ "groups": before }), &json!({ "groups": after }));
-                if changes.as_object().is_some_and(|c| !c.is_empty()) {
-                    let entry =
-                        provider_entry(action::OIDC_USER_GROUPS, &user, address).changes(changes);
-                    audit::record(db, entry).await;
-                }
-            }
-            Err(DbError::LastAdmin) => warn!(
-                username = %user.username,
-                "the provider's groups would remove the last administrator; \
-                 keeping the user's groups"
-            ),
-            Err(err) => return Err(err.into()),
+impl From<SignInError> for LoginError {
+    fn from(err: SignInError) -> Self {
+        match err {
+            SignInError::Disabled => Self::Disabled,
+            SignInError::NotAllowed(username) => Self::NotAllowed(username),
+            SignInError::UsernameTaken(username) => Self::UsernameTaken(username),
+            SignInError::Db(err) => Self::Db(err),
         }
     }
-
-    if let Some(mapped) = mapped_role(config, groups) {
-        let role = if config.sync_role {
-            mapped
-        } else {
-            user.role.max(mapped)
-        };
-        if role != user.role {
-            let update = UserUpdate {
-                role: Some(role),
-                ..Default::default()
-            };
-            match db.update_user(&user.id, update).await {
-                Ok(_) => {
-                    let entry = provider_entry(action::OIDC_USER_ROLE, &user, address).changes(
-                        audit::diff(&json!({ "role": user.role }), &json!({ "role": role })),
-                    );
-                    audit::record(db, entry).await;
-                }
-                Err(DbError::LastAdmin) => warn!(
-                    username = %user.username,
-                    "left the provider's administrator groups but is the last administrator; \
-                     keeping the administrator role"
-                ),
-                Err(err) => return Err(err.into()),
-            }
-        }
-    }
-    // Group memberships change the effective role too.
-    Ok(db.user(&user.id).await?)
-}
-
-/// Names of the user's groups.
-async fn group_names(db: &Database, user_id: &str) -> Result<Vec<String>, LoginError> {
-    let ids = db.user_group_ids(user_id).await?;
-    Ok(db
-        .list_groups()
-        .await?
-        .into_iter()
-        .filter(|g| ids.contains(&g.id))
-        .map(|g| g.name)
-        .collect())
-}
-
-/// The role `admin_groups` and `connection_manager_groups` give someone in
-/// `groups`; `None` when neither is configured.
-fn mapped_role(config: &OidcConfig, groups: &[String]) -> Option<Role> {
-    if config.admin_groups.is_empty() && config.connection_manager_groups.is_empty() {
-        return None;
-    }
-    let member_of = |list: &[String]| groups.iter().any(|g| list.contains(g));
-    Some(if member_of(&config.admin_groups) {
-        Role::Admin
-    } else if member_of(&config.connection_manager_groups) {
-        Role::ConnectionManager
-    } else {
-        Role::User
-    })
 }
 
 // ---------------------------------------------------------------------------
