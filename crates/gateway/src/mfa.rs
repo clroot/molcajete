@@ -119,11 +119,10 @@ fn pending_cookie(token: &str, max_age_secs: u64, secure: bool) -> HeaderValue {
     .expect("cookie is ASCII")
 }
 
+/// `410 Gone`, unlike a wrong code's `401`: the page starts again from the
+/// password.
 fn expired() -> ApiError {
-    ApiError::new(
-        StatusCode::UNAUTHORIZED,
-        "This sign-in has expired. Sign in again.",
-    )
+    ApiError::new(StatusCode::GONE, "This sign-in has expired. Sign in again.")
 }
 
 /// The hash of this browser's pending sign-in token.

@@ -196,7 +196,7 @@ async fn signing_in_with_a_code_or_a_recovery_code() {
             json!({ "code": code_at(secret, base + 1) }),
         )
         .await;
-    assert_eq!(reused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(reused.status(), StatusCode::GONE);
 
     // A recovery code works once, in any case and spacing.
     let (pending, _) = app.password_step("bob", "bob-password").await;
@@ -292,13 +292,7 @@ async fn a_pending_sign_in_takes_five_codes() {
             json!({ "code": code(&secret, 1) }),
         )
         .await;
-    assert_eq!(late.status(), StatusCode::UNAUTHORIZED);
-    assert!(
-        body_json(late).await["error"]
-            .as_str()
-            .unwrap()
-            .contains("expired")
-    );
+    assert_eq!(late.status(), StatusCode::GONE);
 }
 
 #[tokio::test]
