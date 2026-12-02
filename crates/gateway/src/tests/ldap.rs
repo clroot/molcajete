@@ -262,6 +262,8 @@ async fn directory_users_are_created_and_follow_the_directory() {
     assert_eq!(me["username"], "alice");
     assert_eq!(me["role"], "admin");
     assert_eq!(me["hasPassword"], false);
+    // Two-step sign-in applies to directory users.
+    assert_eq!(me["passwordSignIn"], true);
     let groups = body_json(app.get("/api/groups", Some(&cookie)).await).await;
     let names: Vec<&str> = groups
         .as_array()
@@ -453,6 +455,12 @@ async fn administrators_move_users_to_the_directory() {
         )
         .await;
     assert_eq!(both.status(), StatusCode::BAD_REQUEST);
+    let providers = body_json(app.get("/api/auth/providers", None).await).await;
+    assert_eq!(providers["ldap"], true);
+    assert_eq!(
+        body_json(app.get(&path, Some(&admin)).await).await["hasPassword"],
+        true
+    );
     let removed = app
         .json(
             Method::PUT,
@@ -462,6 +470,7 @@ async fn administrators_move_users_to_the_directory() {
         )
         .await;
     assert_eq!(removed.status(), StatusCode::OK);
+    assert_eq!(body_json(removed).await["hasPassword"], false);
     // Now bob is checked against the directory, and linked to his entry.
     assert_eq!(
         app.sign_in("bob", "bob-password").await.status(),

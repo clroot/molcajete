@@ -480,6 +480,8 @@ fn back_with_error(code: &str, cookies: impl IntoIterator<Item = HeaderValue>) -
 pub async fn providers(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(serde_json::json!({
         "passwordLogin": state.password_login(),
+        // Users without a password here can sign in through the directory.
+        "ldap": state.ldap.is_some(),
         "oidc": state.oidc.as_ref().map(|o| serde_json::json!({
             "displayName": o.config.display_name,
         })),

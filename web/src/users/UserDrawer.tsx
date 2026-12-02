@@ -26,7 +26,7 @@ const NEW_USER: UserFormValues = {
 
 export type Choices = {connections: ConnectionSummary[]; folders: Folder[]; groups: Group[]};
 
-type Loaded = {values: UserFormValues; choices: Choices; totpEnabled: boolean};
+type Loaded = {values: UserFormValues; choices: Choices; totpEnabled: boolean; hasPassword: boolean};
 
 /** Creates a user, or edits one; the form mounts once its data has loaded. */
 export default function UserDrawer({state, currentUserId, onClose, onSaved, onTotpReset}: Props) {
@@ -74,7 +74,12 @@ function LoadedUserForm({userId, isSelf, onClose, onSaved, onTotpReset}: LoadedU
           folders: user.folders,
         }
       : NEW_USER;
-    return {values, choices: {connections, folders, groups}, totpEnabled: user?.totpEnabled ?? false};
+    return {
+      values,
+      choices: {connections, folders, groups},
+      totpEnabled: user?.totpEnabled ?? false,
+      hasPassword: user?.hasPassword ?? false,
+    };
   }, [userId]);
   const data = useApiData(load);
   const title = userId === null ? 'New user' : 'Edit user';
@@ -96,6 +101,7 @@ function LoadedUserForm({userId, isSelf, onClose, onSaved, onTotpReset}: LoadedU
       choices={data.data.choices}
       isSelf={isSelf}
       totpEnabled={data.data.totpEnabled}
+      hasPassword={data.data.hasPassword}
       onClose={onClose}
       onSaved={onSaved}
       onTotpReset={onTotpReset}

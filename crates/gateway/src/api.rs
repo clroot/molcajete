@@ -206,10 +206,7 @@ pub async fn login(
     let cookie = start_session(&state, &user, auth::is_https(&headers), None).await?;
     let entry = Entry::new(action::LOGIN_SUCCESS).by(&user).from(&address);
     audit::record(&state.db, entry).await;
-    let me = Me {
-        user,
-        has_password: true,
-    };
+    let me = Me::load(&state, user).await?;
     Ok(([(header::SET_COOKIE, cookie)], Json(me)).into_response())
 }
 
@@ -316,10 +313,7 @@ async fn directory_login(
         .from(address)
         .detail("source", ldap::ISSUER);
     audit::record(&state.db, entry).await;
-    let me = Me {
-        user,
-        has_password: false,
-    };
+    let me = Me::load(state, user).await?;
     Ok(([(header::SET_COOKIE, cookie)], Json(me)).into_response())
 }
 
@@ -398,11 +392,21 @@ pub struct Me {
     /// Users created through single sign-on, or by an administrator without
     /// a password, have none.
     has_password: bool,
+    /// Whether the user signs in with a password, here or in the
+    /// directory: two-step sign-in applies to them.
+    password_sign_in: bool,
 }
 
 impl Me {
-    pub fn new(user: User, has_password: bool) -> Self {
-        Self { user, has_password }
+    pub async fn load(state: &AppState, user: User) -> ApiResult<Self> {
+        let has_password = state.db.password_hash(&user.id).await? != auth::NO_PASSWORD;
+        let password_sign_in = has_password
+            || (state.ldap.is_some() && state.db.has_identity(&user.id, ldap::ISSUER).await?);
+        Ok(Self {
+            user,
+            has_password,
+            password_sign_in,
+        })
     }
 }
 
@@ -410,8 +414,7 @@ pub async fn me(
     State(state): State<Arc<AppState>>,
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<Json<Me>> {
-    let has_password = state.db.password_hash(&user.id).await? != auth::NO_PASSWORD;
-    Ok(Json(Me { user, has_password }))
+    Ok(Json(Me::load(&state, user).await?))
 }
 
 #[derive(Deserialize)]
@@ -958,6 +961,9 @@ pub struct UserDetail {
     folders: Vec<String>,
     /// Ids of the user's groups.
     groups: Vec<String>,
+    /// Whether the user has a password here; users without one sign in
+    /// through single sign-on or the directory.
+    has_password: bool,
 }
 
 /// Names of users, groups and folders, which audit entries show instead of
@@ -1033,11 +1039,13 @@ fn password_change(had_one: bool) -> Value {
 async fn user_detail(state: &AppState, user: User) -> ApiResult<UserDetail> {
     let grants = state.db.grants(Principal::User, &user.id).await?;
     let groups = state.db.user_group_ids(&user.id).await?;
+    let has_password = state.db.password_hash(&user.id).await? != auth::NO_PASSWORD;
     Ok(UserDetail {
         user,
         connections: grants.connections,
         folders: grants.folders,
         groups,
+        has_password,
     })
 }
 

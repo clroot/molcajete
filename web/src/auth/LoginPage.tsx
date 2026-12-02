@@ -28,7 +28,7 @@ const contentStyle: CSSProperties = {
 };
 
 // Without an answer from the gateway, offer what always worked.
-const PASSWORD_ONLY: AuthProviders = {passwordLogin: true, oidc: null};
+const PASSWORD_ONLY: AuthProviders = {passwordLogin: true, oidc: null, ldap: false};
 
 // An error from single sign-on arrives in the address of a fresh page load;
 // it is shown the first time the login page appears only.

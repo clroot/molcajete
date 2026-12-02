@@ -60,7 +60,7 @@ export default function AppFrame({user, route, onSignOut, children}: Props) {
                 <SideNavItem label="Change password" icon={KeyIcon} onClick={() => setIsPasswordOpen(true)} />
               )}
               {/* Single sign-on leaves the second step to the identity provider. */}
-              {user.hasPassword && (
+              {user.passwordSignIn && (
                 <SideNavItem
                   label="Two-step sign-in"
                   icon={ShieldCheckIcon}

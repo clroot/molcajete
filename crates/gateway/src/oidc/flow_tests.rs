@@ -168,7 +168,11 @@ async fn first_sign_in_creates_the_user() {
     let providers = body_json(sso.get("/api/auth/providers", None).await).await;
     assert_eq!(
         providers,
-        serde_json::json!({ "passwordLogin": true, "oidc": { "displayName": "single sign-on" } })
+        serde_json::json!({
+            "passwordLogin": true,
+            "oidc": { "displayName": "single sign-on" },
+            "ldap": false,
+        })
     );
 
     let session = sso
