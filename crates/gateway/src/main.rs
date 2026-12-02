@@ -92,6 +92,20 @@ enum Command {
     /// their authenticator and recovery codes. If it is required for them,
     /// they set it up again at their next sign-in.
     ResetMfa { username: String },
+    /// Forgets failed sign-ins so that a username, an address or everyone
+    /// can sign in again at once. Only with `[auth.throttle] store =
+    /// "database"`: memory belongs to the running gateway.
+    ClearThrottle {
+        /// The username to unlock.
+        #[arg(long, conflicts_with_all = ["address", "all"])]
+        username: Option<String>,
+        /// The client address to unlock (an IPv6 address unlocks its /64).
+        #[arg(long, conflicts_with_all = ["username", "all"])]
+        address: Option<std::net::IpAddr>,
+        /// Every username and address.
+        #[arg(long, conflicts_with_all = ["username", "address"])]
+        all: bool,
+    },
     /// Re-encrypts every stored connection credential, and every user's
     /// TOTP secret, with the current secret key. Values under a retired key are read with the keys in
     /// `[secrets] previous_key_files` / `previous_keys`, which can be
@@ -352,6 +366,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/recordings/{id}/file", get(api::recording_file))
         .route("/audit", get(api::list_audit))
         .route("/audit/actions", get(api::audit_actions))
+        .route("/throttle", get(throttle::list))
+        .route("/throttle/clear", post(throttle::clear))
         .route(
             "/sessions",
             get(sessions::api::list).delete(sessions::api::end_all),
@@ -477,6 +493,32 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("Two-step sign-in is off for {username}.");
         return Ok(());
     }
+    if let Some(Command::ClearThrottle {
+        username,
+        address,
+        all,
+    }) = &cli.command
+    {
+        if config.auth.throttle.store != config::ThrottleStore::Database {
+            anyhow::bail!(
+                "failed sign-ins are kept in the running gateway's memory ([auth.throttle] store); \
+                 restart it, or clear them in the web UI"
+            );
+        }
+        let what = match (username, address, all) {
+            (Some(name), None, false) => throttle::Clear::Username(name.clone()),
+            (None, Some(ip), false) => throttle::Clear::Address(*ip),
+            (None, None, true) => throttle::Clear::All,
+            _ => anyhow::bail!("give --username, --address or --all"),
+        };
+        let db = open_database(&config).await?;
+        let throttle = throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone()));
+        let failures = throttle.clear(&what).await?;
+        let entry = throttle::unlock_entry(&what, failures).source("command line");
+        audit::record(&db, entry).await;
+        eprintln!("Forgot {failures} failed sign-in(s); the lockout is lifted.");
+        return Ok(());
+    }
     if let Some(Command::RotateKey) = cli.command {
         let db = unlock_secrets(open_database(&config).await?, &config).await?;
         let rotated = db
@@ -562,7 +604,7 @@ async fn main() -> anyhow::Result<()> {
     sessions::history::start_maintenance(db.clone(), config.history.clone());
 
     let state = Arc::new(AppState {
-        throttle: throttle::LoginThrottle::new(&config.auth.throttle),
+        throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
         ironrdp: ironrdp::Grants::default(),
         config,
         db,
@@ -614,6 +656,8 @@ mod tests {
     mod resume;
     /// Share links and administrators watching sessions (src/tests/sharing.rs).
     mod sharing;
+    /// Failed sign-ins shared by replicas (src/tests/throttle.rs).
+    mod throttle;
     /// Passkeys (src/tests/webauthn.rs).
     mod webauthn;
 
@@ -658,7 +702,7 @@ mod tests {
             .await
             .unwrap();
         let state = Arc::new(AppState {
-            throttle: throttle::LoginThrottle::new(&config.auth.throttle),
+            throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
             header_auth: config
                 .header_auth
                 .clone()

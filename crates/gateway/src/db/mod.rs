@@ -17,6 +17,7 @@ mod mfa;
 mod oidc;
 mod recordings;
 mod sessions;
+mod throttle;
 mod tokens;
 mod users;
 mod webauthn;
@@ -42,6 +43,7 @@ pub use history::{HistoryEntry, HistoryFilter};
 pub use mfa::Totp;
 pub use oidc::PendingLogin;
 pub use recordings::Recording;
+pub use throttle::FailureKey;
 pub use tokens::{ApiToken, NewApiToken, NewSessionTicket};
 pub use users::{NewUser, Role, User, UserUpdate};
 pub use webauthn::{Ceremony, Passkey};
@@ -277,6 +279,9 @@ pub(crate) mod tests {
             .await
             .unwrap();
         for table in [
+            "molcajete_signin_failure",
+            "molcajete_signin_known",
+            "molcajete_signin_lockout",
             "molcajete_session_ticket",
             "molcajete_api_token",
             "molcajete_audit_log",
@@ -361,6 +366,9 @@ pub(crate) mod tests {
 
     /// Every table, children first.
     const TABLES: &[&str] = &[
+        "molcajete_signin_failure",
+        "molcajete_signin_known",
+        "molcajete_signin_lockout",
         "molcajete_webauthn_ceremony",
         "molcajete_webauthn_credential",
         "molcajete_recovery_code",

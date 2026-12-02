@@ -128,7 +128,7 @@ pub async fn login(
             "Password sign-in is turned off; use single sign-on.",
         ));
     }
-    if let Err(throttled) = state.throttle.check(&body.username, client.ip) {
+    if let Err(throttled) = state.throttle.check(&body.username, client.ip).await {
         return Ok(throttle::refuse(&state, &body.username, &address, throttled).await);
     }
     let found = match state.db.user_credentials(body.username.trim()).await {
@@ -186,7 +186,7 @@ pub async fn login(
     let user = match (found, refused) {
         (Some((user, _)), None) => user,
         (_, refused) => {
-            state.throttle.failed(&body.username, client.ip);
+            state.throttle.failed(&body.username, client.ip).await;
             if let Some((reason, entry)) = refused {
                 let entry = entry.from(&address).detail("reason", reason);
                 audit::record(&state.db, entry).await;
@@ -203,7 +203,7 @@ pub async fn login(
     if let Some(ask) = mfa::after_password(&state, &user, &headers).await? {
         return Ok(ask);
     }
-    state.throttle.succeeded(&body.username, client.ip);
+    state.throttle.succeeded(&body.username, client.ip).await;
     let cookie = start_session(&state, &user, auth::is_https(&headers), None).await?;
     let entry = Entry::new(action::LOGIN_SUCCESS).by(&user).from(&address);
     audit::record(&state.db, entry).await;
@@ -262,7 +262,7 @@ async fn directory_login(
                 ldap::Outcome::UnknownUser => "unknown_user",
                 _ => "wrong_password",
             };
-            state.throttle.failed(typed, client.ip);
+            state.throttle.failed(typed, client.ip).await;
             audit::record(&state.db, failure(reason)).await;
             return Err(incorrect_password());
         }
@@ -299,7 +299,7 @@ async fn directory_login(
                     _ => "username_taken",
                 };
                 tracing::warn!(username = typed, error = %err, "directory sign-in refused");
-                state.throttle.failed(typed, client.ip);
+                state.throttle.failed(typed, client.ip).await;
                 audit::record(&state.db, failure(reason)).await;
                 return Err(incorrect_password());
             }
@@ -309,7 +309,7 @@ async fn directory_login(
     if let Some(ask) = mfa::after_password(state, &user, headers).await? {
         return Ok(ask);
     }
-    state.throttle.succeeded(typed, client.ip);
+    state.throttle.succeeded(typed, client.ip).await;
     let cookie = start_session(state, &user, secure, None).await?;
     let entry = Entry::new(action::LOGIN_SUCCESS)
         .by(&user)

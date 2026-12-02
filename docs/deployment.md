@@ -226,7 +226,7 @@ password = "change-me"
 
 The gateway image sets `MOLCAJETE_CONFIG=/etc/molcajete/gateway.toml`, `MOLCAJETE_LISTEN=0.0.0.0:8080`, `MOLCAJETE_STATIC_DIR=/usr/share/molcajete/web` and `MOLCAJETE_DATA_DIR=/var/lib/molcajete`, so the file need not repeat them.
 
-Three subcommands work on the database directly, without a running gateway. They open it from the same configuration (and apply pending migrations), so run them with the same `--database-url` or `--data-dir` as the server, for example with `kubectl exec` in the gateway container.
+Four subcommands work on the database directly, without a running gateway. They open it from the same configuration (and apply pending migrations), so run them with the same `--database-url` or `--data-dir` as the server, for example with `kubectl exec` in the gateway container.
 
 - `set-password <username>` recovers access. It reads the password (at least 8 characters) from stdin, and makes the account an enabled administrator, creating it if needed:
 
@@ -235,6 +235,7 @@ Three subcommands work on the database directly, without a running gateway. They
   ```
 
 - `reset-mfa <username>` turns a user's [two-step sign-in](administration.md#two-step-sign-in) off, for a user who lost their authenticator app and recovery codes.
+- `clear-throttle --username <name> | --address <ip> | --all` lifts a lockout from failed sign-ins, with `[auth.throttle] store = "database"` ([administration.md](administration.md#repeated-failed-sign-ins)).
 - `rotate-key` re-encrypts every stored connection credential, and every user's two-step sign-in secret, with the current secret key ([Rotating the key](#rotating-the-key)).
 
 ### `[server]`
@@ -284,8 +285,9 @@ The schema is created and migrated when the gateway starts ([Upgrading](#upgradi
 | `known_address_days` | `30` | How long an address the user signed in from stays exempt from the username limit. |
 | `max_concurrent_verifications` | `0` | Password checks (Argon2) running at once; `0` is the number of CPUs. |
 | `verification_wait_secs` | `10` | How long a sign-in waits for a free check before it gets `503`. |
+| `store` | `memory` | Where failures, lockouts and the addresses users signed in from are kept. `memory`: in each gateway replica, forgotten on restart. `database`: in the database, shared by every replica and kept over restarts; use it with more than one replica. |
 
-The counters are kept in memory: each gateway replica counts on its own, and a restart forgets them. Client addresses are only right behind a proxy listed in [`[server] trusted_proxies`](#server).
+With `store = "memory"` each gateway replica counts on its own and a restart forgets the counters; with `store = "database"` they count together, at the cost of a few small queries per sign-in, and old rows are deleted as their windows pass. Client addresses are only right behind a proxy listed in [`[server] trusted_proxies`](#server).
 
 ```toml
 [server]

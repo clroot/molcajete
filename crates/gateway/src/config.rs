@@ -171,6 +171,19 @@ pub struct ThrottleConfig {
     pub max_concurrent_verifications: usize,
     #[serde(default = "default_verification_wait_secs")]
     pub verification_wait_secs: u64,
+    /// Where failures, lockouts and the addresses users signed in from are
+    /// kept: in this gateway's memory (the default), or in the database,
+    /// shared by every replica and kept over restarts.
+    #[serde(default)]
+    pub store: ThrottleStore,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThrottleStore {
+    #[default]
+    Memory,
+    Database,
 }
 
 impl Default for ThrottleConfig {
@@ -183,6 +196,7 @@ impl Default for ThrottleConfig {
             known_address_days: default_known_address_days(),
             max_concurrent_verifications: 0,
             verification_wait_secs: default_verification_wait_secs(),
+            store: ThrottleStore::default(),
         }
     }
 }

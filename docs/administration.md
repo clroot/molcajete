@@ -39,7 +39,9 @@ The gateway counts failed password sign-ins and, past a limit, refuses further a
 - **A successful sign-in** forgets that address's failures for that username only. Signing in to one's own account does not clear guesses at another account from the same address.
 - **Password checks run a few at a time** (as many as the server has CPUs), so a burst of sign-ins cannot take the CPU from open sessions. A sign-in that waits more than 10 seconds for its turn gets `503` and can be retried.
 
-The counters are kept in memory, per gateway replica, and a restart clears them, which is also the way to lift a lockout early. Each lockout is recorded once in the audit log as `login.throttled` and counted in `molcajete_gateway_logins_throttled_total` ([observability.md](observability.md#gateway)); the limits are set in [`[auth.throttle]`](deployment.md#auth).
+By default the counters are kept in memory, per gateway replica, and a restart clears them. With several replicas each one counts on its own, so an attacker gets that many times the attempts; `[auth.throttle] store = "database"` keeps the failures, the lockouts and the addresses users signed in from in the database instead, shared by every replica and kept over restarts. Each lockout is recorded once in the audit log as `login.throttled` and counted in `molcajete_gateway_logins_throttled_total` ([observability.md](observability.md#gateway)); the limits are set in [`[auth.throttle]`](deployment.md#auth).
+
+**Lifting a lockout early.** *Sign-in lockouts* under *Users* lists who is locked out (a username or an address) and until when, and unlocks one or everyone; *Unlock sign-in* in a user's settings forgets that user's failed sign-ins. In memory, this sees and clears only the lockouts of the gateway replica that answers; with the database, all of them. From the server, [`clear-throttle`](#recovering-access) does the same with the database store. Each unlock is recorded as `login.unlock`.
 
 Behind a reverse proxy, the client's address is only known when the proxy is listed in [`[server] trusted_proxies`](deployment.md#reverse-proxy). Otherwise every user has the proxy's address and they share the per-address limit: a few typing mistakes anywhere would lock everyone out for five minutes.
 
@@ -77,6 +79,14 @@ echo 'new-password' | molcajete-gateway --config gateway.toml set-password admin
 ```
 
 In a container, run it in the gateway container with the same configuration (and `MOLCAJETE_DATABASE_URL` or `MOLCAJETE_DATA_DIR`, if set).
+
+`clear-throttle` lifts a lockout from [failed sign-ins](#repeated-failed-sign-ins) for a username, an address or everyone, with `[auth.throttle] store = "database"` (in memory, the running gateway holds them: use the web UI or restart it):
+
+```sh
+molcajete-gateway --config gateway.toml clear-throttle --username admin
+molcajete-gateway --config gateway.toml clear-throttle --address 203.0.113.9
+molcajete-gateway --config gateway.toml clear-throttle --all
+```
 
 `reset-mfa` turns [two-step sign-in](#two-step-sign-in) off for a user, the same way, for an administrator who lost both their phone and their recovery codes:
 
@@ -587,6 +597,7 @@ The gateway keeps a record of every administrative change and every sign-in in i
 | --- | --- |
 | `login.success`, `login.failure` | Password sign-in. With [two-step sign-in](#two-step-sign-in), `login.success` is recorded once the code is accepted and carries `secondFactor` (`totp`, `recovery_code` or `passkey`); a sign-in with a [passkey alone](#passkeys-and-security-keys) has `source` `passkey`. A [directory sign-in](#directory-sign-in-ldap) carries `source` `ldap` and its own [reasons](#when-directory-sign-in-fails); a user [named by an authenticating proxy](#sign-in-through-an-authenticating-proxy) has `login.success` with `source` `header` once per session lifetime. Failures carry `reason`: `unknown_user`, `wrong_password`, `disabled`, `no_password` (a single sign-on account), `wrong_code` or `wrong_passkey`. |
 | `login.throttled` | Too many failed sign-ins: attempts are refused for a while ([Repeated failed sign-ins](#repeated-failed-sign-ins)). Recorded once when the lockout starts, with the username typed in that attempt, `reason` (`address`, `username`, or `code` for ten wrong codes in a row) and `retryAfterSecs`. |
+| `login.unlock` | Failed sign-ins forgotten so that someone can sign in at once ([Lifting a lockout early](#repeated-failed-sign-ins)): `kind` (`username`, `address` or `all`), `key` and how many `failures`. The actor is the administrator; from `clear-throttle`, no actor and source `command line`. |
 | `logout` | Signing out. Sessions that expire are not recorded. |
 | `user.password` | A user changed their own password. |
 | `mfa.enable`, `mfa.disable` | A user turned two-step sign-in on (`duringSignIn` when it was required at sign-in) or off. |

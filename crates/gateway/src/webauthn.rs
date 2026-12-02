@@ -570,7 +570,7 @@ pub async fn login_finish(
         .is_none()
     {
         metrics::counter!("molcajete_gateway_mfa_failures_total").increment(1);
-        state.throttle.failed(&user.username, client.ip);
+        state.throttle.failed(&user.username, client.ip).await;
         let entry = Entry::new(action::LOGIN_FAILURE)
             .by(&user)
             .from(&address)
