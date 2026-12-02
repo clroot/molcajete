@@ -359,6 +359,8 @@ pub(crate) mod tests {
 
     /// Every table, children first.
     const TABLES: &[&str] = &[
+        "molcajete_recovery_code",
+        "molcajete_mfa_login",
         "molcajete_session_ticket",
         "molcajete_api_token",
         "molcajete_audit_log",
