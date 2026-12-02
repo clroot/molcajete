@@ -226,7 +226,7 @@ password = "change-me"
 
 The gateway image sets `MOLCAJETE_CONFIG=/etc/molcajete/gateway.toml`, `MOLCAJETE_LISTEN=0.0.0.0:8080`, `MOLCAJETE_STATIC_DIR=/usr/share/molcajete/web` and `MOLCAJETE_DATA_DIR=/var/lib/molcajete`, so the file need not repeat them.
 
-Two subcommands work on the database directly, without a running gateway. They open it from the same configuration (and apply pending migrations), so run them with the same `--database-url` or `--data-dir` as the server, for example with `kubectl exec` in the gateway container.
+Three subcommands work on the database directly, without a running gateway. They open it from the same configuration (and apply pending migrations), so run them with the same `--database-url` or `--data-dir` as the server, for example with `kubectl exec` in the gateway container.
 
 - `set-password <username>` recovers access. It reads the password (at least 8 characters) from stdin, and makes the account an enabled administrator, creating it if needed:
 
@@ -234,7 +234,8 @@ Two subcommands work on the database directly, without a running gateway. They o
   echo 'new-password' | molcajete-gateway --config gateway.toml set-password admin
   ```
 
-- `rotate-key` re-encrypts every stored connection credential with the current secret key ([Rotating the key](#rotating-the-key)).
+- `reset-mfa <username>` turns a user's [two-step sign-in](administration.md#two-step-sign-in) off, for a user who lost their authenticator app and recovery codes.
+- `rotate-key` re-encrypts every stored connection credential, and every user's two-step sign-in secret, with the current secret key ([Rotating the key](#rotating-the-key)).
 
 ### `[server]`
 
@@ -293,6 +294,19 @@ trusted_proxies = ["10.42.0.0/16"]
 [auth.throttle]
 address_failures = 10
 username_failures = 20
+```
+
+`[auth.mfa]` is [two-step sign-in](administration.md#two-step-sign-in) with an authenticator app. Users can turn it on for themselves without this section.
+
+| Key | Default | |
+| --- | --- | --- |
+| `required` | `false` | Every user must use it for password sign-ins; one who has not set it up does so at their next sign-in. Groups can require it of their members instead. Single sign-on is not affected. |
+| `issuer` | `molcajete` | The name authenticator apps show for the account, next to the username. |
+
+```toml
+[auth.mfa]
+required = true
+issuer = "Example remote desktops"
 ```
 
 ### `[secrets]`

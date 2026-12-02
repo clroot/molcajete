@@ -43,6 +43,19 @@ The counters are kept in memory, per gateway replica, and a restart clears them,
 
 Behind a reverse proxy, the client's address is only known when the proxy is listed in [`[server] trusted_proxies`](deployment.md#reverse-proxy). Otherwise every user has the proxy's address and they share the per-address limit: a few typing mistakes anywhere would lock everyone out for five minutes.
 
+### Two-step sign-in
+
+A user can ask for a code from an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Aegis, …) after their password: *Two-step sign-in* in the side menu shows a QR code to scan, and the first code from the app turns it on. The codes are the usual six digits that change every 30 seconds (TOTP, RFC 6238); one from the 30 seconds before or after is accepted too, for phones whose clock is a little off, and each code works once.
+
+- **Recovery codes.** Turning it on shows ten recovery codes, once. Each can stand in for a code from the app one time, for a lost or broken phone. *Two-step sign-in* shows how many are left and makes a new set, which replaces the old one.
+- **Turning it off** takes a code from the app or a recovery code, and is not offered when it is required.
+- **Requiring it.** `[auth.mfa] required = true` ([configuration](deployment.md#auth)) requires it of every user; *Require two-step sign-in* on a [user group](#user-groups) requires it of the group's members. A user who must use it and has not set it up does so at their next sign-in, after the password and before reaching the gateway. A change does not end sessions that are already open.
+- **Only password sign-ins** ask for a code. [Single sign-on](#single-sign-on-openid-connect) leaves the second factor to the identity provider: require it there. This also holds for a user who has a password here and is linked to an identity at the provider. [API tokens](#api-tokens) and [one-time session links](#one-time-session-links) are not asked for one either; creating a token needs a signed-in session, which asked for a code. A token cannot turn two-step sign-in on or off, or reset it for someone.
+- **Guessing.** A wrong code counts as a failed sign-in in the [limits above](#repeated-failed-sign-ins). The code step of a sign-in lasts five minutes and takes five codes, after which the user signs in again from the password; ten wrong codes in a row refuse every code for that user for fifteen minutes. These two limits are kept in the database, so they hold across gateway replicas.
+- **Lost phone and recovery codes.** An administrator turns two-step sign-in off for a user with *Reset two-step sign-in* under *Users*; when it is required, the user sets it up again at their next sign-in. Without an administrator who can sign in, use [`reset-mfa`](#recovering-access) on the server.
+
+The secret of each user is encrypted in the database with the key of the [stored credentials](#stored-credentials) and goes with it: back the key up with the database, and [`rotate-key`](deployment.md#rotating-the-key) re-encrypts the secrets too. The *Users* list shows who has it on.
+
 ### Recovering access
 
 `set-password` sets a user's password from standard input and makes the account an enabled administrator, creating it if it does not exist. It works directly on the database, so the gateway does not need to be running:
@@ -52,6 +65,12 @@ echo 'new-password' | molcajete-gateway --config gateway.toml set-password admin
 ```
 
 In a container, run it in the gateway container with the same configuration (and `MOLCAJETE_DATABASE_URL` or `MOLCAJETE_DATA_DIR`, if set).
+
+`reset-mfa` turns [two-step sign-in](#two-step-sign-in) off for a user, the same way, for an administrator who lost both their phone and their recovery codes:
+
+```sh
+molcajete-gateway --config gateway.toml reset-mfa admin
+```
 
 ## Roles
 
@@ -436,10 +455,13 @@ The gateway keeps a record of every administrative change and every sign-in in i
 
 | Action | When |
 | --- | --- |
-| `login.success`, `login.failure` | Password sign-in. Failures carry `reason`: `unknown_user`, `wrong_password`, `disabled` or `no_password` (a single sign-on account). |
-| `login.throttled` | Too many failed sign-ins: attempts are refused for a while ([Repeated failed sign-ins](#repeated-failed-sign-ins)). Recorded once when the lockout starts, with the username typed in that attempt, `reason` (`address` or `username`) and `retryAfterSecs`. |
+| `login.success`, `login.failure` | Password sign-in. With [two-step sign-in](#two-step-sign-in), `login.success` is recorded once the code is accepted and carries `secondFactor` (`totp` or `recovery_code`). Failures carry `reason`: `unknown_user`, `wrong_password`, `disabled`, `no_password` (a single sign-on account) or `wrong_code`. |
+| `login.throttled` | Too many failed sign-ins: attempts are refused for a while ([Repeated failed sign-ins](#repeated-failed-sign-ins)). Recorded once when the lockout starts, with the username typed in that attempt, `reason` (`address`, `username`, or `code` for ten wrong codes in a row) and `retryAfterSecs`. |
 | `logout` | Signing out. Sessions that expire are not recorded. |
 | `user.password` | A user changed their own password. |
+| `mfa.enable`, `mfa.disable` | A user turned two-step sign-in on (`duringSignIn` when it was required at sign-in) or off. |
+| `mfa.recovery_codes`, `mfa.recovery_use` | A user made a new set of recovery codes, or signed in with one (`left`: how many remain). |
+| `mfa.reset` | Two-step sign-in turned off for a user by an administrator, or with `reset-mfa` (no actor, source `command line`). The target is the user. |
 | `oidc.login.success`, `oidc.login.failure` | Single sign-on. Failures carry the `reason` the browser sees (`expired`, `cancelled`, `not_allowed`, ...) and the `error` the gateway logged. |
 | `oidc.user.create`, `oidc.user.link`, `oidc.user.rename`, `oidc.user.groups`, `oidc.user.role` | What the provider changed at sign-in: a user created on their first sign-in or linked to their identity, renamed after the provider, groups or role set from the provider's groups. The actor is the user signing in. |
 | `user.create`, `user.update`, `user.delete` | Users, including their role, disabled state, groups and grants. A password set by an administrator shows as a changed `password`. |
@@ -523,6 +545,8 @@ curl -c cookies -H 'Content-Type: application/json' \
 curl -b cookies https://molcajete.example.com/api/recordings
 curl -b cookies -OJ 'https://molcajete.example.com/api/recordings/<id>/file?download=true'
 ```
+
+For an account with [two-step sign-in](#two-step-sign-in), the login answers `{"mfa": "verify"}` (or `"enroll"`) and sets a `molcajete_mfa` cookie instead of the session's; `POST /api/auth/login/totp` with `{"code": "…"}` and that cookie opens the session. Scripts are better off with an API token, which needs no code.
 
 | Route | Methods | Who |
 | --- | --- | --- |

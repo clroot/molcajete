@@ -32,6 +32,14 @@ port = 4822
 # max_age_days = 90                             # 0 keeps recordings forever
 # max_total_size = "200 GiB"                    # the oldest go first; 0 = no limit
 
+# Two-step sign-in with an authenticator app (docs/administration.md,
+# "Two-step sign-in"). Users can turn it on for themselves; `required` makes
+# everyone set it up at their next password sign-in. Groups can require it
+# of their members in the web UI.
+# [auth.mfa]
+# required = false
+# issuer = "molcajete"                          # the name shown in the app
+
 # Audit log of sign-ins and administrative changes (Audit log in the web UI).
 # [audit]
 # retention_days = 365                          # 0 keeps entries forever
