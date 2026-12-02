@@ -477,11 +477,13 @@ fn back_with_error(code: &str, cookies: impl IntoIterator<Item = HeaderValue>) -
 }
 
 /// `GET /api/auth/providers`: how the login page lets people sign in.
-pub async fn providers(State(state): State<Arc<AppState>>) -> Json<Value> {
+pub async fn providers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
     Json(serde_json::json!({
         "passwordLogin": state.password_login(),
         // Users without a password here can sign in through the directory.
         "ldap": state.ldap.is_some(),
+        // Signing in with a passkey alone works at this address.
+        "passkeys": crate::webauthn::rp_for(&state, &headers).is_some(),
         "oidc": state.oidc.as_ref().map(|o| serde_json::json!({
             "displayName": o.config.display_name,
         })),

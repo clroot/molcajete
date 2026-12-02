@@ -79,13 +79,15 @@ pub fn restricted(method: &Method, path: &str, owner_id: &str) -> Option<&'stati
     if *method == Method::PUT && path == "/auth/password" {
         return Some("API tokens cannot change passwords; sign in to change yours.");
     }
-    if *method != Method::GET && path.starts_with("/auth/totp") {
+    if *method != Method::GET
+        && (path.starts_with("/auth/totp") || path.starts_with("/auth/passkeys"))
+    {
         return Some("API tokens cannot change two-step sign-in; sign in to change it.");
     }
-    let user_totp = path
+    let user_mfa = path
         .strip_prefix("/users/")
-        .and_then(|rest| rest.strip_suffix("/totp"));
-    if user_totp.is_some() && *method != Method::GET {
+        .is_some_and(|rest| rest.ends_with("/totp") || rest.contains("/passkeys"));
+    if user_mfa && *method != Method::GET {
         return Some("API tokens cannot reset two-step sign-in; sign in to reset it.");
     }
     let own_account = path

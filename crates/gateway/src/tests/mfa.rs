@@ -106,7 +106,13 @@ async fn signing_in_with_a_code_or_a_recovery_code() {
     let status = body_json(app.get("/api/auth/totp", Some(&bob)).await).await;
     assert_eq!(
         status,
-        json!({ "enabled": false, "required": false, "recoveryCodesLeft": 0 })
+        json!({
+            "enabled": false,
+            "required": false,
+            "recoveryCodesLeft": 0,
+            "passkeyCount": 0,
+            "passkeysHere": false,
+        })
     );
 
     // Setting it up: the first code confirms the secret.

@@ -32,6 +32,7 @@ mod token_flow_tests;
 mod tokens;
 mod totp;
 mod tunnel;
+mod webauthn;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -113,6 +114,8 @@ pub struct AppState {
     /// Users named by an authenticating proxy, when `[header_auth]` is
     /// configured.
     pub header_auth: Option<header_auth::HeaderAuth>,
+    /// Passkeys, when some address allows them (`[auth.webauthn]`).
+    pub webauthn: Option<webauthn::RelyingParties>,
     /// Failed password sign-ins and the Argon2 verification slots.
     pub throttle: throttle::LoginThrottle,
     /// One-time credentials for IronRDP's web client.
@@ -263,6 +266,28 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/auth/totp/confirm", post(mfa::confirm_setup))
         .route("/auth/totp/disable", post(mfa::disable))
         .route("/auth/totp/recovery-codes", post(mfa::new_recovery_codes))
+        .route("/auth/passkeys", get(webauthn::list))
+        .route(
+            "/auth/passkeys/register/start",
+            post(webauthn::register_start),
+        )
+        .route(
+            "/auth/passkeys/register/finish",
+            post(webauthn::register_finish),
+        )
+        .route("/auth/passkeys/{id}/remove", post(webauthn::remove))
+        .route("/auth/login/passkey/start", post(webauthn::login_start))
+        .route("/auth/login/passkey/finish", post(webauthn::login_finish))
+        .route(
+            "/auth/login/passkey/register/start",
+            post(webauthn::login_register_start),
+        )
+        .route(
+            "/auth/login/passkey/register/finish",
+            post(webauthn::login_register_finish),
+        )
+        .route("/auth/passkey/start", post(webauthn::passwordless_start))
+        .route("/auth/passkey/finish", post(webauthn::passwordless_finish))
         .route("/auth/logout", post(api::logout))
         .route("/auth/me", get(api::me))
         .route("/auth/password", put(api::change_password))
@@ -307,6 +332,11 @@ fn router(state: Arc<AppState>) -> Router {
                 .delete(api::delete_user),
         )
         .route("/users/{id}/totp", delete(mfa::reset))
+        .route("/users/{id}/passkeys", get(webauthn::user_passkeys))
+        .route(
+            "/users/{id}/passkeys/{passkey}",
+            delete(webauthn::remove_user_passkey),
+        )
         .route("/groups", get(api::list_groups).post(api::create_group))
         .route(
             "/groups/{id}",
@@ -480,6 +510,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(ldap) = &ldap {
         info!(urls = ?ldap.config().urls, "password sign-in against an LDAP directory");
     }
+    let webauthn = webauthn::RelyingParties::new(&config)?;
     let header_auth = config
         .header_auth
         .clone()
@@ -541,6 +572,7 @@ async fn main() -> anyhow::Result<()> {
         oidc,
         ldap,
         header_auth,
+        webauthn,
     });
     let listener = tokio::net::TcpListener::bind(listen).await?;
     info!(%listen, "gateway listening");
@@ -629,6 +661,7 @@ mod tests {
                 .header_auth
                 .clone()
                 .map(|c| crate::header_auth::HeaderAuth::new(c).unwrap()),
+            webauthn: crate::webauthn::RelyingParties::new(&config).unwrap(),
             ironrdp: crate::ironrdp::Grants::default(),
             config,
             db,

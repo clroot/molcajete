@@ -82,14 +82,17 @@ pub async fn required(state: &AppState, user: &User) -> Result<bool, DbError> {
     Ok(state.config.auth.mfa.required || state.db.group_requires_mfa(&user.id).await?)
 }
 
-/// After a correct password: the response asking for a code, when the user
-/// needs one; `None` to open the session right away.
+/// After a correct password: the response asking for a code or a passkey,
+/// when the user needs one; `None` to open the session right away. It says
+/// which ways the user has (`methods`): a passkey only when they have one
+/// for the address in use.
 pub async fn after_password(
     state: &AppState,
     user: &User,
-    secure: bool,
+    headers: &HeaderMap,
 ) -> ApiResult<Option<Response>> {
-    let step = if user.totp_enabled {
+    let secure = auth::is_https(headers);
+    let step = if user.has_mfa() {
         Step::Verify
     } else if required(state, user).await? {
         Step::Enroll
@@ -106,8 +109,24 @@ pub async fn after_password(
         )
         .await?;
     let cookie = pending_cookie(&token, PENDING_TTL.as_secs(), secure);
+    let rp_id = crate::webauthn::rp_for(state, headers);
+    let passkey = match rp_id {
+        Some(rp_id) => !state.db.passkeys(&user.id, Some(rp_id)).await?.is_empty(),
+        None => false,
+    };
+    let methods = json!({
+        "passkey": passkey,
+        "totp": user.totp_enabled,
+        "recoveryCode": user.has_mfa(),
+        // Whether a passkey can be set up here, for `enroll`.
+        "passkeySetup": rp_id.is_some(),
+    });
     Ok(Some(
-        ([(header::SET_COOKIE, cookie)], Json(json!({ "mfa": step }))).into_response(),
+        (
+            [(header::SET_COOKIE, cookie)],
+            Json(json!({ "mfa": step, "methods": methods })),
+        )
+            .into_response(),
     ))
 }
 
@@ -121,12 +140,12 @@ fn pending_cookie(token: &str, max_age_secs: u64, secure: bool) -> HeaderValue {
 
 /// `410 Gone`, unlike a wrong code's `401`: the page starts again from the
 /// password.
-fn expired() -> ApiError {
+pub(crate) fn expired() -> ApiError {
     ApiError::new(StatusCode::GONE, "This sign-in has expired. Sign in again.")
 }
 
 /// The hash of this browser's pending sign-in token.
-fn pending_hash(headers: &HeaderMap) -> ApiResult<String> {
+pub(crate) fn pending_hash(headers: &HeaderMap) -> ApiResult<String> {
     auth::cookie(headers, PENDING_COOKIE)
         .map(auth::token_hash)
         .ok_or_else(expired)
@@ -134,7 +153,11 @@ fn pending_hash(headers: &HeaderMap) -> ApiResult<String> {
 
 /// The enabled user of the pending sign-in, counting one more code tried
 /// when `attempt`.
-async fn pending_user(state: &AppState, token_hash: &str, attempt: bool) -> ApiResult<User> {
+pub(crate) async fn pending_user(
+    state: &AppState,
+    token_hash: &str,
+    attempt: bool,
+) -> ApiResult<User> {
     let user_id = if attempt {
         state.db.take_mfa_attempt(token_hash, MAX_ATTEMPTS).await
     } else {
@@ -153,9 +176,10 @@ async fn pending_user(state: &AppState, token_hash: &str, attempt: bool) -> ApiR
 
 /// How a code was accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Accepted {
+pub(crate) enum Accepted {
     Totp,
     RecoveryCode,
+    Passkey,
 }
 
 impl Accepted {
@@ -163,6 +187,7 @@ impl Accepted {
         match self {
             Self::Totp => "totp",
             Self::RecoveryCode => "recovery_code",
+            Self::Passkey => "passkey",
         }
     }
 }
@@ -186,15 +211,20 @@ async fn check_code(
     totp: &Totp,
     code: &str,
 ) -> ApiResult<Result<Accepted, Option<Throttled>>> {
-    let Some(secret) = &totp.secret else {
+    if !user.has_mfa() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "Two-step sign-in is not set up for this account.",
         ));
-    };
+    }
     let accepted = if totp::as_code(code).is_some() {
         let now = now_millis() / 1000;
-        match totp::verify(secret, code, now, totp.last_step) {
+        // A passkey-only user has no TOTP: any code is wrong.
+        match totp
+            .secret
+            .as_deref()
+            .and_then(|secret| totp::verify(secret, code, now, totp.last_step))
+        {
             Some(step) => state
                 .db
                 .take_totp_step(&user.id, step)
@@ -292,7 +322,7 @@ pub async fn verify_login(
 
 /// Opens the session of a sign-in whose code was accepted; the cookies to
 /// set.
-async fn finish_sign_in(
+pub(crate) async fn finish_sign_in(
     state: &AppState,
     user: &User,
     token_hash: &str,
@@ -367,7 +397,12 @@ async fn confirm(state: &AppState, user: &User, code: &str) -> ApiResult<Option<
     let Some(step) = totp::verify(pending, code, now_millis() / 1000, None) else {
         return Ok(None);
     };
-    let codes = totp::new_recovery_codes();
+    // A user with passkeys has recovery codes already: they stay.
+    let codes = if user.passkey_count > 0 {
+        Vec::new()
+    } else {
+        totp::new_recovery_codes()
+    };
     let hashes: Vec<String> = codes.iter().map(|c| totp::recovery_code_hash(c)).collect();
     match state.db.confirm_totp(&user.id, step, &hashes).await {
         Ok(()) => Ok(Some(codes)),
@@ -404,6 +439,12 @@ pub struct Enrolled {
     #[serde(flatten)]
     me: Me,
     recovery_codes: Vec<String>,
+}
+
+impl Enrolled {
+    pub(crate) fn new(me: Me, recovery_codes: Vec<String>) -> Self {
+        Self { me, recovery_codes }
+    }
 }
 
 /// `POST /api/auth/login/totp/confirm`: the first code of the secret set up
@@ -448,19 +489,27 @@ pub async fn confirm_login(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
+    /// TOTP is on.
     enabled: bool,
     required: bool,
     recovery_codes_left: i64,
+    /// The user's passkeys, at every address.
+    passkey_count: i64,
+    /// Passkeys can be set up and used at the address in use.
+    passkeys_here: bool,
 }
 
 pub async fn status(
     State(state): State<Arc<AppState>>,
     CurrentUser(user): CurrentUser,
+    headers: HeaderMap,
 ) -> ApiResult<Json<Status>> {
     Ok(Json(Status {
         enabled: user.totp_enabled,
         required: required(&state, &user).await?,
         recovery_codes_left: state.db.count_recovery_codes(&user.id).await?,
+        passkey_count: user.passkey_count,
+        passkeys_here: crate::webauthn::rp_for(&state, &headers).is_some(),
     }))
 }
 
@@ -499,7 +548,7 @@ pub async fn confirm_setup(
 
 /// Checks the code a signed-in user gives to change their TOTP: a wrong one
 /// is counted like one at sign-in. `Some` is the refusal of a lockout.
-async fn check_own_code(
+pub(crate) async fn check_own_code(
     state: &AppState,
     user: &User,
     address: &ClientAddress,
@@ -512,7 +561,7 @@ async fn check_own_code(
         ));
     }
     match check_code(state, user, &totp, code).await? {
-        Ok(Accepted::Totp) => Ok(None),
+        Ok(Accepted::Totp | Accepted::Passkey) => Ok(None),
         Ok(Accepted::RecoveryCode) => {
             record_recovery_use(state, user, address).await;
             Ok(None)
@@ -531,7 +580,8 @@ pub async fn disable(
     address: ClientAddress,
     Json(body): Json<CodeRequest>,
 ) -> ApiResult<Response> {
-    if required(&state, &user).await? {
+    // With passkeys, two-step sign-in stays on without TOTP.
+    if user.passkey_count == 0 && required(&state, &user).await? {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "Two-step sign-in is required for your account; it cannot be turned off.",
@@ -540,7 +590,11 @@ pub async fn disable(
     if let Some(refused) = check_own_code(&state, &user, &address, &body.code).await? {
         return Ok(refused);
     }
-    state.db.reset_totp(&user.id).await?;
+    if user.passkey_count > 0 {
+        state.db.disable_totp(&user.id).await?;
+    } else {
+        state.db.reset_totp(&user.id).await?;
+    }
     let entry = Entry::new(action::MFA_DISABLE).by(&user).from(&address);
     audit::record(&state.db, entry).await;
     Ok(StatusCode::NO_CONTENT.into_response())

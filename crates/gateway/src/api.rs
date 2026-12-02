@@ -150,6 +150,7 @@ pub async fn login(
             address: &address,
             client: &client,
             secure: auth::is_https(&headers),
+            headers: &headers,
         };
         return directory_login(&state, directory, attempt).await;
     }
@@ -199,7 +200,7 @@ pub async fn login(
 
     // A user with two-step sign-in gets a code to enter instead of a
     // session; the failure counters are cleared once the code is right.
-    if let Some(ask) = mfa::after_password(&state, &user, auth::is_https(&headers)).await? {
+    if let Some(ask) = mfa::after_password(&state, &user, &headers).await? {
         return Ok(ask);
     }
     state.throttle.succeeded(&body.username, client.ip);
@@ -219,6 +220,7 @@ struct DirectoryLogin<'a> {
     address: &'a ClientAddress,
     client: &'a Client,
     secure: bool,
+    headers: &'a HeaderMap,
 }
 
 fn incorrect_password() -> ApiError {
@@ -240,6 +242,7 @@ async fn directory_login(
         address,
         client,
         secure,
+        headers,
     } = attempt;
     let failure = |reason: &str| {
         let entry = Entry::new(action::LOGIN_FAILURE);
@@ -303,7 +306,7 @@ async fn directory_login(
         };
     // The directory's groups may have taken connections away.
     sessions::policy::enforce(state, &user, address).await;
-    if let Some(ask) = mfa::after_password(state, &user, secure).await? {
+    if let Some(ask) = mfa::after_password(state, &user, headers).await? {
         return Ok(ask);
     }
     state.throttle.succeeded(typed, client.ip);
@@ -409,6 +412,10 @@ pub struct Me {
 }
 
 impl Me {
+    pub fn password_sign_in(&self) -> bool {
+        self.password_sign_in
+    }
+
     pub async fn load(state: &AppState, user: User) -> ApiResult<Self> {
         let has_password = state.db.password_hash(&user.id).await? != auth::NO_PASSWORD;
         let password_sign_in = has_password
