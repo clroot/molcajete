@@ -67,6 +67,7 @@ async fn sso(extra: &str) -> Sso {
         oidc: Some(oidc),
         ldap: None,
         header_auth: None,
+        webauthn: None,
     });
     Sso {
         router: router(state.clone()),
@@ -173,6 +174,7 @@ async fn first_sign_in_creates_the_user() {
             "passwordLogin": true,
             "oidc": { "displayName": "single sign-on" },
             "ldap": false,
+            "passkeys": false,
         })
     );
 
@@ -657,6 +659,7 @@ async fn unreachable_provider_is_reported() {
         oidc: Some(Oidc::new(config).unwrap()),
         ldap: None,
         header_auth: None,
+        webauthn: None,
     });
     let response = router(state)
         .oneshot(

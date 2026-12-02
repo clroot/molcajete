@@ -1,5 +1,5 @@
 // Two-step sign-in: what the screens show of a secret, a QR code and recovery codes.
-import {ApiError, type LoginResult, type MfaStep} from '../api';
+import {ApiError, type LoginResult, type MfaStep, type TotpStatus, type User} from '../api';
 
 /** Few enough recovery codes left to suggest making new ones. */
 export const FEW_RECOVERY_CODES = 3;
@@ -23,11 +23,39 @@ export function qrImageSrc(svg: string): string {
 export function recoveryCodesText(codes: string[], account: string): string {
   return [
     `molcajete recovery codes for ${account}`,
-    'Each code signs you in once, instead of a code from your authenticator app.',
+    'Each code signs you in once, when you cannot use your passkey or authenticator app.',
     '',
     ...codes,
     '',
   ].join('\n');
+}
+
+/** The user has a second step: an authenticator app, or a passkey or security key. */
+export function hasTwoStep(user: Pick<User, 'totpEnabled' | 'passkeyCount'>): boolean {
+  return user.totpEnabled || user.passkeyCount > 0;
+}
+
+/** The signed-in user's two-step sign-in is on. */
+export function isTwoStepOn(status: Pick<TotpStatus, 'enabled' | 'passkeyCount'>): boolean {
+  return status.enabled || status.passkeyCount > 0;
+}
+
+/**
+ * Removing one passkey turns two-step sign-in off: there is no app and no
+ * other passkey. The gateway then asks for a recovery code.
+ */
+export function isLastPasskey(status: Pick<TotpStatus, 'enabled' | 'passkeyCount'>): boolean {
+  return !status.enabled && status.passkeyCount <= 1;
+}
+
+/** The longest name a passkey can have, in characters. */
+export const MAX_PASSKEY_NAME = 64;
+
+/** The name the gateway gives a passkey added without one. */
+export const DEFAULT_PASSKEY_NAME = 'Passkey';
+
+export function isPasskeyNameTooLong(name: string): boolean {
+  return [...name.trim()].length > MAX_PASSKEY_NAME;
 }
 
 export function hasFewRecoveryCodes(left: number): boolean {

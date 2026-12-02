@@ -19,6 +19,7 @@ mod recordings;
 mod sessions;
 mod tokens;
 mod users;
+mod webauthn;
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -43,6 +44,7 @@ pub use oidc::PendingLogin;
 pub use recordings::Recording;
 pub use tokens::{ApiToken, NewApiToken, NewSessionTicket};
 pub use users::{NewUser, Role, User, UserUpdate};
+pub use webauthn::{Ceremony, Passkey};
 
 static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("migrations/sqlite");
 static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("migrations/postgres");
@@ -359,6 +361,8 @@ pub(crate) mod tests {
 
     /// Every table, children first.
     const TABLES: &[&str] = &[
+        "molcajete_webauthn_ceremony",
+        "molcajete_webauthn_credential",
         "molcajete_recovery_code",
         "molcajete_mfa_login",
         "molcajete_session_ticket",

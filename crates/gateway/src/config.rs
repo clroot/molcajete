@@ -86,6 +86,9 @@ pub struct AuthConfig {
     /// `[auth.mfa]`: two-step sign-in with TOTP codes.
     #[serde(default)]
     pub mfa: MfaConfig,
+    /// `[auth.webauthn]`: passkeys and security keys.
+    #[serde(default)]
+    pub webauthn: WebauthnConfig,
 }
 
 impl Default for AuthConfig {
@@ -94,6 +97,7 @@ impl Default for AuthConfig {
             session_ttl_hours: default_session_ttl_hours(),
             throttle: ThrottleConfig::default(),
             mfa: MfaConfig::default(),
+            webauthn: WebauthnConfig::default(),
         }
     }
 }
@@ -110,6 +114,18 @@ pub struct MfaConfig {
     /// The name authenticator apps show for the account.
     #[serde(default = "default_mfa_issuer")]
     pub issuer: String,
+}
+
+/// `[auth.webauthn]`: passkeys and security keys (see `webauthn.rs`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebauthnConfig {
+    /// The browser-visible addresses (`https://host[:port]`) where
+    /// passkeys can be registered and used; each passkey works only at the
+    /// host it was registered at. Without the key, `[server] public_url`;
+    /// an empty list turns passkeys off.
+    #[serde(default)]
+    pub origins: Option<Vec<String>>,
 }
 
 impl Default for MfaConfig {

@@ -1,4 +1,6 @@
 // Thin client for the gateway's JSON API (crates/gateway/src/api.rs).
+import type {Ceremony} from './auth/passkey';
+import type {AssertionJson, CreationOptionsJson, RegistrationJson, RequestOptionsJson} from './auth/webauthn';
 
 /** Fixed roles, from least to most: see `Role` in crates/gateway/src/db/users.rs. */
 export type Role = 'user' | 'connection_manager' | 'admin';
@@ -15,6 +17,8 @@ export type User = {
   disabled: boolean;
   /** The user signs in with a code from an authenticator app after the password. */
   totpEnabled: boolean;
+  /** How many passkeys and security keys the user has, at every address. */
+  passkeyCount: number;
   createdAt: number;
   lastLoginAt: number | null;
 };
@@ -260,14 +264,27 @@ export type AuthProviders = {
   oidc: {displayName: string} | null;
   /** Users without a password here sign in with their directory password. */
   ldap: boolean;
+  /** Passkeys work at this address: signing in with one alone, without a password. */
+  passkeys: boolean;
+};
+
+/** The ways a sign-in can go on after the password. */
+export type MfaMethods = {
+  /** The user has a passkey for this address. */
+  passkey: boolean;
+  /** The user has an authenticator app. */
+  totp: boolean;
+  recoveryCode: boolean;
+  /** A passkey can be set up at this address, for `enroll`. */
+  passkeySetup: boolean;
 };
 
 /**
  * What a correct password leads to when the account uses two-step sign-in:
- * enter a code (`verify`), or set it up first (`enroll`). No session is
- * open yet; the gateway keeps the sign-in pending for five minutes.
+ * a passkey or a code (`verify`), or set it up first (`enroll`). No session
+ * is open yet; the gateway keeps the sign-in pending for five minutes.
  */
-export type MfaStep = {mfa: 'verify' | 'enroll'};
+export type MfaStep = {mfa: 'verify' | 'enroll'; methods: MfaMethods};
 
 /** `POST /api/auth/login`: the signed-in user, or the step that comes next. */
 export type LoginResult = Me | MfaStep;
@@ -276,7 +293,31 @@ export type LoginResult = Me | MfaStep;
 export type TotpSetup = {secret: string; uri: string; qrSvg: string};
 
 /** The signed-in user's two-step sign-in (`GET /api/auth/totp`). */
-export type TotpStatus = {enabled: boolean; required: boolean; recoveryCodesLeft: number};
+export type TotpStatus = {
+  /** The authenticator app is on. */
+  enabled: boolean;
+  required: boolean;
+  recoveryCodesLeft: number;
+  /** Passkeys and security keys, at every address. */
+  passkeyCount: number;
+  /** Passkeys can be added at this address. */
+  passkeysHere: boolean;
+};
+
+/** A passkey or security key (`/api/auth/passkeys`). */
+export type Passkey = {
+  /** The credential id, base64url. */
+  id: string;
+  userId: string;
+  /** The host it was added at; it works only there. */
+  rpId: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+};
+
+/** A passkey added in the settings; `recoveryCodes` only when it is the first second step. */
+export type AddedPasskey = {passkey: Passkey; recoveryCodes: string[]};
 
 /** One-time codes for when the authenticator app is not at hand; shown once. */
 export type RecoveryCodes = {recoveryCodes: string[]};
@@ -316,8 +357,9 @@ export async function request<T>(method: string, path: string, body?: unknown): 
     } catch {
       // Not JSON: keep the generic message.
     }
-    // A wrong password or code while signing in is not a lost session.
-    if (response.status === 401 && !path.startsWith('auth/login')) onUnauthorized();
+    // A wrong password, code or passkey while signing in is not a lost session.
+    if (response.status === 401 && !path.startsWith('auth/login') && !path.startsWith('auth/passkey/'))
+      onUnauthorized();
     throw new ApiError(response.status, message);
   }
   if (response.status === 204) return undefined as T;
@@ -345,6 +387,19 @@ export const api = {
   /** Sets up two-step sign-in while signing in, when the account must use it. */
   loginTotpSetup: () => request<TotpSetup>('POST', 'auth/login/totp/setup', {}),
   loginTotpConfirm: (code: string) => request<Me & RecoveryCodes>('POST', 'auth/login/totp/confirm', {code}),
+  /** A passkey after the password. */
+  loginPasskeyStart: () => request<Ceremony<RequestOptionsJson>>('POST', 'auth/login/passkey/start', {}),
+  loginPasskeyFinish: (ceremonyId: string, credential: AssertionJson) =>
+    request<Me>('POST', 'auth/login/passkey/finish', {ceremonyId, credential}),
+  /** Adds a passkey while signing in, when the account must use two-step sign-in. */
+  loginPasskeyRegisterStart: () =>
+    request<Ceremony<CreationOptionsJson>>('POST', 'auth/login/passkey/register/start', {}),
+  loginPasskeyRegisterFinish: (ceremonyId: string, name: string, credential: RegistrationJson) =>
+    request<Me & RecoveryCodes>('POST', 'auth/login/passkey/register/finish', {ceremonyId, name, credential}),
+  /** Signs in with a passkey alone, without a username or password. */
+  passkeyStart: () => request<Ceremony<RequestOptionsJson>>('POST', 'auth/passkey/start', {}),
+  passkeyFinish: (ceremonyId: string, credential: AssertionJson) =>
+    request<Me>('POST', 'auth/passkey/finish', {ceremonyId, credential}),
   /** `logoutUrl`: where to sign out at the identity provider too. */
   logout: () => request<{logoutUrl?: string} | undefined>('POST', 'auth/logout'),
   providers: authProviders,
@@ -355,6 +410,14 @@ export const api = {
   totpConfirm: (code: string) => request<RecoveryCodes>('POST', 'auth/totp/confirm', {code}),
   totpDisable: (code: string) => request<void>('POST', 'auth/totp/disable', {code}),
   newRecoveryCodes: (code: string) => request<RecoveryCodes>('POST', 'auth/totp/recovery-codes', {code}),
+  passkeys: () => request<Passkey[]>('GET', 'auth/passkeys'),
+  passkeyRegisterStart: () =>
+    request<Ceremony<CreationOptionsJson>>('POST', 'auth/passkeys/register/start', {}),
+  passkeyRegisterFinish: (ceremonyId: string, name: string, credential: RegistrationJson) =>
+    request<AddedPasskey>('POST', 'auth/passkeys/register/finish', {ceremonyId, name, credential}),
+  /** `code` (a recovery code or one from the app) when it is the last second step. */
+  removePasskey: (passkeyId: string, code?: string) =>
+    request<void>('POST', `auth/passkeys/${id(passkeyId)}/remove`, code === undefined ? {} : {code}),
 
   connections: () => request<ConnectionSummary[]>('GET', 'connections'),
   connection: (connectionId: string) => request<Connection>('GET', `connections/${id(connectionId)}`),
@@ -386,8 +449,11 @@ export const api = {
   createUser: (input: UserInput) => request<UserDetail>('POST', 'users', input),
   updateUser: (userId: string, input: UserInput) => request<UserDetail>('PUT', `users/${id(userId)}`, input),
   deleteUser: (userId: string) => request<void>('DELETE', `users/${id(userId)}`),
-  /** Turns a user's two-step sign-in off, e.g. after they lost their phone. */
+  /** Turns a user's two-step sign-in off and removes their passkeys, e.g. after they lost their phone. */
   resetUserTotp: (userId: string) => request<void>('DELETE', `users/${id(userId)}/totp`),
+  userPasskeys: (userId: string) => request<Passkey[]>('GET', `users/${id(userId)}/passkeys`),
+  removeUserPasskey: (userId: string, passkeyId: string) =>
+    request<void>('DELETE', `users/${id(userId)}/passkeys/${id(passkeyId)}`),
 
   groups: () => request<Group[]>('GET', 'groups'),
   group: (groupId: string) => request<GroupDetail>('GET', `groups/${id(groupId)}`),

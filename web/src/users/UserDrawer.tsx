@@ -11,8 +11,8 @@ type Props = {
   currentUserId: string;
   onClose: () => void;
   onSaved: (user: UserDetail) => void;
-  /** A user's two-step sign-in was reset. */
-  onTotpReset: () => void;
+  /** A user's two-step sign-in changed. */
+  onTwoStepChange: () => void;
 };
 
 const NEW_USER: UserFormValues = {
@@ -29,7 +29,7 @@ export type Choices = {connections: ConnectionSummary[]; folders: Folder[]; grou
 type Loaded = {values: UserFormValues; choices: Choices; totpEnabled: boolean; hasPassword: boolean};
 
 /** Creates a user, or edits one; the form mounts once its data has loaded. */
-export default function UserDrawer({state, currentUserId, onClose, onSaved, onTotpReset}: Props) {
+export default function UserDrawer({state, currentUserId, onClose, onSaved, onTwoStepChange}: Props) {
   const userId = state.mode === 'edit' ? state.id : null;
   return (
     <FormDrawer isOpen={state.mode !== 'closed'} title="User" width={480} onClose={onClose}>
@@ -40,7 +40,7 @@ export default function UserDrawer({state, currentUserId, onClose, onSaved, onTo
           isSelf={userId === currentUserId}
           onClose={onClose}
           onSaved={onSaved}
-          onTotpReset={onTotpReset}
+          onTwoStepChange={onTwoStepChange}
         />
       )}
     </FormDrawer>
@@ -53,10 +53,10 @@ type LoadedUserFormProps = {
   isSelf: boolean;
   onClose: () => void;
   onSaved: (user: UserDetail) => void;
-  onTotpReset: () => void;
+  onTwoStepChange: () => void;
 };
 
-function LoadedUserForm({userId, isSelf, onClose, onSaved, onTotpReset}: LoadedUserFormProps) {
+function LoadedUserForm({userId, isSelf, onClose, onSaved, onTwoStepChange}: LoadedUserFormProps) {
   const load = useCallback(async (): Promise<Loaded> => {
     const [user, connections, folders, groups] = await Promise.all([
       userId === null ? null : api.user(userId),
@@ -104,7 +104,7 @@ function LoadedUserForm({userId, isSelf, onClose, onSaved, onTotpReset}: LoadedU
       hasPassword={data.data.hasPassword}
       onClose={onClose}
       onSaved={onSaved}
-      onTotpReset={onTotpReset}
+      onTwoStepChange={onTwoStepChange}
     />
   );
 }

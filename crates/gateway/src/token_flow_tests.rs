@@ -75,6 +75,7 @@ async fn app(guacd_port: u16) -> App {
         oidc: None,
         ldap: None,
         header_auth: None,
+        webauthn: None,
     });
     App {
         router: router(state.clone()),

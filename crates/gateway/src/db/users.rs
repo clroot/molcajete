@@ -67,14 +67,22 @@ pub struct User {
     pub disabled: bool,
     /// The user signs in with a TOTP code after their password.
     pub totp_enabled: bool,
+    /// How many passkeys and security keys the user has.
+    pub passkey_count: i64,
     pub created_at: i64,
     pub last_login_at: Option<i64>,
 }
 
-const USER_COLUMNS: &str =
-    "user_id, username, role, disabled, totp_secret, created_at, last_login_at";
+const USER_COLUMNS: &str = "user_id, username, role, disabled, totp_secret, created_at, \
+     last_login_at, (SELECT COUNT(*) FROM molcajete_webauthn_credential c \
+     WHERE c.user_id = molcajete_user.user_id) AS passkey_count";
 
 impl User {
+    /// Whether the user has a second factor: TOTP or a passkey.
+    pub fn has_mfa(&self) -> bool {
+        self.totp_enabled || self.passkey_count > 0
+    }
+
     /// The user in `row`, given the highest role of their groups.
     fn from_row(row: &AnyRow, group_role: Role) -> Result<Self, sqlx::Error> {
         let role = Role::from_db(&row.try_get::<String, _>("role")?);
@@ -87,6 +95,7 @@ impl User {
             is_admin: effective_role == Role::Admin,
             disabled: row.try_get::<i64, _>("disabled")? != 0,
             totp_enabled: row.try_get::<Option<String>, _>("totp_secret")?.is_some(),
+            passkey_count: row.try_get("passkey_count")?,
             created_at: row.try_get("created_at")?,
             last_login_at: row.try_get("last_login_at")?,
         })

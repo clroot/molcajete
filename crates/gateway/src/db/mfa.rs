@@ -91,8 +91,11 @@ impl Database {
         if done.rows_affected() == 0 {
             return Err(DbError::NotFound);
         }
-        self.store_recovery_codes(&mut tx, user_id, recovery_hashes)
-            .await?;
+        // None given: the user's recovery codes stay.
+        if !recovery_hashes.is_empty() {
+            self.store_recovery_codes(&mut tx, user_id, recovery_hashes)
+                .await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -143,9 +146,9 @@ impl Database {
         Ok((locked.rows_affected() == 1).then_some(until))
     }
 
-    /// Turns TOTP off: the secret, the one being set up, the recovery
-    /// codes, a lockout from wrong codes and sign-ins waiting for a code
-    /// all go.
+    /// Turns two-step sign-in off: the TOTP secret, the one being set up,
+    /// passkeys, the recovery codes, a lockout from wrong codes and
+    /// sign-ins waiting for a code all go.
     pub async fn reset_totp(&self, user_id: &str) -> DbResult<()> {
         let mut tx = self.pool.begin().await?;
         let done = query!(
@@ -167,11 +170,31 @@ impl Database {
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+        query!(
+            self,
+            "DELETE FROM molcajete_webauthn_credential WHERE user_id = ?"
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
         query!(self, "DELETE FROM molcajete_mfa_login WHERE user_id = ?")
             .bind(user_id)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Turns TOTP alone off, keeping passkeys and recovery codes.
+    pub async fn disable_totp(&self, user_id: &str) -> DbResult<()> {
+        query!(
+            self,
+            "UPDATE molcajete_user SET totp_secret = NULL, totp_pending_secret = NULL, \
+             totp_last_step = NULL WHERE user_id = ?"
+        )
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

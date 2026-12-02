@@ -38,6 +38,7 @@ rand = "0.9"
 hex = "0.4.3"
 ipnet = "2"
 openidconnect = "4.1"
+webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation", "conditional-ui"] }
 jsonwebtoken = "9"
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -46,3 +47,4 @@ rustls-native-certs = "0.8"
 [dev-dependencies]
 tokio-tungstenite = "0.27"
 tempfile = "3.27.0"
+ring = "0.17"

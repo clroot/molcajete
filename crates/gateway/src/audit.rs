@@ -71,6 +71,12 @@ pub mod action {
     /// Signed in with a recovery code instead of a TOTP code (`left`: how
     /// many codes remain).
     pub const MFA_RECOVERY_USE: &str = "mfa.recovery_use";
+    /// Registered a passkey or security key (`name`, `rpId`, and
+    /// `duringSignIn` when two-step sign-in was required at sign-in).
+    pub const MFA_PASSKEY_ADD: &str = "mfa.passkey.add";
+    /// Removed a passkey: the user themselves, or an administrator (the
+    /// target is then the user).
+    pub const MFA_PASSKEY_REMOVE: &str = "mfa.passkey.remove";
 
     /// Signed in through the OpenID Connect provider.
     pub const OIDC_LOGIN_SUCCESS: &str = "oidc.login.success";
@@ -189,6 +195,8 @@ pub mod action {
         MFA_RESET,
         MFA_RECOVERY_CODES,
         MFA_RECOVERY_USE,
+        MFA_PASSKEY_ADD,
+        MFA_PASSKEY_REMOVE,
         OIDC_LOGIN_SUCCESS,
         OIDC_LOGIN_FAILURE,
         OIDC_USER_CREATE,
@@ -589,6 +597,7 @@ mod tests {
             is_admin: true,
             disabled: false,
             totp_enabled: false,
+            passkey_count: 0,
             created_at: 0,
             last_login_at: None,
         };

@@ -75,6 +75,12 @@ port = 4822
 # required = false
 # issuer = "molcajete"                          # the name shown in the app
 
+# Passkeys and security keys work at these addresses (by default
+# [server] public_url); each passkey only at the one it was added at
+# (docs/administration.md, "Passkeys and security keys").
+# [auth.webauthn]
+# origins = ["https://molcajete.example.com"]
+
 # Audit log of sign-ins and administrative changes (Audit log in the web UI).
 # [audit]
 # retention_days = 365                          # 0 keeps entries forever

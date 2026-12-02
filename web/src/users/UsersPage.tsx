@@ -16,6 +16,7 @@ import ConfirmDeleteDialog from '../shell/ConfirmDeleteDialog';
 import {CLOSED, CREATE, edit, type DrawerState} from '../shell/drawerState';
 import UserDrawer from './UserDrawer';
 import RoleBadge from '../access/RoleBadge';
+import {hasTwoStep} from '../auth/mfa';
 
 export default function UsersPage({currentUser}: {currentUser: User}) {
   const users = useApiData(api.users);
@@ -60,7 +61,7 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
       key: 'totpEnabled',
       header: 'Two-step sign-in',
       width: pixel(160),
-      renderCell: u => (u.totpEnabled ? <Text>On</Text> : <Text color="secondary">Off</Text>),
+      renderCell: u => (hasTwoStep(u) ? <Text>On</Text> : <Text color="secondary">Off</Text>),
     },
     {
       key: 'lastLoginAt',
@@ -118,7 +119,7 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
           showToast({body: `Saved ${saved.username}.`});
           users.reload();
         }}
-        onTotpReset={users.reload}
+        onTwoStepChange={users.reload}
       />
 
       <ConfirmDeleteDialog
