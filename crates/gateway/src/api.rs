@@ -352,9 +352,9 @@ pub async fn logout(
     let mut logout_url = None;
     // A user the proxy names signs out at the proxy.
     if let Some(header_auth) = &state.header_auth
-        && let Some(username) = header_auth.username(&headers, peer)
+        && header_auth.applies(&headers, peer)
     {
-        if let Ok((user, _)) = state.db.user_credentials(username).await {
+        if let Some(Ok(user)) = header_auth.user(&state, &headers, peer).await {
             let entry = Entry::new(action::LOGOUT).by(&user).from(&address);
             audit::record(&state.db, entry).await;
         }

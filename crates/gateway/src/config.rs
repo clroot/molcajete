@@ -496,9 +496,14 @@ impl LdapConfig {
 #[serde(deny_unknown_fields)]
 pub struct HeaderAuthConfig {
     /// The proxies whose header is believed: the TCP peer of the request
-    /// must be one of these.
-    #[serde(deserialize_with = "ip_networks")]
+    /// must be one of these. May be empty with `jwt`, whose signature is
+    /// the proof.
+    #[serde(default, deserialize_with = "ip_networks")]
     pub trusted_proxies: Vec<ipnet::IpNet>,
+    /// `[header_auth.jwt]`: take the user from a signed JWT the proxy
+    /// sends (Cloudflare Access, Pomerium) instead of `user_header`.
+    #[serde(default)]
+    pub jwt: Option<HeaderJwtConfig>,
     /// Header holding the username.
     #[serde(default = "default_user_header")]
     pub user_header: String,
@@ -531,6 +536,37 @@ pub struct HeaderAuthConfig {
     pub group_prefix: Option<String>,
 }
 
+/// `[header_auth.jwt]`: a JWT the proxy signs, checked against its keys.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderJwtConfig {
+    /// Header holding the JWT.
+    #[serde(default = "default_jwt_header")]
+    pub header: String,
+    /// Where the proxy publishes its signing keys (a JWK set).
+    pub jwks_url: String,
+    /// The `iss` the JWT must have.
+    pub issuer: String,
+    /// A value the JWT's `aud` must have.
+    pub audience: String,
+    /// Claim holding the molcajete username; dotted paths reach nested
+    /// claims.
+    #[serde(default = "default_jwt_username_claim")]
+    pub username_claim: String,
+    /// Claim holding the user's groups (a list, or one string separated
+    /// by `groups_separator`).
+    #[serde(default)]
+    pub groups_claim: Option<String>,
+}
+
+fn default_jwt_header() -> String {
+    "Cf-Access-Jwt-Assertion".into()
+}
+
+fn default_jwt_username_claim() -> String {
+    "email".into()
+}
+
 fn default_user_header() -> String {
     "Remote-User".into()
 }
@@ -558,8 +594,22 @@ impl HeaderAuthConfig {
     }
 
     fn validate(&self) -> anyhow::Result<()> {
-        if self.trusted_proxies.is_empty() {
-            bail!("header_auth: trusted_proxies needs the addresses of the authenticating proxies");
+        if self.trusted_proxies.is_empty() && self.jwt.is_none() {
+            bail!(
+                "header_auth: trusted_proxies needs the addresses of the authenticating proxies \
+                 (or set [header_auth.jwt] to check a signed JWT instead)"
+            );
+        }
+        if let Some(jwt) = &self.jwt {
+            if axum::http::HeaderName::from_bytes(jwt.header.as_bytes()).is_err() {
+                bail!("header_auth.jwt: {:?} is not a header name", jwt.header);
+            }
+            if !jwt.jwks_url.starts_with("https://") && !jwt.jwks_url.starts_with("http://") {
+                bail!("header_auth.jwt: jwks_url must be an http(s) URL");
+            }
+            if jwt.issuer.is_empty() || jwt.audience.is_empty() || jwt.username_claim.is_empty() {
+                bail!("header_auth.jwt: issuer, audience and username_claim must not be empty");
+            }
         }
         for name in std::iter::once(&self.user_header).chain(&self.groups_header) {
             if axum::http::HeaderName::from_bytes(name.as_bytes()).is_err() {

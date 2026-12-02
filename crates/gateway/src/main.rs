@@ -480,10 +480,14 @@ async fn main() -> anyhow::Result<()> {
     if let Some(ldap) = &ldap {
         info!(urls = ?ldap.config().urls, "password sign-in against an LDAP directory");
     }
-    let header_auth = config.header_auth.clone().map(header_auth::HeaderAuth::new);
+    let header_auth = config
+        .header_auth
+        .clone()
+        .map(header_auth::HeaderAuth::new)
+        .transpose()?;
     if let Some(header_auth) = &header_auth {
         info!(
-            header = %header_auth.config.user_header,
+            header = %header_auth.config.jwt.as_ref().map_or(&header_auth.config.user_header, |j| &j.header),
             proxies = ?header_auth.config.trusted_proxies,
             "users named by an authenticating proxy"
         );
@@ -624,7 +628,7 @@ mod tests {
             header_auth: config
                 .header_auth
                 .clone()
-                .map(crate::header_auth::HeaderAuth::new),
+                .map(|c| crate::header_auth::HeaderAuth::new(c).unwrap()),
             ironrdp: crate::ironrdp::Grants::default(),
             config,
             db,
