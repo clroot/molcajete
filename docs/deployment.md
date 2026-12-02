@@ -428,6 +428,29 @@ admin_groups = ["molcajete-admins"]
 
 The gateway does not connect at startup, so a directory that is down does not stop it; each sign-in opens its own connection.
 
+### `[header_auth]`
+
+Users named by an authenticating reverse proxy in a header, believed only from `trusted_proxies`. How it behaves and how to keep the header from being forged are in [administration.md](administration.md#sign-in-through-an-authenticating-proxy).
+
+```toml
+[header_auth]
+trusted_proxies = ["10.42.0.15"]
+user_header = "Remote-User"
+groups_header = "Remote-Groups"
+logout_url = "https://auth.example.com/logout"
+admin_groups = ["molcajete-admins"]
+```
+
+| Key | Default | |
+| --- | --- | --- |
+| `trusted_proxies` | required | Addresses or CIDR ranges; the TCP peer of a request must be one of them for its header to count. Not the same list as `[server] trusted_proxies`. |
+| `user_header` | `Remote-User` | Holds the username (`Remote-User` for Authelia, `X-Forwarded-User` or `X-Forwarded-Preferred-Username` for oauth2-proxy, …). |
+| `groups_header` | none | Holds the user's groups (`Remote-Groups` for Authelia, `X-Forwarded-Groups` for oauth2-proxy). |
+| `groups_separator` | `,` | Between the groups in `groups_header`. |
+| `logout_url` | none | Where *Sign out* sends the browser: the proxy's sign-out (`/oauth2/sign_out`, Authelia's `/logout`, …). A warning is logged at start without it. |
+| `sync_interval_secs` | `300` | How often a user's groups and role are applied again; a changed groups header applies at once. |
+| `auto_create_users`, `admin_groups`, `connection_manager_groups`, `sync_role`, `sync_groups`, `create_groups`, `group_prefix` | as in [`[oidc]`](#oidc) | Applied to the groups of `groups_header`. |
+
 ### `[recordings]`
 
 Where and how long the sessions of connections with *Record sessions* on are kept. Turning recording on for a connection, and playing recordings back, is in [administration.md](administration.md).

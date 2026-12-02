@@ -359,6 +359,36 @@ The login page says *Incorrect username or password.*; the reason is in the audi
 | `directory_unavailable` | No URL answered, or TLS failed (an untrusted or wrong certificate). |
 | `directory_error` | The directory answered something else: the search account was refused, a search failed, or the entry has no `username_attribute` or `id_attribute`. |
 
+## Sign-in through an authenticating proxy
+
+When an authenticating reverse proxy such as oauth2-proxy, Authelia, Authentik's proxy outpost or Pomerium sits in front of the gateway, signs users in and forwards each request with the user's name in a header, the gateway can take that user as signed in. Nobody sees molcajete's login page. Every key and its default is in the [configuration reference](deployment.md#header_auth).
+
+```toml
+[header_auth]
+trusted_proxies = ["10.42.0.15"]        # the proxy's address, as the gateway sees it
+user_header = "Remote-User"
+groups_header = "Remote-Groups"
+logout_url = "https://auth.example.com/logout"
+admin_groups = ["molcajete-admins"]
+```
+
+### Which requests are believed
+
+Anyone can put `Remote-User: admin` in a request, so the header is believed only from the proxies in `trusted_proxies`: the TCP peer of the request, the machine that opened the connection to the gateway, must be one of them. From anywhere else the header is ignored and the request needs a session cookie as usual.
+
+- List exactly the authenticating proxy, not a wider range. `[server] trusted_proxies` is a different list: it says whose `X-Forwarded-For` to believe, and may include proxies that authenticate nobody.
+- If something else sits between the authenticating proxy and the gateway (an ingress controller, a load balancer), that is the peer the gateway sees. List it only if every request it forwards has passed the authenticating proxy, and make sure it does not let clients' own `Remote-User` headers through. The gateway's port must not be reachable around the proxy.
+- The proxy must replace a `Remote-User` header the client sent with its own, and send none for requests it did not authenticate. Check this for your setup, for instance by sending the header yourself from outside: with nginx's `auth_request`, `proxy_set_header Remote-User $user;` replaces the client's header.
+
+### How it behaves
+
+- **Every request** from the proxy carrying the header is that user, for pages, the API and remote desktop sessions, without a molcajete session cookie. The header wins over a cookie; API tokens still win over the header.
+- **Signing out** at the proxy signs out here at once. *Sign out* in molcajete sends the browser to `logout_url`; without one it cannot sign anyone out, since the next request names the user again.
+- **Users** are created on their first request (`auto_create_users = false` admits only users an administrator created). They are matched by username: a user here with the same name, with or without a password, is that user, since the proxy vouched for them. Groups from `groups_header` (separated by `groups_separator`) set roles and memberships with the keys of [single sign-on](#roles-and-groups-from-the-provider). This happens on a user's first request, again after `sync_interval_secs`, and at once when their groups header changes.
+- **Two-step sign-in** is not asked for: the proxy is responsible for the second factor, as the identity provider is for single sign-on.
+- **Refused users** (disabled here, unknown with `auto_create_users = false`, or a name that is not a valid username) get *There is no account for you here* or *Your account is disabled* (`403`), counted in `molcajete_gateway_header_auth_refusals_total`.
+- **Audit log**: `login.success` with `source` `header` when a user is first seen, and again after a session lifetime (`[auth] session_ttl_hours`), not for every request; `header.user.*` for what the proxy changed.
+
 ## Session recordings
 
 The gateway can write every session of a connection to a file, whichever daemon serves it, stock guacd or molcajeted, or let the user of a session record parts of it from the session menu. Administrators play the recordings back in the browser, download them, or turn them into video with Guacamole's `guacenc`.
@@ -520,7 +550,7 @@ The gateway keeps a record of every administrative change and every sign-in in i
 
 | Action | When |
 | --- | --- |
-| `login.success`, `login.failure` | Password sign-in. With [two-step sign-in](#two-step-sign-in), `login.success` is recorded once the code is accepted and carries `secondFactor` (`totp` or `recovery_code`). A [directory sign-in](#directory-sign-in-ldap) carries `source` `ldap` and its own [reasons](#when-directory-sign-in-fails). Failures carry `reason`: `unknown_user`, `wrong_password`, `disabled`, `no_password` (a single sign-on account) or `wrong_code`. |
+| `login.success`, `login.failure` | Password sign-in. With [two-step sign-in](#two-step-sign-in), `login.success` is recorded once the code is accepted and carries `secondFactor` (`totp` or `recovery_code`). A [directory sign-in](#directory-sign-in-ldap) carries `source` `ldap` and its own [reasons](#when-directory-sign-in-fails); a user [named by an authenticating proxy](#sign-in-through-an-authenticating-proxy) has `login.success` with `source` `header` once per session lifetime. Failures carry `reason`: `unknown_user`, `wrong_password`, `disabled`, `no_password` (a single sign-on account) or `wrong_code`. |
 | `login.throttled` | Too many failed sign-ins: attempts are refused for a while ([Repeated failed sign-ins](#repeated-failed-sign-ins)). Recorded once when the lockout starts, with the username typed in that attempt, `reason` (`address`, `username`, or `code` for ten wrong codes in a row) and `retryAfterSecs`. |
 | `logout` | Signing out. Sessions that expire are not recorded. |
 | `user.password` | A user changed their own password. |
@@ -530,6 +560,7 @@ The gateway keeps a record of every administrative change and every sign-in in i
 | `oidc.login.success`, `oidc.login.failure` | Single sign-on. Failures carry the `reason` the browser sees (`expired`, `cancelled`, `not_allowed`, ...) and the `error` the gateway logged. |
 | `oidc.user.create`, `oidc.user.link`, `oidc.user.rename`, `oidc.user.groups`, `oidc.user.role` | What the provider changed at sign-in: a user created on their first sign-in or linked to their identity, renamed after the provider, groups or role set from the provider's groups. The actor is the user signing in. |
 | `ldap.user.create`, `ldap.user.link`, `ldap.user.rename`, `ldap.user.groups`, `ldap.user.role` | The same for [directory sign-in](#directory-sign-in-ldap); the link has `issuer` `ldap` and the entry's id as `subject`. |
+| `header.user.create`, `header.user.link`, `header.user.rename`, `header.user.groups`, `header.user.role` | The same for [users named by an authenticating proxy](#sign-in-through-an-authenticating-proxy); the link has `issuer` `header` and the username as `subject`. |
 | `user.create`, `user.update`, `user.delete` | Users, including their role, disabled state, groups and grants. A password set by an administrator shows as a changed `password`. |
 | `group.create`, `group.update`, `group.delete` | Groups, including their role, members and grants. |
 | `connection.create`, `connection.update`, `connection.delete`, `connection.move` | Connections and their parameters and settings. A [stored credential](#stored-credentials) shows only as set, replaced (any value typed again, even the same one) or removed, never its value. |
