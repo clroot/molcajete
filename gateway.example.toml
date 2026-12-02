@@ -32,9 +32,9 @@ port = 4822
 # max_age_days = 90                             # 0 keeps recordings forever
 # max_total_size = "200 GiB"                    # the oldest go first; 0 = no limit
 
-# Sign-in against an LDAP directory or Active Directory (docs/administration.md,
+# Sign-in against an LDAP directory or Active Directory (docs/authentication.md,
 # "Directory sign-in (LDAP)"): users without a password here are checked
-# against it. Active Directory example; see docs/deployment.md, "[ldap]".
+# against it. Active Directory example; see docs/configuration.md, "[ldap]".
 # [ldap]
 # urls = ["ldaps://dc1.example.com"]
 # ca_file = "/etc/molcajete/directory-ca.pem"   # private CA of the directory
@@ -49,8 +49,8 @@ port = 4822
 # admin_groups = ["molcajete-admins"]
 
 # Behind an authenticating reverse proxy (oauth2-proxy, Authelia, …) that
-# names the user in a header (docs/administration.md, "Sign-in through an
-# authenticating proxy"). Only the listed proxies are believed.
+# names the user in a header (docs/authentication.md, "Authenticating reverse
+# proxy"). Only the listed proxies are believed.
 # [header_auth]
 # trusted_proxies = ["10.42.0.15"]              # the proxy, as the gateway's TCP peer
 # user_header = "Remote-User"
@@ -68,13 +68,13 @@ port = 4822
 # groups_claim = "custom.groups"
 
 # Failed sign-ins are limited per address and per username
-# (docs/deployment.md, "[auth]"). With more than one gateway replica, keep
+# (docs/configuration.md, "[auth]"). With more than one gateway replica, keep
 # the counters in the database so that they count together.
 # [auth.throttle]
 # store = "database"                            # default "memory"
 
-# Two-step sign-in with an authenticator app (docs/administration.md,
-# "Two-step sign-in"). Users can turn it on for themselves; `required` makes
+# Two-step sign-in with an authenticator app (docs/authentication.md,
+# "Two-step sign-in (TOTP)"). Users can turn it on for themselves; `required` makes
 # everyone set it up at their next password sign-in. Groups can require it
 # of their members in the web UI.
 # [auth.mfa]
@@ -83,7 +83,7 @@ port = 4822
 
 # Passkeys and security keys work at these addresses (by default
 # [server] public_url); each passkey only at the one it was added at
-# (docs/administration.md, "Passkeys and security keys").
+# (docs/authentication.md, "Passkeys and security keys (WebAuthn)").
 # [auth.webauthn]
 # origins = ["https://molcajete.example.com"]
 
@@ -101,7 +101,7 @@ port = 4822
 # ticket_ttl_seconds = 60
 
 # Sharing a live session through links, and administrators watching
-# sessions (docs/administration.md, "Sharing a session").
+# sessions (docs/administration.md, "Sharing and watching sessions").
 # [sharing]
 # links = true                                  # users may create share links
 # shadowing = true                              # administrators may watch any session
@@ -114,8 +114,8 @@ port = 4822
 username = "admin"
 password = "change-me"
 
-# Single sign-on through an OpenID Connect provider (docs/administration.md,
-# "Single sign-on"; every key in docs/deployment.md, "[oidc]").
+# Single sign-on through an OpenID Connect provider (docs/authentication.md,
+# "Single sign-on"; every key in docs/configuration.md, "[oidc]").
 # docker/keycloak/ has a test realm for it.
 # [oidc]
 # issuer = "https://sso.example.com/realms/example"

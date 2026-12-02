@@ -21,7 +21,7 @@ code, comments, docs, commit messages, issues and pull requests.
 | `tests/browser` | renderer, input, tunnel and playback tests in headless Chromium (npm) |
 | `fuzz/` | fuzz targets, outside the workspace (nightly, `cargo fuzz`) |
 | `deploy/`, `docker/` | deployment files, and the test targets for local runs |
-| `docs/` | administration, deployment, observability, architecture |
+| `docs/` | getting started, authentication, administration, configuration, API/embedding, deployment, observability, protocol, architecture, development |
 
 ## Checks
 
