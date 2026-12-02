@@ -57,6 +57,15 @@ port = 4822
 # groups_header = "Remote-Groups"
 # logout_url = "https://auth.example.com/logout"
 # admin_groups = ["molcajete-admins"]
+#
+# Or, behind Cloudflare Access, its signed JWT (no trusted_proxies needed):
+# [header_auth]
+# logout_url = "https://molcajete.example.com/cdn-cgi/access/logout"
+# [header_auth.jwt]
+# jwks_url = "https://<team>.cloudflareaccess.com/cdn-cgi/access/certs"
+# issuer = "https://<team>.cloudflareaccess.com"
+# audience = "<Application Audience (AUD) tag>"
+# groups_claim = "custom.groups"
 
 # Two-step sign-in with an authenticator app (docs/administration.md,
 # "Two-step sign-in"). Users can turn it on for themselves; `required` makes

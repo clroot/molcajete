@@ -361,7 +361,7 @@ The login page says *Incorrect username or password.*; the reason is in the audi
 
 ## Sign-in through an authenticating proxy
 
-When an authenticating reverse proxy such as oauth2-proxy, Authelia, Authentik's proxy outpost or Pomerium sits in front of the gateway, signs users in and forwards each request with the user's name in a header, the gateway can take that user as signed in. Nobody sees molcajete's login page. Every key and its default is in the [configuration reference](deployment.md#header_auth).
+When an authenticating reverse proxy such as oauth2-proxy, Authelia, Authentik's proxy outpost, Pomerium or Cloudflare Access sits in front of the gateway, signs users in and forwards each request saying who the user is, the gateway can take that user as signed in. Nobody sees molcajete's login page. The proxy says it in a plain header, believed only from the proxies listed, or in a JWT it signs ([below](#a-signed-jwt-cloudflare-access-pomerium)), checked wherever it comes from. Every key and its default is in the [configuration reference](deployment.md#header_auth).
 
 ```toml
 [header_auth]
@@ -380,13 +380,36 @@ Anyone can put `Remote-User: admin` in a request, so the header is believed only
 - If something else sits between the authenticating proxy and the gateway (an ingress controller, a load balancer), that is the peer the gateway sees. List it only if every request it forwards has passed the authenticating proxy, and make sure it does not let clients' own `Remote-User` headers through. The gateway's port must not be reachable around the proxy.
 - The proxy must replace a `Remote-User` header the client sent with its own, and send none for requests it did not authenticate. Check this for your setup, for instance by sending the header yourself from outside: with nginx's `auth_request`, `proxy_set_header Remote-User $user;` replaces the client's header.
 
+### A signed JWT (Cloudflare Access, Pomerium)
+
+Some proxies also send a JWT they sign. With `[header_auth.jwt]`, the gateway takes the user from that token instead of a plain header, and checks its signature against the proxy's published keys, its issuer, its audience and its expiry. A forged or replayed-elsewhere token does not pass, so `trusted_proxies` is not needed; when given, it still applies.
+
+```toml
+[header_auth]
+logout_url = "https://molcajete.example.com/cdn-cgi/access/logout"
+admin_groups = ["molcajete-admins"]
+
+[header_auth.jwt]
+# header = "Cf-Access-Jwt-Assertion"       # the default
+jwks_url = "https://example.cloudflareaccess.com/cdn-cgi/access/certs"
+issuer = "https://example.cloudflareaccess.com"
+audience = "<the application's Application Audience (AUD) tag>"
+# username_claim = "email"                 # the default
+groups_claim = "custom.groups"
+```
+
+- **Cloudflare Access.** The team domain is `https://<team>.cloudflareaccess.com`; the audience is the *Application Audience (AUD) Tag* of the Access application in front of the gateway. Users are named by their email address. For `logout_url`, `/cdn-cgi/access/logout` on the gateway's own domain removes Cloudflare's cookie for it at once. Groups are in the token only when the identity provider's groups are passed on as a custom OIDC claim or SAML attribute named `groups`, and Cloudflare drops them when there are too many (the `custom` claim is cut at about 1 KB). Service tokens are not users and are refused. Run `cloudflared` so that the gateway is reachable only through it.
+- **Pomerium.** `header = "X-Pomerium-Jwt-Assertion"`, `jwks_url = "https://<the gateway's domain>/.well-known/pomerium/jwks.json"`, and `issuer` and `audience` set to the gateway's domain (the route's host name), `groups_claim = "groups"`.
+- Users are recognised by the token's issuer and subject (`sub`), so a user whose address changes keeps their account and the username follows.
+- The keys are fetched when first needed, again every hour, and when a token names a key the gateway does not know, at most once a minute. If they cannot be fetched, sign-ins answer *Sign-in cannot be checked right now* (`503`) while the keys already fetched keep working.
+
 ### How it behaves
 
 - **Every request** from the proxy carrying the header is that user, for pages, the API and remote desktop sessions, without a molcajete session cookie. The header wins over a cookie; API tokens still win over the header.
 - **Signing out** at the proxy signs out here at once. *Sign out* in molcajete sends the browser to `logout_url`; without one it cannot sign anyone out, since the next request names the user again.
 - **Users** are created on their first request (`auto_create_users = false` admits only users an administrator created). They are matched by username: a user here with the same name, with or without a password, is that user, since the proxy vouched for them. Groups from `groups_header` (separated by `groups_separator`) set roles and memberships with the keys of [single sign-on](#roles-and-groups-from-the-provider). This happens on a user's first request, again after `sync_interval_secs`, and at once when their groups header changes.
 - **Two-step sign-in** is not asked for: the proxy is responsible for the second factor, as the identity provider is for single sign-on.
-- **Refused users** (disabled here, unknown with `auto_create_users = false`, or a name that is not a valid username) get *There is no account for you here* or *Your account is disabled* (`403`), counted in `molcajete_gateway_header_auth_refusals_total`.
+- **Refused users** (disabled here, unknown with `auto_create_users = false`, or a name that is not a valid username) get *There is no account for you here* or *Your account is disabled* (`403`); a JWT that does not check out gets `401`. All are counted in `molcajete_gateway_header_auth_refusals_total`.
 - **Audit log**: `login.success` with `source` `header` when a user is first seen, and again after a session lifetime (`[auth] session_ttl_hours`), not for every request; `header.user.*` for what the proxy changed.
 
 ## Session recordings
@@ -560,7 +583,7 @@ The gateway keeps a record of every administrative change and every sign-in in i
 | `oidc.login.success`, `oidc.login.failure` | Single sign-on. Failures carry the `reason` the browser sees (`expired`, `cancelled`, `not_allowed`, ...) and the `error` the gateway logged. |
 | `oidc.user.create`, `oidc.user.link`, `oidc.user.rename`, `oidc.user.groups`, `oidc.user.role` | What the provider changed at sign-in: a user created on their first sign-in or linked to their identity, renamed after the provider, groups or role set from the provider's groups. The actor is the user signing in. |
 | `ldap.user.create`, `ldap.user.link`, `ldap.user.rename`, `ldap.user.groups`, `ldap.user.role` | The same for [directory sign-in](#directory-sign-in-ldap); the link has `issuer` `ldap` and the entry's id as `subject`. |
-| `header.user.create`, `header.user.link`, `header.user.rename`, `header.user.groups`, `header.user.role` | The same for [users named by an authenticating proxy](#sign-in-through-an-authenticating-proxy); the link has `issuer` `header` and the username as `subject`. |
+| `header.user.create`, `header.user.link`, `header.user.rename`, `header.user.groups`, `header.user.role` | The same for [users named by an authenticating proxy](#sign-in-through-an-authenticating-proxy); the link has `issuer` `header` and the username as `subject`, or the JWT's `iss` and `sub`. |
 | `user.create`, `user.update`, `user.delete` | Users, including their role, disabled state, groups and grants. A password set by an administrator shows as a changed `password`. |
 | `group.create`, `group.update`, `group.delete` | Groups, including their role, members and grants. |
 | `connection.create`, `connection.update`, `connection.delete`, `connection.move` | Connections and their parameters and settings. A [stored credential](#stored-credentials) shows only as set, replaced (any value typed again, even the same one) or removed, never its value. |

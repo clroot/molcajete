@@ -102,8 +102,9 @@ Worker**, rendering into an `OffscreenCanvas` with WebGL2:
 - **Directory sign-in** against Active Directory or another LDAP directory,
   with roles and group memberships from the directory's groups (nested
   groups on Active Directory).
-- **Behind an authenticating proxy** (oauth2-proxy, Authelia, Pomerium, …)
-  users arrive signed in as the user the proxy names in a header.
+- **Behind an authenticating proxy** (oauth2-proxy, Authelia, Pomerium,
+  Cloudflare Access, …) users arrive signed in as the user the proxy names
+  in a header, or in a JWT it signs, which the gateway verifies.
 - **Two-step sign-in** with an authenticator app (TOTP) and recovery
   codes, chosen by each user or required for everyone or for chosen groups.
 - **Session recordings** in Guacamole's format, for stock guacd and
