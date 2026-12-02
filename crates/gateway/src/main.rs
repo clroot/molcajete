@@ -604,7 +604,7 @@ async fn main() -> anyhow::Result<()> {
     sessions::history::start_maintenance(db.clone(), config.history.clone());
 
     let state = Arc::new(AppState {
-        throttle: throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
+        throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
         ironrdp: ironrdp::Grants::default(),
         config,
         db,
@@ -656,6 +656,8 @@ mod tests {
     mod resume;
     /// Share links and administrators watching sessions (src/tests/sharing.rs).
     mod sharing;
+    /// Failed sign-ins shared by replicas (src/tests/throttle.rs).
+    mod throttle;
     /// Passkeys (src/tests/webauthn.rs).
     mod webauthn;
 
@@ -700,7 +702,7 @@ mod tests {
             .await
             .unwrap();
         let state = Arc::new(AppState {
-            throttle: throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
+            throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
             header_auth: config
                 .header_auth
                 .clone()
