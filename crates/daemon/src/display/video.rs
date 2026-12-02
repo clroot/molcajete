@@ -23,7 +23,7 @@ use molcajete_protocol::video::{VideoCodec, encode_frame};
 use molcajete_protocol::{InstructionBuilder, Status};
 use tracing::{debug, info, warn};
 
-use super::{Display, FlushStats, Rect, TILE};
+use super::{Display, FlushStats, FormatStats, Rect, TILE};
 use crate::io::Output;
 use crate::video::{EncoderConfig, VideoEncoder, VideoError};
 
@@ -892,6 +892,10 @@ impl Display {
             images: 1,
             bytes: framed.len(),
             pixels: rect.area(),
+            video: FormatStats {
+                count: 1,
+                bytes: framed.len(),
+            },
             ..FlushStats::default()
         }
     }

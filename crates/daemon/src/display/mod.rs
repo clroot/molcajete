@@ -183,6 +183,7 @@ impl ImageFormats {
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct FlushStats {
+    /// Images and video frames.
     pub images: u32,
     pub fills: u32,
     pub copies: u32,
@@ -190,6 +191,28 @@ pub struct FlushStats {
     pub bytes: usize,
     /// Pixels sent as images or fills.
     pub pixels: u64,
+    pub png: FormatStats,
+    pub jpeg: FormatStats,
+    /// `molcajete_protocol::zimage`.
+    pub zstd: FormatStats,
+    pub video: FormatStats,
+    /// Area of the largest image, in pixels (video frames not included).
+    pub largest_image_pixels: u64,
+}
+
+/// What went out in one format during a flush.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct FormatStats {
+    pub count: u32,
+    /// Encoded bytes (before base64).
+    pub bytes: usize,
+}
+
+impl FormatStats {
+    fn add(&mut self, o: FormatStats) {
+        self.count += o.count;
+        self.bytes += o.bytes;
+    }
 }
 
 impl FlushStats {
@@ -199,6 +222,24 @@ impl FlushStats {
         self.copies += o.copies;
         self.bytes += o.bytes;
         self.pixels += o.pixels;
+        self.png.add(o.png);
+        self.jpeg.add(o.jpeg);
+        self.zstd.add(o.zstd);
+        self.video.add(o.video);
+        self.largest_image_pixels = self.largest_image_pixels.max(o.largest_image_pixels);
+    }
+
+    /// Counts an image of `kind`, `bytes` long, covering `pixels`.
+    fn image(&mut self, kind: ImageKind, bytes: usize, pixels: u64) {
+        self.images += 1;
+        self.bytes += bytes;
+        let format = match kind {
+            ImageKind::Png => &mut self.png,
+            ImageKind::Jpeg => &mut self.jpeg,
+            ImageKind::Zstd => &mut self.zstd,
+        };
+        format.add(FormatStats { count: 1, bytes });
+        self.largest_image_pixels = self.largest_image_pixels.max(pixels);
     }
 }
 
@@ -1854,17 +1895,12 @@ impl Display {
                 stats.fills += 1;
                 self.store(&rect, &data, false);
             }
-            Content::Image {
-                mimetype,
-                bytes,
-                lossy,
-            } => {
-                stats.images += 1;
-                stats.bytes += bytes.len();
+            Content::Image { kind, bytes, lossy } => {
+                stats.image(kind, bytes.len(), rect.area());
                 self.emit_image(
                     0,
                     MODE_OVER,
-                    mimetype,
+                    kind.mimetype(),
                     rect.x as i32,
                     rect.y as i32,
                     &bytes,
@@ -2245,7 +2281,7 @@ enum Content {
     /// A solid, opaque colour.
     Fill([u8; 4]),
     Image {
-        mimetype: &'static str,
+        kind: ImageKind,
         bytes: Vec<u8>,
         lossy: bool,
     },
@@ -2331,7 +2367,7 @@ fn encode_rect(pixels: &[u8], width: u32, rect: Rect, jpeg: JpegPolicy, zstd: bo
             && let Some(bytes) = encode_jpeg(&region, &mut images)
         {
             Content::Image {
-                mimetype: "image/jpeg",
+                kind: ImageKind::Jpeg,
                 bytes,
                 lossy: true,
             }
@@ -2340,7 +2376,7 @@ fn encode_rect(pixels: &[u8], width: u32, rect: Rect, jpeg: JpegPolicy, zstd: bo
                 encode::encode_png_rgba(&region).ok()
             }) {
                 Some(bytes) => Content::Image {
-                    mimetype: "image/png",
+                    kind: ImageKind::Png,
                     bytes,
                     lossy: false,
                 },
@@ -2394,7 +2430,7 @@ fn encode_opaque(
             })
         {
             return Content::Image {
-                mimetype: zimage::MIMETYPE,
+                kind: ImageKind::Zstd,
                 bytes,
                 lossy: false,
             };
@@ -2403,7 +2439,7 @@ fn encode_opaque(
             encode::encode_png_indexed(region.width, region.height, &palette, &indices).ok()
         }) {
             Some(bytes) => Content::Image {
-                mimetype: "image/png",
+                kind: ImageKind::Png,
                 bytes,
                 lossy: false,
             },
@@ -2417,7 +2453,7 @@ fn encode_opaque(
             })
         {
             return Content::Image {
-                mimetype: zimage::MIMETYPE,
+                kind: ImageKind::Zstd,
                 bytes,
                 lossy: false,
             };
@@ -2426,7 +2462,7 @@ fn encode_opaque(
         && let Some(bytes) = encode_jpeg(region, images)
     {
         return Content::Image {
-            mimetype: "image/jpeg",
+            kind: ImageKind::Jpeg,
             bytes,
             lossy: true,
         };
@@ -2435,7 +2471,7 @@ fn encode_opaque(
         encode::encode_png_rgb(region).ok()
     }) {
         Some(bytes) => Content::Image {
-            mimetype: "image/png",
+            kind: ImageKind::Png,
             bytes,
             lossy: false,
         },
