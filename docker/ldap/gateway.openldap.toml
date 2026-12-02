@@ -1,0 +1,25 @@
+# Gateway for trying LDAP sign-in against the OpenLDAP of
+# docker/ldap/compose.yml:
+#   cargo run -p molcajete-gateway -- --config docker/ldap/gateway.openldap.toml
+# then open http://localhost:18084 and sign in as alice / alice-password
+# (an administrator through molcajete-admins) or bob / bob-password.
+
+[server]
+listen = "127.0.0.1:18084"
+static_dir = "web/dist"
+data_dir = "target/ldap-test"
+
+[[users]]
+username = "admin"
+password = "admin-password"
+
+[ldap]
+urls = ["ldaps://localhost:13636"]
+ca_file = "docker/ldap/certs/openldap/ca.pem"
+bind_dn = "cn=molcajete,ou=services,dc=example,dc=org"
+bind_password = "search-password"
+user_base_dn = "ou=people,dc=example,dc=org"
+group_base_dn = "ou=groups,dc=example,dc=org"
+admin_groups = ["molcajete-admins"]
+sync_groups = true
+create_groups = true

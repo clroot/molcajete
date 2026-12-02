@@ -1,0 +1,31 @@
+# Gateway for trying LDAP sign-in against the Samba Active Directory of
+# docker/ldap/compose.yml:
+#   cargo run -p molcajete-gateway -- --config docker/ldap/gateway.ad.toml
+# then open http://localhost:18084 and sign in as alice / alice-password
+# (an administrator through molcajete-admins) or bob / bob-password
+# (in staff through ops). dave is disabled in the directory.
+
+[server]
+listen = "127.0.0.1:18084"
+static_dir = "web/dist"
+data_dir = "target/ad-test"
+
+[[users]]
+username = "admin"
+password = "admin-password"
+
+[ldap]
+urls = ["ldaps://localhost:23636"]
+ca_file = "docker/ldap/certs/samba/ca.pem"
+bind_dn = "molcajete@example.test"
+bind_password = "search-password"
+user_base_dn = "CN=Users,DC=example,DC=test"
+user_filter = "(&(objectClass=user)(sAMAccountName={username}))"
+username_attribute = "sAMAccountName"
+id_attribute = "objectGUID"
+group_base_dn = "CN=Users,DC=example,DC=test"
+# Nested groups: the members of a group's member groups too.
+group_filter = "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={dn}))"
+admin_groups = ["molcajete-admins"]
+sync_groups = true
+create_groups = true
