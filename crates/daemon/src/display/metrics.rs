@@ -106,6 +106,8 @@ struct Totals {
     zstd_bytes: u64,
     video: Timing,
     video_bytes: u64,
+    passthrough_frames: u64,
+    passthrough_bytes: u64,
 }
 
 pub(super) struct DisplayMetrics {
@@ -333,6 +335,13 @@ impl DisplayMetrics {
         self.totals.video_bytes += bytes as u64;
     }
 
+    /// A frame of the remote server's own stream that went to the client
+    /// as it came (MS-RDPEGFX H.264 passthrough).
+    pub(super) fn passthrough_frame(&mut self, bytes: usize) {
+        self.totals.passthrough_frames += 1;
+        self.totals.passthrough_bytes += bytes as u64;
+    }
+
     /// A frame the encoder left out to hold its bitrate.
     pub(super) fn video_frame_skipped(&mut self, codec: VideoCodec) {
         counter!("molcajeted_video_frames_skipped_total", "codec" => codec_label(codec))
@@ -342,7 +351,7 @@ impl DisplayMetrics {
     /// Logs the session totals (called when the display is dropped).
     pub(super) fn summary(&self) {
         let t = &self.totals;
-        if t.frames == 0 || self.protocol.is_empty() {
+        if (t.frames == 0 && t.passthrough_frames == 0) || self.protocol.is_empty() {
             return;
         }
         let seconds = self.started.elapsed().as_secs_f64();
@@ -380,6 +389,8 @@ impl DisplayMetrics {
             video_bytes = t.video_bytes,
             video_encode_ms_avg = t.video.avg_ms(),
             video_encode_ms_max = t.video.max_ms(),
+            passthrough_frames = t.passthrough_frames,
+            passthrough_bytes = t.passthrough_bytes,
             "display summary"
         );
     }
