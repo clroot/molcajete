@@ -67,6 +67,12 @@ port = 4822
 # audience = "<Application Audience (AUD) tag>"
 # groups_claim = "custom.groups"
 
+# Failed sign-ins are limited per address and per username
+# (docs/deployment.md, "[auth]"). With more than one gateway replica, keep
+# the counters in the database so that they count together.
+# [auth.throttle]
+# store = "database"                            # default "memory"
+
 # Two-step sign-in with an authenticator app (docs/administration.md,
 # "Two-step sign-in"). Users can turn it on for themselves; `required` makes
 # everyone set it up at their next password sign-in. Groups can require it
