@@ -56,6 +56,18 @@ A user can ask for a code from an authenticator app (Google Authenticator, Micro
 
 The secret of each user is encrypted in the database with the key of the [stored credentials](#stored-credentials) and goes with it: back the key up with the database, and [`rotate-key`](deployment.md#rotating-the-key) re-encrypts the secrets too. The *Users* list shows who has it on.
 
+### Passkeys and security keys
+
+Instead of, or besides, an authenticator app, a user can add passkeys (kept by the phone, the computer or a password manager such as iCloud Keychain, Google Password Manager or 1Password) and security keys (YubiKey and the like) under *Two-step sign-in*. They cannot be phished: the browser lets a passkey sign only for the site it was made for, so a fake page gets nothing it can use.
+
+- **As the second step.** After the password, a user with a passkey is offered it first; the authenticator app or a recovery code is still there for when the passkey is not at hand.
+- **Alone.** *Sign in with a passkey* on the login page signs a user in without their username or password: the passkey proves they hold the device and unlocked it (fingerprint, face or PIN), two factors at once. This works for users with a password here. Users from a [directory](#directory-sign-in-ldap) use passkeys only after their directory password, so that a person removed or disabled in the directory cannot keep signing in; users of single sign-on and of an [authenticating proxy](#sign-in-through-an-authenticating-proxy) sign in there and add no passkeys.
+- **Two-step sign-in is on** when the user has an authenticator app or at least one passkey, and a user who must use it chooses either when they set it up. The ten recovery codes come with the first of the two and serve both. Removing the last passkey of someone without an authenticator app takes a recovery code, as turning the app off does, and is refused when two-step sign-in is required.
+- **Which address.** A passkey works only at the address it was added at. `[auth.webauthn] origins` lists the addresses that allow passkeys, by default `[server] public_url`; elsewhere (an internal address, say) the user signs in with the authenticator app or a recovery code. Passkeys need HTTPS, except at `localhost`.
+- **Administrators** see each user's passkeys under *Users*, remove one (for a lost key), and *Reset two-step sign-in* removes them all along with the authenticator app and the recovery codes.
+
+Passkeys add no secret to the database: it keeps each passkey's public key and signature counter.
+
 ### Recovering access
 
 `set-password` sets a user's password from standard input and makes the account an enabled administrator, creating it if it does not exist. It works directly on the database, so the gateway does not need to be running:
@@ -573,12 +585,13 @@ The gateway keeps a record of every administrative change and every sign-in in i
 
 | Action | When |
 | --- | --- |
-| `login.success`, `login.failure` | Password sign-in. With [two-step sign-in](#two-step-sign-in), `login.success` is recorded once the code is accepted and carries `secondFactor` (`totp` or `recovery_code`). A [directory sign-in](#directory-sign-in-ldap) carries `source` `ldap` and its own [reasons](#when-directory-sign-in-fails); a user [named by an authenticating proxy](#sign-in-through-an-authenticating-proxy) has `login.success` with `source` `header` once per session lifetime. Failures carry `reason`: `unknown_user`, `wrong_password`, `disabled`, `no_password` (a single sign-on account) or `wrong_code`. |
+| `login.success`, `login.failure` | Password sign-in. With [two-step sign-in](#two-step-sign-in), `login.success` is recorded once the code is accepted and carries `secondFactor` (`totp`, `recovery_code` or `passkey`); a sign-in with a [passkey alone](#passkeys-and-security-keys) has `source` `passkey`. A [directory sign-in](#directory-sign-in-ldap) carries `source` `ldap` and its own [reasons](#when-directory-sign-in-fails); a user [named by an authenticating proxy](#sign-in-through-an-authenticating-proxy) has `login.success` with `source` `header` once per session lifetime. Failures carry `reason`: `unknown_user`, `wrong_password`, `disabled`, `no_password` (a single sign-on account), `wrong_code` or `wrong_passkey`. |
 | `login.throttled` | Too many failed sign-ins: attempts are refused for a while ([Repeated failed sign-ins](#repeated-failed-sign-ins)). Recorded once when the lockout starts, with the username typed in that attempt, `reason` (`address`, `username`, or `code` for ten wrong codes in a row) and `retryAfterSecs`. |
 | `logout` | Signing out. Sessions that expire are not recorded. |
 | `user.password` | A user changed their own password. |
 | `mfa.enable`, `mfa.disable` | A user turned two-step sign-in on (`duringSignIn` when it was required at sign-in) or off. |
 | `mfa.recovery_codes`, `mfa.recovery_use` | A user made a new set of recovery codes, or signed in with one (`left`: how many remain). |
+| `mfa.passkey.add`, `mfa.passkey.remove` | A user added a [passkey](#passkeys-and-security-keys) (`name`, `rpId`: the address, `duringSignIn` when required at sign-in) or removed one; an administrator removing one is the actor, and the user the target. |
 | `mfa.reset` | Two-step sign-in turned off for a user by an administrator, or with `reset-mfa` (no actor, source `command line`). The target is the user. |
 | `oidc.login.success`, `oidc.login.failure` | Single sign-on. Failures carry the `reason` the browser sees (`expired`, `cancelled`, `not_allowed`, ...) and the `error` the gateway logged. |
 | `oidc.user.create`, `oidc.user.link`, `oidc.user.rename`, `oidc.user.groups`, `oidc.user.role` | What the provider changed at sign-in: a user created on their first sign-in or linked to their identity, renamed after the provider, groups or role set from the provider's groups. The actor is the user signing in. |

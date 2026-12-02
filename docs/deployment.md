@@ -309,6 +309,17 @@ required = true
 issuer = "Example remote desktops"
 ```
 
+`[auth.webauthn]` says where [passkeys and security keys](administration.md#passkeys-and-security-keys) work.
+
+| Key | Default | |
+| --- | --- | --- |
+| `origins` | `[server] public_url` | Browser-visible addresses (`https://host[:port]`) where passkeys can be added and used; each passkey works only at the host it was added at. `https` is required except for `localhost`. An empty list turns passkeys off; without `public_url` and without this key they are off too. |
+
+```toml
+[auth.webauthn]
+origins = ["https://molcajete.example.com"]
+```
+
 ### `[secrets]`
 
 The key that [stored connection credentials](administration.md#stored-credentials) (passwords, private keys, passphrases) are encrypted with in the database. A key is 32 random bytes written as base64; make one with `openssl rand -base64 32`.
