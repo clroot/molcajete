@@ -373,3 +373,182 @@ impl Database {
         Ok(changed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::every_backend;
+    use super::super::{GroupUpdate, NewUser, Role};
+    use super::*;
+
+    async fn user(db: &Database, name: &str) -> String {
+        db.create_user(NewUser {
+            username: name,
+            password_hash: "h",
+            role: Role::User,
+            disabled: false,
+        })
+        .await
+        .unwrap()
+        .id
+    }
+
+    #[tokio::test]
+    async fn sets_up_uses_and_resets_totp() {
+        for (db, _dir) in every_backend().await {
+            let name = db.dialect().name();
+            let id = user(&db, "t").await;
+            assert_eq!(db.totp(&id).await.unwrap(), Totp::default(), "{name}");
+            assert!(!db.user(&id).await.unwrap().totp_enabled, "{name}");
+            assert!(matches!(
+                db.confirm_totp(&id, 1, &[]).await,
+                Err(DbError::NotFound)
+            ));
+
+            db.set_pending_totp(&id, "FIRST").await.unwrap();
+            db.set_pending_totp(&id, "SECOND").await.unwrap();
+            let pending = db.totp(&id).await.unwrap();
+            assert_eq!(pending.pending_secret.as_deref(), Some("SECOND"), "{name}");
+            assert_eq!(pending.secret, None, "{name}");
+
+            let hashes = vec!["h1".to_owned(), "h2".to_owned()];
+            db.confirm_totp(&id, 100, &hashes).await.unwrap();
+            let totp = db.totp(&id).await.unwrap();
+            assert_eq!(totp.secret.as_deref(), Some("SECOND"), "{name}");
+            assert_eq!(totp.pending_secret, None, "{name}");
+            assert_eq!(totp.last_step, Some(100), "{name}");
+            assert!(db.user(&id).await.unwrap().totp_enabled, "{name}");
+            // Confirming twice finds nothing to confirm.
+            assert!(matches!(
+                db.confirm_totp(&id, 101, &[]).await,
+                Err(DbError::NotFound)
+            ));
+
+            // A step is taken once, and never an earlier one.
+            assert!(!db.take_totp_step(&id, 100).await.unwrap(), "{name}");
+            assert!(!db.take_totp_step(&id, 99).await.unwrap(), "{name}");
+            assert!(db.take_totp_step(&id, 101).await.unwrap(), "{name}");
+            assert!(!db.take_totp_step(&id, 101).await.unwrap(), "{name}");
+
+            assert_eq!(db.count_recovery_codes(&id).await.unwrap(), 2, "{name}");
+            assert!(db.take_recovery_code(&id, "h1").await.unwrap(), "{name}");
+            assert!(!db.take_recovery_code(&id, "h1").await.unwrap(), "{name}");
+            assert!(!db.take_recovery_code(&id, "nope").await.unwrap(), "{name}");
+            db.replace_recovery_codes(&id, &["h3".to_owned()])
+                .await
+                .unwrap();
+            assert!(!db.take_recovery_code(&id, "h2").await.unwrap(), "{name}");
+            assert_eq!(db.count_recovery_codes(&id).await.unwrap(), 1, "{name}");
+
+            db.create_mfa_login("pending", &id, 60_000).await.unwrap();
+            db.reset_totp(&id).await.unwrap();
+            assert_eq!(db.totp(&id).await.unwrap(), Totp::default(), "{name}");
+            assert_eq!(db.count_recovery_codes(&id).await.unwrap(), 0, "{name}");
+            assert!(db.mfa_login_user("pending").await.is_err(), "{name}");
+            assert!(matches!(
+                db.reset_totp("nobody").await,
+                Err(DbError::NotFound)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn wrong_codes_lock_out_for_a_while() {
+        for (db, _dir) in every_backend().await {
+            let name = db.dialect().name();
+            let id = user(&db, "w").await;
+            for _ in 0..2 {
+                assert_eq!(db.totp_failed(&id, 3, 60_000).await.unwrap(), None);
+            }
+            let until = db.totp_failed(&id, 3, 60_000).await.unwrap().unwrap();
+            assert!(until > now_millis(), "{name}");
+            assert_eq!(db.totp(&id).await.unwrap().locked_until, Some(until));
+            // The count starts afresh, and an accepted code clears it.
+            assert_eq!(db.totp_failed(&id, 3, 60_000).await.unwrap(), None);
+            assert!(db.take_totp_step(&id, 1).await.unwrap(), "{name}");
+            for _ in 0..2 {
+                assert_eq!(db.totp_failed(&id, 3, 60_000).await.unwrap(), None);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_sign_ins_take_a_few_codes() {
+        for (db, _dir) in every_backend().await {
+            let name = db.dialect().name();
+            let id = user(&db, "p").await;
+            db.create_mfa_login("live", &id, 60_000).await.unwrap();
+            db.create_mfa_login("expired", &id, -1).await.unwrap();
+            assert_eq!(db.mfa_login_user("live").await.unwrap(), id, "{name}");
+            assert!(db.mfa_login_user("expired").await.is_err(), "{name}");
+            assert!(db.take_mfa_attempt("expired", 5).await.is_err(), "{name}");
+            for _ in 0..2 {
+                assert_eq!(db.take_mfa_attempt("live", 2).await.unwrap(), id);
+            }
+            assert!(matches!(
+                db.take_mfa_attempt("live", 2).await,
+                Err(DbError::NotFound)
+            ));
+            db.delete_mfa_login("live").await.unwrap();
+            assert!(db.mfa_login_user("live").await.is_err(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn groups_can_require_it() {
+        for (db, _dir) in every_backend().await {
+            let name = db.dialect().name();
+            let id = user(&db, "g").await;
+            let group = db.create_group("ops", Role::User).await.unwrap();
+            assert!(!group.mfa_required, "{name}");
+            db.set_group_members(&group.id, std::slice::from_ref(&id))
+                .await
+                .unwrap();
+            assert!(!db.group_requires_mfa(&id).await.unwrap(), "{name}");
+            let update = GroupUpdate {
+                mfa_required: Some(true),
+                ..Default::default()
+            };
+            let group = db.update_group(&group.id, update).await.unwrap();
+            assert!(group.mfa_required, "{name}");
+            assert!(db.group_requires_mfa(&id).await.unwrap(), "{name}");
+            // Renaming keeps it.
+            let rename = GroupUpdate {
+                name: Some("ops2"),
+                ..Default::default()
+            };
+            assert!(
+                db.update_group(&group.id, rename)
+                    .await
+                    .unwrap()
+                    .mfa_required
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rotating_the_key_reencrypts_totp_secrets() {
+        use crate::secrets::SecretKeys;
+        use crate::secrets::tests::{KEY_A, KEY_B};
+        for (db, _dir) in every_backend().await {
+            let name = db.dialect().name();
+            let id = user(&db, "r").await;
+            assert!(!db.has_sealed_secrets().await.unwrap(), "{name}");
+            db.set_pending_totp(&id, "SECRET").await.unwrap();
+            db.confirm_totp(&id, 1, &[]).await.unwrap();
+            db.set_pending_totp(&id, "NEXT").await.unwrap();
+            assert!(db.has_sealed_secrets().await.unwrap(), "{name}");
+
+            let rotated = db
+                .clone()
+                .with_secrets(SecretKeys::from_base64(KEY_B, &[KEY_A]).unwrap());
+            assert_eq!(rotated.rotate_secrets().await.unwrap(), 2, "{name}");
+            assert_eq!(rotated.rotate_secrets().await.unwrap(), 0, "{name}");
+            let only_b = db
+                .clone()
+                .with_secrets(SecretKeys::from_base64(KEY_B, &[]).unwrap());
+            let totp = only_b.totp(&id).await.unwrap();
+            assert_eq!(totp.secret.as_deref(), Some("SECRET"), "{name}");
+            assert_eq!(totp.pending_secret.as_deref(), Some("NEXT"), "{name}");
+        }
+    }
+}

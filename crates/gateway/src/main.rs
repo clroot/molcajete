@@ -524,6 +524,8 @@ mod tests {
     mod ironrdp;
     /// Live sessions and the connection history (src/tests/live_sessions.rs).
     mod live_sessions;
+    /// Two-step sign-in with TOTP (src/tests/mfa.rs).
+    mod mfa;
     /// Recording sessions from the session menu (src/tests/on_demand_recording.rs).
     mod on_demand_recording;
     /// Sessions resumed by the tab that opened them (src/tests/resume.rs).

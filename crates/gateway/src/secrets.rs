@@ -436,6 +436,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn user_secrets_open_for_their_user_only() {
+        let keys = keys();
+        let sealed = keys.seal_user("u1", "JBSWY3DPEHPK3PXP");
+        assert!(is_sealed(&sealed));
+        assert!(!sealed.contains("JBSWY3DPEHPK3PXP"));
+        assert_eq!(keys.open_user("u1", &sealed).unwrap(), "JBSWY3DPEHPK3PXP");
+        assert!(matches!(
+            keys.open_user("u2", &sealed),
+            Err(SecretError::Undecryptable { .. })
+        ));
+        // Not interchangeable with connection credentials either way.
+        assert!(keys.open("u1", "totp", &sealed).is_err());
+        assert!(keys.open_user("u1", &keys.seal("u1", "", "x")).is_err());
+    }
+
+    #[test]
     fn recognizes_plain_values() {
         for plain in [
             "hunter2",

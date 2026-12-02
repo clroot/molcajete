@@ -185,3 +185,120 @@ pub fn recovery_code_hash(code: &str) -> String {
         .collect();
     crate::auth::token_hash(&normalized)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The SHA-1 key of RFC 6238, appendix B.
+    const RFC_KEY: &[u8] = b"12345678901234567890";
+
+    #[test]
+    fn codes_match_rfc_6238() {
+        // Appendix B lists eight digits; six are their last six.
+        for (time, code) in [
+            (59, "287082"),
+            (1_111_111_109, "081804"),
+            (1_111_111_111, "050471"),
+            (1_234_567_890, "005924"),
+            (2_000_000_000, "279037"),
+            (20_000_000_000, "353130"),
+        ] {
+            assert_eq!(code_at(RFC_KEY, step_at(time)), code, "{time}");
+        }
+    }
+
+    #[test]
+    fn base32_matches_rfc_4648() {
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "MY"),
+            ("fo", "MZXQ"),
+            ("foo", "MZXW6"),
+            ("foob", "MZXW6YQ"),
+            ("fooba", "MZXW6YTB"),
+            ("foobar", "MZXW6YTBOI"),
+        ] {
+            assert_eq!(base32_encode(plain.as_bytes()), encoded);
+            assert_eq!(base32_decode(encoded).unwrap(), plain.as_bytes());
+        }
+        assert_eq!(base32_decode("mzxw 6ytb oi======").unwrap(), b"foobar");
+        assert_eq!(base32_decode("MZXW1"), None);
+        let secret = new_secret();
+        assert_eq!(secret.len(), 32);
+        assert_eq!(base32_decode(&secret).unwrap().len(), SECRET_LEN);
+        assert_ne!(secret, new_secret());
+    }
+
+    #[test]
+    fn accepts_a_step_either_side_once() {
+        let secret = base32_encode(RFC_KEY);
+        let now = 1_111_111_109;
+        let step = step_at(now);
+        let code = |step| code_at(RFC_KEY, step);
+        assert_eq!(verify(&secret, &code(step), now, None), Some(step));
+        assert_eq!(verify(&secret, &code(step - 1), now, None), Some(step - 1));
+        assert_eq!(verify(&secret, &code(step + 1), now, None), Some(step + 1));
+        assert_eq!(verify(&secret, &code(step - 2), now, None), None);
+        assert_eq!(verify(&secret, &code(step + 2), now, None), None);
+        // Used already: that step and earlier ones are refused.
+        assert_eq!(verify(&secret, &code(step), now, Some(step)), None);
+        assert_eq!(verify(&secret, &code(step - 1), now, Some(step)), None);
+        assert_eq!(
+            verify(&secret, &code(step + 1), now, Some(step)),
+            Some(step + 1)
+        );
+        // Spaces are fine; other lengths and letters are not codes.
+        let spaced = format!("{} {}", &code(step)[..3], &code(step)[3..]);
+        assert_eq!(verify(&secret, &spaced, now, None), Some(step));
+        assert_eq!(verify(&secret, "12345", now, None), None);
+        assert_eq!(verify(&secret, "abcdef", now, None), None);
+        assert_eq!(verify("not base32!", &code(step), now, None), None);
+    }
+
+    #[test]
+    fn tells_codes_from_recovery_codes() {
+        assert_eq!(as_code(" 123 456 ").as_deref(), Some("123456"));
+        assert_eq!(as_code("1234567"), None);
+        assert_eq!(as_code("abcde-fghjk"), None);
+    }
+
+    #[test]
+    fn recovery_codes_are_random_and_forgiving() {
+        let codes = new_recovery_codes();
+        assert_eq!(codes.len(), RECOVERY_CODES);
+        for code in &codes {
+            assert_eq!(code.len(), 11);
+            assert_eq!(&code[5..6], "-");
+            assert!(
+                code.chars()
+                    .filter(|c| *c != '-')
+                    .all(|c| RECOVERY_ALPHABET.contains(&(c as u8)))
+            );
+        }
+        let mut unique = codes.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), codes.len());
+        assert_eq!(
+            recovery_code_hash("abcde-fghjk"),
+            recovery_code_hash(" ABCDE FGHJK ")
+        );
+        assert_ne!(
+            recovery_code_hash("abcde-fghjk"),
+            recovery_code_hash("abcde-fghjm")
+        );
+    }
+
+    #[test]
+    fn uri_and_qr_code() {
+        let uri = otpauth_uri("molcajete lab", "ada@example", "JBSWY3DPEHPK3PXP");
+        assert_eq!(
+            uri,
+            "otpauth://totp/molcajete%20lab:ada%40example?secret=JBSWY3DPEHPK3PXP\
+             &issuer=molcajete+lab&algorithm=SHA1&digits=6&period=30"
+        );
+        let svg = qr_svg(&uri).unwrap();
+        assert!(svg.contains("<svg"));
+    }
+}

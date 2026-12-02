@@ -414,6 +414,22 @@ mod tests {
     }
 
     #[test]
+    fn tokens_cannot_change_two_step_sign_in() {
+        for (method, path) in [
+            (Method::POST, "/auth/totp/setup"),
+            (Method::POST, "/auth/totp/confirm"),
+            (Method::POST, "/auth/totp/disable"),
+            (Method::POST, "/auth/totp/recovery-codes"),
+            (Method::DELETE, "/users/u2/totp"),
+            (Method::DELETE, "/users/u1/totp/"),
+        ] {
+            assert!(restricted(&method, path, "u1").is_some(), "{method} {path}");
+        }
+        assert_eq!(restricted(&Method::GET, "/auth/totp", "u1"), None);
+        assert_eq!(restricted(&Method::GET, "/users/u2", "u1"), None);
+    }
+
+    #[test]
     fn allowlists() {
         let ip = |s: &str| Some(s.parse().unwrap());
         assert!(allows(&[], None));
