@@ -251,3 +251,198 @@ async fn the_tunnel_takes_the_proxys_user() {
     let refused = open(None).await.unwrap_err();
     assert!(refused.to_string().contains("401"), "{refused}");
 }
+
+// ---------------------------------------------------------------------------
+// A signed JWT, as Cloudflare Access sends it.
+
+mod jwt {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::routing::get;
+    use jsonwebtoken::{EncodingKey, Header};
+    use openidconnect::core::{CoreJsonWebKeySet, CoreRsaPrivateSigningKey};
+    use openidconnect::{JsonWebKeyId, PrivateSigningKey as _};
+
+    use super::*;
+
+    const KEY_PEM: &str = include_str!("../oidc/test-signing-key.pem");
+    const TEAM: &str = "https://team.cloudflareaccess.com";
+    const AUD: &str = "32eafc7626e974616deaf0dc3ce63d7bcbed58a2731e84d06bc3cdf1b53c4228";
+    const HEADER: &str = "cf-access-jwt-assertion";
+
+    /// Serves the signing key as a JWK set; counts the fetches.
+    async fn jwks() -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/cdn-cgi/access/certs",
+            listener.local_addr().unwrap()
+        );
+        let key = CoreRsaPrivateSigningKey::from_pem(KEY_PEM, Some(JsonWebKeyId::new("k1".into())))
+            .unwrap();
+        let set = CoreJsonWebKeySet::new(vec![key.as_verification_key()]);
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let counter = fetches.clone();
+        let app = Router::new().route(
+            "/cdn-cgi/access/certs",
+            get(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let set = set.clone();
+                async move { axum::Json(set) }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, fetches)
+    }
+
+    fn token(kid: &str, claims: Value) -> String {
+        let mut header = Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some(kid.into());
+        let key = EncodingKey::from_rsa_pem(KEY_PEM.as_bytes()).unwrap();
+        jsonwebtoken::encode(&header, &claims, &key).unwrap()
+    }
+
+    fn claims(sub: &str, email: &str) -> Value {
+        let now = db::now_millis() / 1000;
+        json!({
+            "aud": [AUD],
+            "email": email,
+            "exp": now + 600,
+            "iat": now,
+            "nbf": now,
+            "iss": TEAM,
+            "type": "app",
+            "identity_nonce": "nonce",
+            "sub": sub,
+            "country": "KR",
+            "custom": { "groups": ["molcajete-admins", "staff"] },
+        })
+    }
+
+    async fn cloudflare(extra: &str) -> (TestApp, Arc<AtomicUsize>) {
+        let (url, fetches) = jwks().await;
+        let app = app_with(&format!(
+            "[header_auth]\nlogout_url = \"{TEAM}/cdn-cgi/access/logout\"\n\
+             admin_groups = [\"molcajete-admins\"]\n{extra}\n\
+             [header_auth.jwt]\njwks_url = \"{url}\"\nissuer = \"{TEAM}\"\n\
+             audience = \"{AUD}\"\ngroups_claim = \"custom.groups\"\n"
+        ))
+        .await;
+        (app, fetches)
+    }
+
+    #[tokio::test]
+    async fn a_valid_token_names_the_user_from_anywhere() {
+        let (app, fetches) = cloudflare("").await;
+        let ada = token("k1", claims("sub-ada", "ada@example.com"));
+        // No trusted_proxies: the signature is the proof, whatever the peer.
+        let me = app.me_as(STRANGER, &[(HEADER, &ada)]).await;
+        assert_eq!(me.status(), StatusCode::OK);
+        let me = body_json(me).await;
+        assert_eq!(me["username"], "ada@example.com");
+        assert_eq!(me["role"], "admin");
+        // The same person with another address keeps the account.
+        let renamed = token("k1", claims("sub-ada", "ada@new.example.com"));
+        let again = body_json(app.me_as(PROXY, &[(HEADER, &renamed)]).await).await;
+        assert_eq!(again["id"], me["id"]);
+        assert_eq!(again["username"], "ada@new.example.com");
+        // Keys are fetched once.
+        assert_eq!(fetches.load(Ordering::Relaxed), 1);
+        let created = app
+            .actions()
+            .await
+            .into_iter()
+            .find(|(a, _)| a == "header.user.create")
+            .unwrap()
+            .1;
+        assert_eq!(created["changes"]["issuer"], TEAM);
+        assert_eq!(created["changes"]["subject"], "sub-ada");
+        // Without the header, the cookie applies.
+        let bob = app.login("bob", "bob-password").await;
+        let me = app.me_as(STRANGER, &[("cookie", &bob)]).await;
+        assert_eq!(body_json(me).await["username"], "bob");
+        // A plain user header means nothing in JWT mode.
+        assert_eq!(
+            app.me_as(STRANGER, &[("remote-user", "admin")])
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn tokens_that_do_not_check_out_are_refused() {
+        let (app, fetches) = cloudflare("").await;
+        let refused = |token: String| {
+            let app = &app;
+            async move { app.me_as(STRANGER, &[(HEADER, &token)]).await.status() }
+        };
+        let mut wrong_aud = claims("s", "a@example.com");
+        wrong_aud["aud"] = json!(["another-application"]);
+        let mut wrong_iss = claims("s", "a@example.com");
+        wrong_iss["iss"] = json!("https://evil.cloudflareaccess.com");
+        let mut expired = claims("s", "a@example.com");
+        expired["exp"] = json!(db::now_millis() / 1000 - 3600);
+        let mut service = claims("", "");
+        service.as_object_mut().unwrap().remove("email");
+        for token in [
+            token("k1", wrong_aud),
+            token("k1", wrong_iss),
+            token("k1", expired),
+            token("k1", service),
+            "not.a.token".to_owned(),
+        ] {
+            assert_eq!(refused(token).await, StatusCode::UNAUTHORIZED);
+        }
+        // Signed with another key.
+        let other = jsonwebtoken::encode(
+            &{
+                let mut h = Header::new(jsonwebtoken::Algorithm::HS256);
+                h.kid = Some("k1".into());
+                h
+            },
+            &claims("s", "a@example.com"),
+            &EncodingKey::from_secret(b"guess"),
+        )
+        .unwrap();
+        assert_eq!(refused(other).await, StatusCode::UNAUTHORIZED);
+        // An unknown key id fetches the keys again, but not more than once
+        // a minute.
+        let before = fetches.load(Ordering::Relaxed);
+        for _ in 0..3 {
+            assert_eq!(
+                refused(token("k2", claims("s", "a@example.com"))).await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert!(fetches.load(Ordering::Relaxed) <= before + 1);
+    }
+
+    #[tokio::test]
+    async fn trusted_proxies_still_apply_when_given() {
+        let (app, _) = cloudflare("trusted_proxies = [\"10.0.0.2\"]").await;
+        let ada = token("k1", claims("sub-ada", "ada@example.com"));
+        assert_eq!(
+            app.me_as(STRANGER, &[(HEADER, &ada)]).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            app.me_as(PROXY, &[(HEADER, &ada)]).await.status(),
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn the_proxys_keys_being_unreachable_is_not_the_users_fault() {
+        let app = app_with(&format!(
+            "[header_auth]\n[header_auth.jwt]\njwks_url = \"http://127.0.0.1:1/certs\"\n\
+             issuer = \"{TEAM}\"\naudience = \"{AUD}\"\n"
+        ))
+        .await;
+        let ada = token("k1", claims("sub-ada", "ada@example.com"));
+        assert_eq!(
+            app.me_as(STRANGER, &[(HEADER, &ada)]).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+}

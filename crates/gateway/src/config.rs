@@ -1311,5 +1311,19 @@ mod tests {
             assert!(err.to_string().contains(error), "{toml}: {err}");
         }
         assert!(parse("[header_auth]\ntrusted_proxies = [\"proxy\"]").is_err());
+        // A signed JWT needs no proxy list.
+        let jwt = parse(
+            "[header_auth]\n[header_auth.jwt]\njwks_url = \"https://t.cloudflareaccess.com/cdn-cgi/access/certs\"\n\
+             issuer = \"https://t.cloudflareaccess.com\"\naudience = \"aud\"\n",
+        )
+        .unwrap();
+        let jwt = jwt.header_auth.unwrap().jwt.unwrap();
+        assert_eq!(jwt.header, "Cf-Access-Jwt-Assertion");
+        assert_eq!(jwt.username_claim, "email");
+        let err = parse(
+            "[header_auth]\n[header_auth.jwt]\njwks_url = \"file:///keys\"\nissuer = \"i\"\naudience = \"a\"\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("http(s)"), "{err}");
     }
 }
