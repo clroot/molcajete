@@ -1228,4 +1228,38 @@ mod tests {
             parse(&format!("[ldap]\n{toml}")).unwrap();
         }
     }
+
+    #[test]
+    fn header_auth_needs_its_proxies() {
+        let parse = |toml: &str| -> anyhow::Result<Config> {
+            let config: Config = toml::from_str(toml)?;
+            config.validate()?;
+            Ok(config)
+        };
+        let config =
+            parse("[header_auth]\ntrusted_proxies = [\"10.0.0.0/8\", \"192.0.2.1\"]\n").unwrap();
+        let header_auth = config.header_auth.unwrap();
+        assert_eq!(header_auth.user_header, "Remote-User");
+        assert_eq!(header_auth.groups_separator, ",");
+        assert_eq!(header_auth.sync_interval_secs, 300);
+        assert!(
+            header_auth.trusted_proxies[1]
+                .contains(&"192.0.2.1".parse::<std::net::IpAddr>().unwrap())
+        );
+        for (toml, error) in [
+            ("trusted_proxies = []", "trusted_proxies"),
+            (
+                "trusted_proxies = [\"10.0.0.1\"]\nuser_header = \"Remote User\"",
+                "not a header",
+            ),
+            (
+                "trusted_proxies = [\"10.0.0.1\"]\ngroups_separator = \"\"",
+                "separator",
+            ),
+        ] {
+            let err = parse(&format!("[header_auth]\n{toml}")).unwrap_err();
+            assert!(err.to_string().contains(error), "{toml}: {err}");
+        }
+        assert!(parse("[header_auth]\ntrusted_proxies = [\"proxy\"]").is_err());
+    }
 }

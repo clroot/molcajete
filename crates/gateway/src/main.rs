@@ -562,6 +562,8 @@ mod tests {
 
     use super::*;
 
+    /// Users named by an authenticating proxy (src/tests/header_auth.rs).
+    mod header_auth;
     /// IronRDP's web client and the RDP relay (src/tests/ironrdp.rs).
     mod ironrdp;
     /// LDAP sign-in (src/tests/ldap.rs).
