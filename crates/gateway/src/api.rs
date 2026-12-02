@@ -24,6 +24,7 @@ use crate::proxy::Client;
 use crate::recording;
 use crate::sessions;
 use crate::throttle;
+use crate::{directory, ldap};
 
 /// Error response: `{"error": "<message>"}` with a status code.
 #[derive(Debug)]
@@ -135,6 +136,23 @@ pub async fn login(
         Err(DbError::NotFound) => None,
         Err(err) => return Err(err.into()),
     };
+    // A user with a password here is checked here only; one without (from
+    // the directory, single sign-on, or unknown) against the directory.
+    let local_password = found
+        .as_ref()
+        .is_some_and(|(_, hash)| hash != auth::NO_PASSWORD);
+    if !local_password && let Some(directory) = &state.ldap {
+        let local = found.map(|(user, _)| user);
+        let attempt = DirectoryLogin {
+            typed: body.username.trim(),
+            password: &body.password,
+            local: local.as_ref(),
+            address: &address,
+            client: &client,
+            secure: auth::is_https(&headers),
+        };
+        return directory_login(&state, directory, attempt).await;
+    }
     // Users without a password take as long to refuse as unknown ones.
     let hash = found
         .as_ref()
@@ -191,6 +209,116 @@ pub async fn login(
     let me = Me {
         user,
         has_password: true,
+    };
+    Ok(([(header::SET_COOKIE, cookie)], Json(me)).into_response())
+}
+
+/// A password sign-in checked against the directory.
+struct DirectoryLogin<'a> {
+    typed: &'a str,
+    password: &'a str,
+    /// The user with the name typed, if there is one here.
+    local: Option<&'a User>,
+    address: &'a ClientAddress,
+    client: &'a Client,
+    secure: bool,
+}
+
+fn incorrect_password() -> ApiError {
+    ApiError::new(StatusCode::UNAUTHORIZED, "Incorrect username or password.")
+}
+
+/// Checks a password against the directory ([`crate::ldap`]), then signs
+/// the account in as single sign-on does ([`crate::directory`]), through
+/// two-step sign-in when the user has it.
+async fn directory_login(
+    state: &AppState,
+    directory: &ldap::Directory,
+    attempt: DirectoryLogin<'_>,
+) -> ApiResult<Response> {
+    let DirectoryLogin {
+        typed,
+        password,
+        local,
+        address,
+        client,
+        secure,
+    } = attempt;
+    let failure = |reason: &str| {
+        let entry = Entry::new(action::LOGIN_FAILURE);
+        let entry = match local {
+            Some(user) => entry.by(user),
+            None => entry.by_name(typed),
+        };
+        entry
+            .from(address)
+            .detail("source", ldap::ISSUER)
+            .detail("reason", reason)
+    };
+    let found = match directory.authenticate(typed, password).await {
+        Ok(ldap::Outcome::Accepted(found)) => found,
+        Ok(refused) => {
+            let reason = match refused {
+                ldap::Outcome::UnknownUser => "unknown_user",
+                _ => "wrong_password",
+            };
+            state.throttle.failed(typed, client.ip);
+            audit::record(&state.db, failure(reason)).await;
+            return Err(incorrect_password());
+        }
+        Err(err) => {
+            // Not the user's fault: not counted as a failed sign-in.
+            tracing::warn!(username = typed, error = %err, "directory sign-in failed");
+            audit::record(&state.db, failure(err.reason())).await;
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The directory cannot be reached. Try again in a moment.",
+            ));
+        }
+    };
+    if validate_username(&found.username).is_err() {
+        tracing::warn!(username = %found.username, "the directory's username is not usable here");
+        audit::record(&state.db, failure("invalid_username")).await;
+        return Err(incorrect_password());
+    }
+    let account = directory::Account {
+        issuer: ldap::ISSUER,
+        subject: &found.subject,
+        username: &found.username,
+        groups: &found.groups,
+    };
+    let mapping = directory.config().mapping();
+    let user =
+        match directory::sign_in(&state.db, &mapping, &directory::LDAP, &account, address).await {
+            Ok(user) => user,
+            Err(directory::SignInError::Db(err)) => return Err(err.into()),
+            Err(err) => {
+                let reason = match err {
+                    directory::SignInError::Disabled => "disabled",
+                    directory::SignInError::NotAllowed(_) => "not_allowed",
+                    _ => "username_taken",
+                };
+                tracing::warn!(username = typed, error = %err, "directory sign-in refused");
+                state.throttle.failed(typed, client.ip);
+                audit::record(&state.db, failure(reason)).await;
+                return Err(incorrect_password());
+            }
+        };
+    // The directory's groups may have taken connections away.
+    sessions::policy::enforce(state, &user, address).await;
+    if let Some(ask) = mfa::after_password(state, &user, secure).await? {
+        return Ok(ask);
+    }
+    state.throttle.succeeded(typed, client.ip);
+    let cookie = start_session(state, &user, secure, None).await?;
+    let entry = Entry::new(action::LOGIN_SUCCESS)
+        .by(&user)
+        .from(address)
+        .detail("source", ldap::ISSUER);
+    audit::record(&state.db, entry).await;
+    let me = Me {
+        user,
+        has_password: false,
     };
     Ok(([(header::SET_COOKIE, cookie)], Json(me)).into_response())
 }
@@ -934,10 +1062,13 @@ pub async fn get_user(
 #[serde(rename_all = "camelCase")]
 pub struct UserRequest {
     username: Option<String>,
-    /// Required when creating, unless single sign-on is configured (users
-    /// without one sign in only through the provider); leaving it out keeps
-    /// the current password.
+    /// Required when creating, unless single sign-on or a directory is
+    /// configured (users without one sign in only through those); leaving
+    /// it out keeps the current password.
     password: Option<String>,
+    /// When updating: remove the user's password, so that they sign in
+    /// through single sign-on or the directory. Only with one of those.
+    remove_password: Option<bool>,
     role: Option<Role>,
     /// Before roles: `true` is `role: "admin"`, `false` is `role: "user"`.
     /// Ignored when `role` is given.
@@ -1001,7 +1132,7 @@ pub async fn create_user(
 ) -> ApiResult<(StatusCode, Json<UserDetail>)> {
     let username = validate_username(body.username.as_deref().unwrap_or(""))?;
     let password = body.password.clone().unwrap_or_default();
-    let hash = if password.is_empty() && state.oidc.is_some() {
+    let hash = if password.is_empty() && state.has_external_accounts() {
         auth::NO_PASSWORD.to_owned()
     } else {
         auth::check_password_policy(&password)?;
@@ -1066,11 +1197,23 @@ pub async fn update_user(
         .as_deref()
         .map(validate_username)
         .transpose()?;
+    let remove_password = body.remove_password == Some(true);
+    if remove_password && !state.has_external_accounts() {
+        return Err(ApiError::bad_request(
+            "Without single sign-on or a directory, every user needs a password.",
+        ));
+    }
     let hash = match body.password.clone().filter(|p| !p.is_empty()) {
+        Some(_) if remove_password => {
+            return Err(ApiError::bad_request(
+                "Set a password or remove it, not both.",
+            ));
+        }
         Some(password) => {
             auth::check_password_policy(&password)?;
             Some(auth::hash_password_blocking(password).await?)
         }
+        None if remove_password => Some(auth::NO_PASSWORD.to_owned()),
         None => None,
     };
     let had_password = match hash {
@@ -1109,7 +1252,15 @@ pub async fn update_user(
         .target(target::USER, &id, &detail.user.username)
         .changes(audit::diff(&before, &user_snapshot(&detail, &names)));
     if let Some(had_one) = had_password {
-        entry = entry.changes(password_change(had_one));
+        let change = if remove_password {
+            (had_one)
+                .then(|| json!({ "password": { "from": crate::sensitive::REDACTED, "to": null } }))
+        } else {
+            Some(password_change(had_one))
+        };
+        if let Some(change) = change {
+            entry = entry.changes(change);
+        }
     }
     audit::record(&state.db, entry).await;
     sessions::policy::enforce(&state, &admin, &address).await;

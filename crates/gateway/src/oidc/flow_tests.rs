@@ -65,6 +65,7 @@ async fn sso(extra: &str) -> Sso {
         tunnels: Default::default(),
         sessions: Default::default(),
         oidc: Some(oidc),
+        ldap: None,
     });
     Sso {
         router: router(state.clone()),
@@ -649,6 +650,7 @@ async fn unreachable_provider_is_reported() {
         tunnels: Default::default(),
         sessions: Default::default(),
         oidc: Some(Oidc::new(config).unwrap()),
+        ldap: None,
     });
     let response = router(state)
         .oneshot(

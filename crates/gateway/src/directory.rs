@@ -66,6 +66,14 @@ pub const OIDC: Actions = Actions {
     role: action::OIDC_USER_ROLE,
 };
 
+pub const LDAP: Actions = Actions {
+    create: action::LDAP_USER_CREATE,
+    link: action::LDAP_USER_LINK,
+    rename: action::LDAP_USER_RENAME,
+    groups: action::LDAP_USER_GROUPS,
+    role: action::LDAP_USER_ROLE,
+};
+
 /// Why an account from elsewhere was not let in.
 #[derive(Debug, thiserror::Error)]
 pub enum SignInError {
