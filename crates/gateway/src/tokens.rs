@@ -424,10 +424,14 @@ mod tests {
             (Method::POST, "/auth/totp/recovery-codes"),
             (Method::DELETE, "/users/u2/totp"),
             (Method::DELETE, "/users/u1/totp/"),
+            (Method::POST, "/auth/passkeys/register/start"),
+            (Method::POST, "/auth/passkeys/k1/remove"),
+            (Method::DELETE, "/users/u2/passkeys/k1"),
         ] {
             assert!(restricted(&method, path, "u1").is_some(), "{method} {path}");
         }
         assert_eq!(restricted(&Method::GET, "/auth/totp", "u1"), None);
+        assert_eq!(restricted(&Method::GET, "/auth/passkeys", "u1"), None);
         assert_eq!(restricted(&Method::GET, "/users/u2", "u1"), None);
     }
 

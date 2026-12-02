@@ -614,6 +614,8 @@ mod tests {
     mod resume;
     /// Share links and administrators watching sessions (src/tests/sharing.rs).
     mod sharing;
+    /// Passkeys (src/tests/webauthn.rs).
+    mod webauthn;
 
     struct TestApp {
         router: Router,

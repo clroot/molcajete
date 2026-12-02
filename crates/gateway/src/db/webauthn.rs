@@ -242,3 +242,80 @@ impl Database {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::every_backend;
+    use super::super::{NewUser, Role};
+    use super::*;
+
+    #[tokio::test]
+    async fn passkeys_and_ceremonies() {
+        for (db, _dir) in every_backend().await {
+            let name = db.dialect().name();
+            let user = db
+                .create_user(NewUser {
+                    username: "p",
+                    password_hash: "h",
+                    role: Role::User,
+                    disabled: false,
+                })
+                .await
+                .unwrap();
+            let passkey = |id: &str, rp_id: &str| Passkey {
+                id: id.into(),
+                user_id: user.id.clone(),
+                rp_id: rp_id.into(),
+                name: format!("key {id}"),
+                record: "{}".into(),
+                created_at: now_millis(),
+                last_used_at: None,
+            };
+            db.add_passkey(&passkey("a", "one.test")).await.unwrap();
+            db.add_passkey(&passkey("b", "two.test")).await.unwrap();
+            assert!(matches!(
+                db.add_passkey(&passkey("a", "one.test")).await,
+                Err(DbError::Conflict)
+            ));
+            assert_eq!(db.count_passkeys(&user.id).await.unwrap(), 2, "{name}");
+            assert_eq!(db.user(&user.id).await.unwrap().passkey_count, 2, "{name}");
+            let one = db.passkeys(&user.id, Some("one.test")).await.unwrap();
+            assert_eq!(one.len(), 1, "{name}");
+            db.touch_passkey("a", Some("{\"counter\":1}"))
+                .await
+                .unwrap();
+            let a = db.passkey("a").await.unwrap();
+            assert!(a.last_used_at.is_some(), "{name}");
+            assert_eq!(a.record, "{\"counter\":1}", "{name}");
+            assert!(db.remove_passkey(&user.id, "a").await.unwrap(), "{name}");
+            assert!(!db.remove_passkey(&user.id, "a").await.unwrap(), "{name}");
+            // A reset of two-step sign-in removes the rest.
+            db.reset_totp(&user.id).await.unwrap();
+            assert_eq!(db.count_passkeys(&user.id).await.unwrap(), 0, "{name}");
+
+            let ceremony = Ceremony {
+                user_id: Some(user.id.clone()),
+                kind: "register".into(),
+                rp_id: "one.test".into(),
+                state: "{}".into(),
+            };
+            db.create_ceremony("live", &ceremony, 60_000).await.unwrap();
+            db.create_ceremony("expired", &ceremony, -1).await.unwrap();
+            assert_eq!(db.take_ceremony("live").await.unwrap(), ceremony, "{name}");
+            assert!(db.take_ceremony("live").await.is_err(), "{name}");
+            assert!(db.take_ceremony("expired").await.is_err(), "{name}");
+            let anonymous = Ceremony {
+                user_id: None,
+                ..ceremony
+            };
+            db.create_ceremony("anon", &anonymous, 60_000)
+                .await
+                .unwrap();
+            assert_eq!(
+                db.take_ceremony("anon").await.unwrap().user_id,
+                None,
+                "{name}"
+            );
+        }
+    }
+}
