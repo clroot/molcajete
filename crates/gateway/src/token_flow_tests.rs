@@ -74,6 +74,7 @@ async fn app(guacd_port: u16) -> App {
         sessions: Default::default(),
         oidc: None,
         ldap: None,
+        header_auth: None,
     });
     App {
         router: router(state.clone()),

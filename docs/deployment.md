@@ -428,6 +428,40 @@ admin_groups = ["molcajete-admins"]
 
 The gateway does not connect at startup, so a directory that is down does not stop it; each sign-in opens its own connection.
 
+### `[header_auth]`
+
+Users named by an authenticating reverse proxy, in a plain header believed only from `trusted_proxies`, or in a JWT the proxy signs (`[header_auth.jwt]`). How it behaves and how to keep the header from being forged are in [administration.md](administration.md#sign-in-through-an-authenticating-proxy).
+
+```toml
+[header_auth]
+trusted_proxies = ["10.42.0.15"]
+user_header = "Remote-User"
+groups_header = "Remote-Groups"
+logout_url = "https://auth.example.com/logout"
+admin_groups = ["molcajete-admins"]
+```
+
+| Key | Default | |
+| --- | --- | --- |
+| `trusted_proxies` | required without `jwt` | Addresses or CIDR ranges; the TCP peer of a request must be one of them for its header to count. With `[header_auth.jwt]` it may be empty (any peer with a valid token). Not the same list as `[server] trusted_proxies`. |
+| `user_header` | `Remote-User` | Holds the username (`Remote-User` for Authelia, `X-Forwarded-User` or `X-Forwarded-Preferred-Username` for oauth2-proxy, …). |
+| `groups_header` | none | Holds the user's groups (`Remote-Groups` for Authelia, `X-Forwarded-Groups` for oauth2-proxy). |
+| `groups_separator` | `,` | Between the groups in `groups_header`. |
+| `logout_url` | none | Where *Sign out* sends the browser: the proxy's sign-out (`/oauth2/sign_out`, Authelia's `/logout`, …). A warning is logged at start without it. |
+| `sync_interval_secs` | `300` | How often a user's groups and role are applied again; a changed groups header applies at once. |
+| `auto_create_users`, `admin_groups`, `connection_manager_groups`, `sync_role`, `sync_groups`, `create_groups`, `group_prefix` | as in [`[oidc]`](#oidc) | Applied to the groups of `groups_header` or `groups_claim`. |
+
+`[header_auth.jwt]` takes the user from a signed JWT instead of `user_header` and `groups_header`:
+
+| Key | Default | |
+| --- | --- | --- |
+| `header` | `Cf-Access-Jwt-Assertion` | Holds the token (`X-Pomerium-Jwt-Assertion` for Pomerium). |
+| `jwks_url` | required | The proxy's signing keys, a JWK set (`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`). |
+| `issuer` | required | The token's `iss` (`https://<team>.cloudflareaccess.com`). |
+| `audience` | required | A value the token's `aud` must contain (the Access application's AUD tag). |
+| `username_claim` | `email` | Claim holding the molcajete username; a dotted path reads a nested claim. |
+| `groups_claim` | none | Claim holding the groups: a list, or one string split by `groups_separator` (`custom.groups` for Cloudflare Access). |
+
 ### `[recordings]`
 
 Where and how long the sessions of connections with *Record sessions* on are kept. Turning recording on for a connection, and playing recordings back, is in [administration.md](administration.md).

@@ -109,6 +109,7 @@ Latency histograms use buckets from 0.25 ms to 10 s; metrics ending in `_duratio
 | `molcajete_gateway_tunnel_duration_seconds` | histogram | connection, protocol | Tunnel length |
 | `molcajete_gateway_relayed_bytes_total` | counter | connection, protocol, direction | Bytes relayed: `to_browser` (as read from the daemon), `to_guacd` |
 | `molcajete_gateway_logins_throttled_total` | counter | reason | Password sign-ins refused before the password was checked: `address` or `username` (too many failures, `429`), `busy` (no free password check within `verification_wait_secs`, `503`), `code` (too many wrong two-step sign-in codes for the user, `429`). See [Repeated failed sign-ins](administration.md#repeated-failed-sign-ins) |
+| `molcajete_gateway_header_auth_refusals_total` | counter | reason | Users [named by an authenticating proxy](administration.md#sign-in-through-an-authenticating-proxy) who were refused: `disabled`, `not_allowed` (unknown, `auto_create_users` off), `username_taken`, `invalid_username`, and with a JWT `invalid_token` (signature, issuer, audience or expiry), `no_subject` (such as a Cloudflare service token), `no_username`, `keys_unavailable` (the proxy's keys could not be fetched) |
 | `molcajete_gateway_ldap_requests_total` | counter | outcome | [Directory sign-ins](administration.md#directory-sign-in-ldap) by outcome: `accepted`, `unknown_user`, `wrong_password`, `directory_unavailable` (no URL answered, or TLS failed), `directory_error` |
 | `molcajete_gateway_ldap_request_seconds` | histogram | | Time a directory sign-in took, from connecting to the last bind |
 | `molcajete_gateway_mfa_failures_total` | counter | | Wrong [two-step sign-in](administration.md#two-step-sign-in) codes and recovery codes, at sign-in and when changing the setting |
@@ -222,6 +223,9 @@ Other lines about sign-ins and recordings:
 | --- | --- |
 | `single sign-on failed` | `code` and `error` (the browser only sees `?login_error=<code>`) |
 | `directory sign-in failed` | `username` and `error`: the directory could not be reached or answered something unusable (the login page says *The directory cannot be reached*) |
+| `the proxy's user cannot sign in here` | `username` and `reason`, as in `molcajete_gateway_header_auth_refusals_total` |
+| `the proxy's token was refused` | `error`: why a JWT from the proxy did not check out |
+| `header_auth.jwt: keeping the old keys` | `error`: the proxy's keys could not be fetched again; those fetched earlier are still used |
 | `ldap: cannot connect; trying the next URL` | `url` and `error`, for each URL of `[ldap] urls` that did not answer |
 | `too many failed sign-ins; refusing more for a while` | `reason` (`address`, `username`, `code`), `username`, `source`, `retry_after` (seconds); once per lockout, like `login.throttled` |
 | `recording the session`, `recording complete`, `deleted an old recording`, `writing the recording failed; the rest of the session is not recorded`, `cannot start the recording; refusing the session` | `recording`, `file`, `bytes`, `error` |

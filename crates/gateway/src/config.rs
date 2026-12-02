@@ -24,6 +24,9 @@ pub struct Config {
     /// `[ldap]`: password sign-in against an LDAP directory.
     #[serde(default)]
     pub ldap: Option<LdapConfig>,
+    /// `[header_auth]`: users named by an authenticating reverse proxy.
+    #[serde(default)]
+    pub header_auth: Option<HeaderAuthConfig>,
     #[serde(default)]
     pub recordings: RecordingsConfig,
     #[serde(default)]
@@ -487,6 +490,139 @@ impl LdapConfig {
     }
 }
 
+/// `[header_auth]`: an authenticating reverse proxy in front of the
+/// gateway names the user in a header (see `header_auth.rs`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderAuthConfig {
+    /// The proxies whose header is believed: the TCP peer of the request
+    /// must be one of these. May be empty with `jwt`, whose signature is
+    /// the proof.
+    #[serde(default, deserialize_with = "ip_networks")]
+    pub trusted_proxies: Vec<ipnet::IpNet>,
+    /// `[header_auth.jwt]`: take the user from a signed JWT the proxy
+    /// sends (Cloudflare Access, Pomerium) instead of `user_header`.
+    #[serde(default)]
+    pub jwt: Option<HeaderJwtConfig>,
+    /// Header holding the username.
+    #[serde(default = "default_user_header")]
+    pub user_header: String,
+    /// Header holding the user's groups.
+    #[serde(default)]
+    pub groups_header: Option<String>,
+    /// What separates groups in `groups_header`.
+    #[serde(default = "default_groups_separator")]
+    pub groups_separator: String,
+    /// Where signing out sends the browser: the proxy's sign-out.
+    #[serde(default)]
+    pub logout_url: Option<String>,
+    /// How often a user's groups and role are applied again.
+    #[serde(default = "default_header_sync_interval_secs")]
+    pub sync_interval_secs: u64,
+    /// As in `[oidc]`.
+    #[serde(default = "default_true")]
+    pub auto_create_users: bool,
+    #[serde(default)]
+    pub admin_groups: Vec<String>,
+    #[serde(default)]
+    pub connection_manager_groups: Vec<String>,
+    #[serde(default = "default_true")]
+    pub sync_role: bool,
+    #[serde(default)]
+    pub sync_groups: bool,
+    #[serde(default)]
+    pub create_groups: bool,
+    #[serde(default)]
+    pub group_prefix: Option<String>,
+}
+
+/// `[header_auth.jwt]`: a JWT the proxy signs, checked against its keys.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderJwtConfig {
+    /// Header holding the JWT.
+    #[serde(default = "default_jwt_header")]
+    pub header: String,
+    /// Where the proxy publishes its signing keys (a JWK set).
+    pub jwks_url: String,
+    /// The `iss` the JWT must have.
+    pub issuer: String,
+    /// A value the JWT's `aud` must have.
+    pub audience: String,
+    /// Claim holding the molcajete username; dotted paths reach nested
+    /// claims.
+    #[serde(default = "default_jwt_username_claim")]
+    pub username_claim: String,
+    /// Claim holding the user's groups (a list, or one string separated
+    /// by `groups_separator`).
+    #[serde(default)]
+    pub groups_claim: Option<String>,
+}
+
+fn default_jwt_header() -> String {
+    "Cf-Access-Jwt-Assertion".into()
+}
+
+fn default_jwt_username_claim() -> String {
+    "email".into()
+}
+
+fn default_user_header() -> String {
+    "Remote-User".into()
+}
+
+fn default_groups_separator() -> String {
+    ",".into()
+}
+
+fn default_header_sync_interval_secs() -> u64 {
+    300
+}
+
+impl HeaderAuthConfig {
+    /// What to do with the proxy's users.
+    pub fn mapping(&self) -> crate::directory::Mapping<'_> {
+        crate::directory::Mapping {
+            auto_create_users: self.auto_create_users,
+            admin_groups: &self.admin_groups,
+            connection_manager_groups: &self.connection_manager_groups,
+            sync_role: self.sync_role,
+            sync_groups: self.sync_groups,
+            create_groups: self.create_groups,
+            group_prefix: self.group_prefix.as_deref(),
+        }
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        if self.trusted_proxies.is_empty() && self.jwt.is_none() {
+            bail!(
+                "header_auth: trusted_proxies needs the addresses of the authenticating proxies \
+                 (or set [header_auth.jwt] to check a signed JWT instead)"
+            );
+        }
+        if let Some(jwt) = &self.jwt {
+            if axum::http::HeaderName::from_bytes(jwt.header.as_bytes()).is_err() {
+                bail!("header_auth.jwt: {:?} is not a header name", jwt.header);
+            }
+            if !jwt.jwks_url.starts_with("https://") && !jwt.jwks_url.starts_with("http://") {
+                bail!("header_auth.jwt: jwks_url must be an http(s) URL");
+            }
+            if jwt.issuer.is_empty() || jwt.audience.is_empty() || jwt.username_claim.is_empty() {
+                bail!("header_auth.jwt: issuer, audience and username_claim must not be empty");
+            }
+        }
+        for name in std::iter::once(&self.user_header).chain(&self.groups_header) {
+            if axum::http::HeaderName::from_bytes(name.as_bytes()).is_err() {
+                bail!("header_auth: {name:?} is not a header name");
+            }
+        }
+        if self.groups_separator.is_empty() {
+            bail!("header_auth: groups_separator must not be empty");
+        }
+        Ok(())
+    }
+}
+
 /// `[audit]`: the audit log of administrative changes and sign-ins.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -907,6 +1043,9 @@ impl Config {
         if let Some(ldap) = &self.ldap {
             ldap.validate()?;
         }
+        if let Some(header_auth) = &self.header_auth {
+            header_auth.validate()?;
+        }
         Ok(())
     }
 }
@@ -1138,5 +1277,53 @@ mod tests {
         ] {
             parse(&format!("[ldap]\n{toml}")).unwrap();
         }
+    }
+
+    #[test]
+    fn header_auth_needs_its_proxies() {
+        let parse = |toml: &str| -> anyhow::Result<Config> {
+            let config: Config = toml::from_str(toml)?;
+            config.validate()?;
+            Ok(config)
+        };
+        let config =
+            parse("[header_auth]\ntrusted_proxies = [\"10.0.0.0/8\", \"192.0.2.1\"]\n").unwrap();
+        let header_auth = config.header_auth.unwrap();
+        assert_eq!(header_auth.user_header, "Remote-User");
+        assert_eq!(header_auth.groups_separator, ",");
+        assert_eq!(header_auth.sync_interval_secs, 300);
+        assert!(
+            header_auth.trusted_proxies[1]
+                .contains(&"192.0.2.1".parse::<std::net::IpAddr>().unwrap())
+        );
+        for (toml, error) in [
+            ("trusted_proxies = []", "trusted_proxies"),
+            (
+                "trusted_proxies = [\"10.0.0.1\"]\nuser_header = \"Remote User\"",
+                "not a header",
+            ),
+            (
+                "trusted_proxies = [\"10.0.0.1\"]\ngroups_separator = \"\"",
+                "separator",
+            ),
+        ] {
+            let err = parse(&format!("[header_auth]\n{toml}")).unwrap_err();
+            assert!(err.to_string().contains(error), "{toml}: {err}");
+        }
+        assert!(parse("[header_auth]\ntrusted_proxies = [\"proxy\"]").is_err());
+        // A signed JWT needs no proxy list.
+        let jwt = parse(
+            "[header_auth]\n[header_auth.jwt]\njwks_url = \"https://t.cloudflareaccess.com/cdn-cgi/access/certs\"\n\
+             issuer = \"https://t.cloudflareaccess.com\"\naudience = \"aud\"\n",
+        )
+        .unwrap();
+        let jwt = jwt.header_auth.unwrap().jwt.unwrap();
+        assert_eq!(jwt.header, "Cf-Access-Jwt-Assertion");
+        assert_eq!(jwt.username_claim, "email");
+        let err = parse(
+            "[header_auth]\n[header_auth.jwt]\njwks_url = \"file:///keys\"\nissuer = \"i\"\naudience = \"a\"\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("http(s)"), "{err}");
     }
 }
