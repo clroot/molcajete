@@ -8,22 +8,25 @@ type Props = {
   onChange: (code: string) => void;
   /** Offers to enter a recovery code instead of a code from the app. */
   hasRecoveryCode?: boolean;
+  /** Takes a recovery code only: the account has no authenticator app. */
+  isRecoveryOnly?: boolean;
   /** The label of the app code; `Code` by default. */
   label?: string;
   hasAutoFocus?: boolean;
   isDisabled?: boolean;
 };
 
-/** A code from the authenticator app, or (when offered) a recovery code. */
+/** A code from the authenticator app, or (when offered) a recovery code, or a recovery code only. */
 export default function CodeField({
   value,
   onChange,
   hasRecoveryCode = false,
+  isRecoveryOnly = false,
   label = 'Code',
   hasAutoFocus = false,
   isDisabled = false,
 }: Props) {
-  const [isRecovery, setIsRecovery] = useState(false);
+  const [isRecovery, setIsRecovery] = useState(isRecoveryOnly);
 
   const toggle = () => {
     setIsRecovery(r => !r);
@@ -44,7 +47,7 @@ export default function CodeField({
           autoCapitalize="none"
           hasAutoCorrect={false}
           hasSpellCheck={false}
-          hasAutoFocus
+          hasAutoFocus={hasAutoFocus || !isRecoveryOnly}
           isDisabled={isDisabled}
           size="lg"
         />
@@ -63,7 +66,7 @@ export default function CodeField({
           size="lg"
         />
       )}
-      {hasRecoveryCode && (
+      {hasRecoveryCode && !isRecoveryOnly && (
         <Button
           label={isRecovery ? 'Use the authenticator app' : 'Use a recovery code'}
           variant="ghost"

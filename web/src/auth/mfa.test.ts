@@ -3,7 +3,12 @@ import {ApiError, type Me} from '../api';
 import {
   groupSecret,
   hasFewRecoveryCodes,
+  hasTwoStep,
+  isLastPasskey,
+  isPasskeyNameTooLong,
+  MAX_PASSKEY_NAME,
   isMfaStep,
+  isTwoStepOn,
   isSignInExpired,
   qrImageSrc,
   recoveryCodesText,
@@ -11,8 +16,9 @@ import {
 
 describe('two-step sign-in', () => {
   test('tells a code step from a signed-in user', () => {
-    expect(isMfaStep({mfa: 'verify'})).toBe(true);
-    expect(isMfaStep({mfa: 'enroll'})).toBe(true);
+    const methods = {passkey: false, totp: true, recoveryCode: true, passkeySetup: false};
+    expect(isMfaStep({mfa: 'verify', methods})).toBe(true);
+    expect(isMfaStep({mfa: 'enroll', methods})).toBe(true);
     expect(isMfaStep({id: 'u1', username: 'ana'} as Me)).toBe(false);
   });
 
@@ -34,6 +40,28 @@ describe('two-step sign-in', () => {
     expect(text).toContain('ana');
     expect(text.split('\n')).toContain('abcde-fghij');
     expect(text.split('\n')).toContain('klmno-pqrst');
+  });
+
+  test('is on with an authenticator app or a passkey', () => {
+    expect(hasTwoStep({totpEnabled: false, passkeyCount: 0})).toBe(false);
+    expect(hasTwoStep({totpEnabled: true, passkeyCount: 0})).toBe(true);
+    expect(hasTwoStep({totpEnabled: false, passkeyCount: 2})).toBe(true);
+    expect(isTwoStepOn({enabled: false, passkeyCount: 0})).toBe(false);
+    expect(isTwoStepOn({enabled: false, passkeyCount: 1})).toBe(true);
+    expect(isTwoStepOn({enabled: true, passkeyCount: 0})).toBe(true);
+  });
+
+  test('knows when a passkey is the last second step', () => {
+    expect(isLastPasskey({enabled: false, passkeyCount: 1})).toBe(true);
+    expect(isLastPasskey({enabled: false, passkeyCount: 2})).toBe(false);
+    expect(isLastPasskey({enabled: true, passkeyCount: 1})).toBe(false);
+  });
+
+  test('limits a passkey name to 64 characters', () => {
+    expect(isPasskeyNameTooLong('a'.repeat(MAX_PASSKEY_NAME))).toBe(false);
+    expect(isPasskeyNameTooLong(` ${'a'.repeat(MAX_PASSKEY_NAME)} `)).toBe(false);
+    expect(isPasskeyNameTooLong('a'.repeat(MAX_PASSKEY_NAME + 1))).toBe(true);
+    expect(isPasskeyNameTooLong('🔑'.repeat(MAX_PASSKEY_NAME))).toBe(false);
   });
 
   test('warns when three codes or fewer are left', () => {

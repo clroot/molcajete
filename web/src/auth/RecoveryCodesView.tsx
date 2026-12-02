@@ -20,7 +20,7 @@ export default function RecoveryCodesView({codes, account}: Props) {
       <Banner
         status="warning"
         title="Save your recovery codes"
-        description="If you lose your phone, each code signs you in once instead of a code from the app. They are not shown again."
+        description="If you lose your phone or your passkey, each code signs you in once instead. They are not shown again."
       />
       <CodeBlock
         code={codes.join('\n')}

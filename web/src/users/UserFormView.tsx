@@ -40,13 +40,13 @@ type Props = {
   choices: Choices;
   /** The signed-in administrator cannot demote or disable themselves. */
   isSelf: boolean;
-  /** The user's two-step sign-in is on; false for a new user. */
+  /** The user's authenticator app is on; false for a new user. */
   totpEnabled: boolean;
   /** The user has a password here; false for a new user. */
   hasPassword: boolean;
   onClose: () => void;
   onSaved: (user: UserDetail) => void;
-  onTotpReset: () => void;
+  onTwoStepChange: () => void;
 };
 
 const RANK: Record<Role, number> = {user: 0, connection_manager: 1, admin: 2};
@@ -61,14 +61,13 @@ export default function UserFormView({
   hasPassword,
   onClose,
   onSaved,
-  onTotpReset,
+  onTwoStepChange,
 }: Props) {
   const isNew = userId === null;
   const [values, setValues] = useState(initial);
   const [password, setPassword] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
-  const [isTotpEnabled, setIsTotpEnabled] = useState(totpEnabled);
   const update = (patch: Partial<UserFormValues>) => setValues(v => ({...v, ...patch}));
   const [removePassword, setRemovePassword] = useState(false);
   // With single sign-on or a directory, users may sign in through those only.
@@ -204,11 +203,8 @@ export default function UserFormView({
               <TwoStepSection
                 userId={userId}
                 username={initial.username}
-                isEnabled={isTotpEnabled}
-                onReset={() => {
-                  setIsTotpEnabled(false);
-                  onTotpReset();
-                }}
+                totpEnabled={totpEnabled}
+                onChange={onTwoStepChange}
               />
             </>
           )}

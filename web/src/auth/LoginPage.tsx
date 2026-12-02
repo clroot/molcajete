@@ -9,10 +9,19 @@ import {Card} from '@astryxdesign/core/Card';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Spinner} from '@astryxdesign/core/Spinner';
-import {api, errorMessage, OIDC_LOGIN_URL, type AuthProviders, type Me, type TotpSetup} from '../api';
+import {
+  api,
+  errorMessage,
+  OIDC_LOGIN_URL,
+  type AuthProviders,
+  type Me,
+  type MfaMethods,
+  type TotpSetup,
+} from '../api';
 import {takeLoginError} from './loginError';
 import {isMfaStep} from './mfa';
-import {EnrollStep, RecoveryCodesStep, VerifyStep} from './LoginSteps';
+import {askForPasskey, canUsePasskeys, hasPasskeySetup, hasPasskeyStep} from './passkey';
+import {EnrollStep, PasskeyEnrollStep, RecoveryCodesStep, VerifyStep} from './LoginSteps';
 import Logo from '../shell/Logo';
 
 // Standalone auth page paints its own body background (no host shell).
@@ -28,36 +37,59 @@ const contentStyle: CSSProperties = {
 };
 
 // Without an answer from the gateway, offer what always worked.
-const PASSWORD_ONLY: AuthProviders = {passwordLogin: true, oidc: null, ldap: false};
+const PASSWORD_ONLY: AuthProviders = {passwordLogin: true, oidc: null, ldap: false, passkeys: false};
 
 // An error from single sign-on arrives in the address of a fresh page load;
 // it is shown the first time the login page appears only.
 let errorAtStartup = takeLoginError();
 
-/** Where a password sign-in is: the password, then a code when the account uses two-step sign-in. */
+/**
+ * Where a password sign-in is: the password, then a passkey or a code when
+ * the account uses two-step sign-in.
+ */
 type Step =
   | {name: 'password'}
-  | {name: 'verify'}
+  | {name: 'verify'; methods: MfaMethods}
+  | {name: 'enrollPasskey'}
   | {name: 'enroll'; setup: TotpSetup}
   | {name: 'recoveryCodes'; user: Me; codes: string[]};
 
 const PASSWORD: Step = {name: 'password'};
 
-const HEADINGS: Record<Step['name'], {title: string; subtitle: string}> = {
-  password: {title: 'Sign in', subtitle: 'Remote desktops in your browser'},
-  verify: {title: 'Two-step sign-in', subtitle: 'Enter the code from your authenticator app.'},
-  enroll: {
-    title: 'Set up two-step sign-in',
-    subtitle: 'Your account needs a code from an authenticator app each time you sign in.',
-  },
-  recoveryCodes: {title: 'Two-step sign-in is on', subtitle: 'One more thing before you continue.'},
-};
+function heading(step: Step): {title: string; subtitle: string} {
+  switch (step.name) {
+    case 'password':
+      return {title: 'Sign in', subtitle: 'Remote desktops in your browser'};
+    case 'verify':
+      return {title: 'Two-step sign-in', subtitle: verifySubtitle(step.methods)};
+    case 'enrollPasskey':
+      return {
+        title: 'Set up two-step sign-in',
+        subtitle:
+          'Your account needs a passkey, a security key or an authenticator app each time you sign in.',
+      };
+    case 'enroll':
+      return {
+        title: 'Set up two-step sign-in',
+        subtitle: 'Your account needs a code from an authenticator app each time you sign in.',
+      };
+    case 'recoveryCodes':
+      return {title: 'Two-step sign-in is on', subtitle: 'One more thing before you continue.'};
+  }
+}
+
+function verifySubtitle(methods: MfaMethods): string {
+  if (hasPasskeyStep(methods)) return 'Use your passkey or security key to finish signing in.';
+  if (methods.totp) return 'Enter the code from your authenticator app.';
+  return 'Your passkey does not work here. Enter one of your recovery codes, or sign in at the address where you added your passkey.';
+}
 
 export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}) {
   const [providers, setProviders] = useState<AuthProviders | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isPasskeyLoading, setIsPasskeyLoading] = useState(false);
   const [error, setError] = useState(errorAtStartup);
   const [step, setStep] = useState<Step>(PASSWORD);
 
@@ -81,7 +113,11 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
         return;
       }
       setStep(
-        result.mfa === 'verify' ? {name: 'verify'} : {name: 'enroll', setup: await api.loginTotpSetup()},
+        result.mfa === 'verify'
+          ? {name: 'verify', methods: result.methods}
+          : hasPasskeySetup(result.methods)
+            ? {name: 'enrollPasskey'}
+            : {name: 'enroll', setup: await api.loginTotpSetup()},
       );
       setIsLoading(false);
     } catch (err) {
@@ -90,13 +126,35 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
     }
   };
 
+  const signInWithPasskey = async () => {
+    setError('');
+    setIsPasskeyLoading(true);
+    try {
+      const user = await askForPasskey(api.passkeyStart, api.passkeyFinish);
+      if (user !== null) {
+        onSignedIn(user);
+        return;
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+    setIsPasskeyLoading(false);
+  };
+
+  const enrolled = (user: Me, codes: string[]) => {
+    if (codes.length === 0) onSignedIn(user);
+    else setStep({name: 'recoveryCodes', user, codes});
+  };
+
   const restart = (message = '') => {
     setStep(PASSWORD);
     setPassword('');
     setError(message);
   };
 
-  const heading = HEADINGS[step.name];
+  const {title, subtitle} = heading(step);
+  const hasPasskeySignIn =
+    providers !== null && providers.passwordLogin && providers.passkeys && canUsePasskeys();
 
   return (
     <Center role="main" axis="both" padding={6} style={pageStyle}>
@@ -112,21 +170,23 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
           <VStack gap={4} hAlign="stretch">
             <VStack gap={1} hAlign="center">
               <Heading level={2} accessibilityLevel={1}>
-                {heading.title}
+                {title}
               </Heading>
               <Text type="body" color="secondary" size="sm" justify="center">
-                {heading.subtitle}
+                {subtitle}
               </Text>
             </VStack>
 
             {step.name === 'verify' ? (
-              <VerifyStep onSignedIn={onSignedIn} onRestart={restart} />
-            ) : step.name === 'enroll' ? (
-              <EnrollStep
-                setup={step.setup}
-                onEnrolled={(user, codes) => setStep({name: 'recoveryCodes', user, codes})}
+              <VerifyStep methods={step.methods} onSignedIn={onSignedIn} onRestart={restart} />
+            ) : step.name === 'enrollPasskey' ? (
+              <PasskeyEnrollStep
+                onEnrolled={enrolled}
+                onUseApp={async () => setStep({name: 'enroll', setup: await api.loginTotpSetup()})}
                 onRestart={restart}
               />
+            ) : step.name === 'enroll' ? (
+              <EnrollStep setup={step.setup} onEnrolled={enrolled} onRestart={restart} />
             ) : step.name === 'recoveryCodes' ? (
               <RecoveryCodesStep
                 codes={step.codes}
@@ -180,9 +240,23 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
                             variant="primary"
                             size="lg"
                             isLoading={isLoading}
+                            isDisabled={isPasskeyLoading}
                           />
                         </VStack>
                       </form>
+                    )}
+                    {hasPasskeySignIn && (
+                      <>
+                        <Divider label="or" />
+                        <Button
+                          label="Sign in with a passkey"
+                          variant="secondary"
+                          size="lg"
+                          isLoading={isPasskeyLoading}
+                          isDisabled={isLoading}
+                          onClick={signInWithPasskey}
+                        />
+                      </>
                     )}
                   </>
                 )}
