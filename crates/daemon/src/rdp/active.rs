@@ -136,6 +136,8 @@ pub struct Session<'a> {
     passthrough_enabled: Arc<AtomicBool>,
     /// Whether MS-RDPEGFX passthrough currently drives the client display.
     passthrough_active: bool,
+    /// What the metrics show of passthrough in this session.
+    passthrough_metrics: PassthroughMetrics,
     /// Where a return from server-side decoding to passthrough stands.
     passthrough_return: PassthroughReturn,
     /// Whether `EGFX_STREAM` has been opened toward the attached client.
@@ -143,6 +145,72 @@ pub struct Session<'a> {
     /// Completed passthrough `FrameAcknowledge` replies held back while
     /// `display.unacked_frames() > MAX_UNACKED_FRAMES`.
     held_gfx_acks: VecDeque<(u32, DvcMessage)>,
+}
+
+/// The metrics of MS-RDPEGFX H.264 passthrough: the sessions it drives now,
+/// the server's frames it passed to clients, and the switches to and from
+/// server-side decoding. A passthrough session sends no image or video of
+/// molcajeted's own, so the display's metrics do not show it.
+struct PassthroughMetrics {
+    /// This session counts in `sessions`.
+    active: bool,
+    sessions: metrics::Gauge,
+    frames: metrics::Counter,
+    bytes: metrics::Counter,
+}
+
+impl PassthroughMetrics {
+    fn new() -> Self {
+        Self {
+            active: false,
+            sessions: metrics::gauge!("molcajeted_egfx_passthrough_sessions"),
+            frames: metrics::counter!("molcajeted_egfx_passthrough_frames_total"),
+            bytes: metrics::counter!("molcajeted_egfx_passthrough_bytes_total"),
+        }
+    }
+
+    fn set_active(&mut self, active: bool) {
+        if active != self.active {
+            if active {
+                self.sessions.increment(1.0);
+            } else {
+                self.sessions.decrement(1.0);
+            }
+            self.active = active;
+        }
+    }
+
+    fn frame(&self, bytes: usize) {
+        self.frames.increment(1);
+        self.bytes.increment(bytes as u64);
+    }
+
+    /// A switch `to` server-side decoding or back to passthrough.
+    fn switch(to: &'static str, reason: &'static str) {
+        metrics::counter!(
+            "molcajeted_egfx_passthrough_switches_total",
+            "to" => to,
+            "reason" => reason,
+        )
+        .increment(1);
+    }
+}
+
+impl Drop for PassthroughMetrics {
+    fn drop(&mut self) {
+        self.set_active(false);
+    }
+}
+
+/// The `reason` label of a switch to server-side decoding.
+fn fallback_reason_label(reason: &str) -> &'static str {
+    match reason {
+        "viewer joined" => "viewer_joined",
+        "client rejected stream" => "client_rejected_stream",
+        "attached client does not support passthrough" => "client_unsupported",
+        "passthrough disallowed before activation" => "disallowed_before_activation",
+        _ => "other",
+    }
 }
 
 /// A session whose passthrough gave way to server-side decoding (a user
@@ -232,6 +300,7 @@ impl<'a> Session<'a> {
             copy_time: Duration::ZERO,
             passthrough_enabled,
             passthrough_active: false,
+            passthrough_metrics: PassthroughMetrics::new(),
             passthrough_return: PassthroughReturn::Idle,
             egfx_stream_open: false,
             held_gfx_acks: VecDeque::new(),
@@ -664,9 +733,14 @@ impl<'a> Session<'a> {
     fn leave_passthrough(&mut self) {
         self.close_egfx_stream();
         if self.passthrough_active {
-            self.passthrough_active = false;
+            self.set_passthrough_active(false);
             self.display.exit_passthrough(self.writer.buffer());
         }
+    }
+
+    fn set_passthrough_active(&mut self, active: bool) {
+        self.passthrough_active = active;
+        self.passthrough_metrics.set_active(active);
     }
 
     /// Asks the channel to go back to passthrough when the session decodes
@@ -702,6 +776,7 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         info!(reason, "switching EGFX passthrough to server decode");
+        PassthroughMetrics::switch("server_decode", fallback_reason_label(reason));
         self.leave_passthrough();
         self.drain_held_gfx_acks(true).await?;
         let fallback_size = self.current_size();
@@ -745,6 +820,7 @@ impl<'a> Session<'a> {
                             reason = "no viewers left",
                             "switching server decode back to EGFX passthrough"
                         );
+                        PassthroughMetrics::switch("passthrough", "no_viewers_left");
                     }
                     PassthroughTransition::Busy => {
                         // Still negotiating: the next sync or keepalive asks again.
@@ -759,14 +835,14 @@ impl<'a> Session<'a> {
                         if self.display.has_viewers()
                             || !self.passthrough_enabled.load(Ordering::Acquire)
                         {
-                            self.passthrough_active = true;
+                            self.set_passthrough_active(true);
                             self.fallback_passthrough_to_server_decode(
                                 false,
                                 "passthrough disallowed before activation",
                             )
                             .await?;
                         } else {
-                            self.passthrough_active = true;
+                            self.set_passthrough_active(true);
                             self.display.enter_passthrough(self.writer.buffer());
                             self.close_egfx_stream();
                             self.open_egfx_stream();
@@ -808,6 +884,7 @@ impl<'a> Session<'a> {
                         }
                         self.writer.buffer().blob(EGFX_STREAM, &frame.ops);
                         self.display.record_passthrough_frame(frame.ops.len());
+                        self.passthrough_metrics.frame(frame.ops.len());
                         self.display.sync(self.writer.buffer());
                         self.writer.flush().await?;
                         self.pacer.frame_sent(Instant::now());
@@ -1441,6 +1518,100 @@ mod tests {
     use ironrdp_svc::StaticChannelSet;
 
     use super::*;
+
+    /// The value of every metric `body` recorded, by name and labels.
+    fn recorded(body: impl FnOnce()) -> Vec<(String, String)> {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, body);
+        let mut values: Vec<_> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(key, _, _, value)| {
+                let key = key.key();
+                let mut labels: Vec<_> = key
+                    .labels()
+                    .map(|l| format!("{}={}", l.key(), l.value()))
+                    .collect();
+                labels.sort();
+                let value = match value {
+                    DebugValue::Counter(n) => n.to_string(),
+                    DebugValue::Gauge(g) => g.into_inner().to_string(),
+                    DebugValue::Histogram(h) => format!("{} samples", h.len()),
+                };
+                (format!("{}{{{}}}", key.name(), labels.join(",")), value)
+            })
+            .collect();
+        values.sort();
+        values
+    }
+
+    #[test]
+    fn passthrough_metrics_count_sessions_frames_and_switches() {
+        let values = recorded(|| {
+            let mut first = PassthroughMetrics::new();
+            let mut second = PassthroughMetrics::new();
+            first.set_active(true);
+            first.set_active(true);
+            second.set_active(true);
+            first.frame(1000);
+            first.frame(500);
+            // A viewer joins the first session and leaves again.
+            PassthroughMetrics::switch("server_decode", fallback_reason_label("viewer joined"));
+            first.set_active(false);
+            PassthroughMetrics::switch("passthrough", "no_viewers_left");
+            first.set_active(true);
+            // The second session ends while passthrough drives it; the first
+            // is still open when the values are read.
+            drop(second);
+            std::mem::forget(first);
+        });
+        let get = |name: &str| {
+            values
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(get("molcajeted_egfx_passthrough_sessions{}"), Some("1"));
+        assert_eq!(get("molcajeted_egfx_passthrough_frames_total{}"), Some("2"));
+        assert_eq!(
+            get("molcajeted_egfx_passthrough_bytes_total{}"),
+            Some("1500")
+        );
+        assert_eq!(
+            get(
+                "molcajeted_egfx_passthrough_switches_total{reason=viewer_joined,to=server_decode}"
+            ),
+            Some("1")
+        );
+        assert_eq!(
+            get(
+                "molcajeted_egfx_passthrough_switches_total{reason=no_viewers_left,to=passthrough}"
+            ),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn every_fallback_reason_has_its_own_label() {
+        for (reason, label) in [
+            ("viewer joined", "viewer_joined"),
+            ("client rejected stream", "client_rejected_stream"),
+            (
+                "attached client does not support passthrough",
+                "client_unsupported",
+            ),
+            (
+                "passthrough disallowed before activation",
+                "disallowed_before_activation",
+            ),
+            ("something new", "other"),
+        ] {
+            assert_eq!(fallback_reason_label(reason), label);
+        }
+    }
 
     /// A fast-path update PDU holding one Frame Marker surface command.
     fn frame_marker(end: bool, frame_id: u32) -> Vec<u8> {

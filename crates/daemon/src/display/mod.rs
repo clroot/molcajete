@@ -986,6 +986,7 @@ impl Display {
         self.last_flush = now;
         self.clock.frame_started(now);
         self.frame_bytes += bytes;
+        self.metrics.passthrough_frame(bytes);
     }
 
     /// Clears pending tile dirty flags (used while passthrough owns Layer 0).
