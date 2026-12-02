@@ -14,6 +14,7 @@ mod config;
 mod db;
 mod guacd;
 mod ironrdp;
+mod mfa;
 mod oidc;
 mod proxy;
 mod recording;
@@ -26,6 +27,7 @@ mod tickets;
 #[cfg(test)]
 mod token_flow_tests;
 mod tokens;
+mod totp;
 mod tunnel;
 
 use std::net::SocketAddr;
@@ -82,8 +84,12 @@ enum Command {
     /// Sets a user's password (read from stdin) and makes the account an
     /// enabled administrator, creating it if needed. For recovery.
     SetPassword { username: String },
-    /// Re-encrypts every stored connection credential with the current
-    /// secret key. Values under a retired key are read with the keys in
+    /// Turns off a user's two-step sign-in (TOTP), for a user who lost
+    /// their authenticator and recovery codes. If it is required for them,
+    /// they set it up again at their next sign-in.
+    ResetMfa { username: String },
+    /// Re-encrypts every stored connection credential, and every user's
+    /// TOTP secret, with the current secret key. Values under a retired key are read with the keys in
     /// `[secrets] previous_key_files` / `previous_keys`, which can be
     /// removed afterwards.
     RotateKey,
@@ -231,6 +237,14 @@ fn router(state: Arc<AppState>) -> Router {
 
     let api = Router::new()
         .route("/auth/login", post(api::login))
+        .route("/auth/login/totp", post(mfa::verify_login))
+        .route("/auth/login/totp/setup", post(mfa::setup_login))
+        .route("/auth/login/totp/confirm", post(mfa::confirm_login))
+        .route("/auth/totp", get(mfa::status))
+        .route("/auth/totp/setup", post(mfa::setup))
+        .route("/auth/totp/confirm", post(mfa::confirm_setup))
+        .route("/auth/totp/disable", post(mfa::disable))
+        .route("/auth/totp/recovery-codes", post(mfa::new_recovery_codes))
         .route("/auth/logout", post(api::logout))
         .route("/auth/me", get(api::me))
         .route("/auth/password", put(api::change_password))
@@ -274,6 +288,7 @@ fn router(state: Arc<AppState>) -> Router {
                 .put(api::update_user)
                 .delete(api::delete_user),
         )
+        .route("/users/{id}/totp", delete(mfa::reset))
         .route("/groups", get(api::list_groups).post(api::create_group))
         .route(
             "/groups/{id}",
@@ -399,6 +414,21 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("Password updated; {username} is an enabled administrator.");
         return Ok(());
     }
+    if let Some(Command::ResetMfa { username }) = &cli.command {
+        let db = open_database(&config).await?;
+        let user = match db.user_credentials(username).await {
+            Ok((user, _)) => user,
+            Err(DbError::NotFound) => anyhow::bail!("there is no user {username:?}"),
+            Err(err) => return Err(err.into()),
+        };
+        db.reset_totp(&user.id).await?;
+        let entry = audit::Entry::new(audit::action::MFA_RESET)
+            .source("command line")
+            .target(audit::target::USER, &user.id, &user.username);
+        audit::record(&db, entry).await;
+        eprintln!("Two-step sign-in is off for {username}.");
+        return Ok(());
+    }
     if let Some(Command::RotateKey) = cli.command {
         let db = unlock_secrets(open_database(&config).await?, &config).await?;
         let rotated = db
@@ -494,6 +524,8 @@ mod tests {
     mod ironrdp;
     /// Live sessions and the connection history (src/tests/live_sessions.rs).
     mod live_sessions;
+    /// Two-step sign-in with TOTP (src/tests/mfa.rs).
+    mod mfa;
     /// Recording sessions from the session menu (src/tests/on_demand_recording.rs).
     mod on_demand_recording;
     /// Sessions resumed by the tab that opened them (src/tests/resume.rs).

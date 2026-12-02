@@ -1,6 +1,7 @@
 import {useState, type FormEvent} from 'react';
 import {VStack} from '@astryxdesign/core/Stack';
 import {TextInput} from '@astryxdesign/core/TextInput';
+import {Switch} from '@astryxdesign/core/Switch';
 import {Selector} from '@astryxdesign/core/Selector';
 import {MultiSelector} from '@astryxdesign/core/MultiSelector';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -17,6 +18,8 @@ const FORM_ID = 'group-form';
 export type GroupFormValues = {
   name: string;
   role: Role;
+  /** Members must use two-step sign-in. */
+  mfaRequired: boolean;
   /** Ids of the members. */
   members: string[];
   /** Ids of the connections granted. */
@@ -99,6 +102,12 @@ export default function GroupFormView({groupId, title, initial, choices, onClose
               placeholder="No members"
               hasSearch
               searchPlaceholder="Search users"
+            />
+            <Switch
+              label="Require two-step sign-in"
+              description="Members must enter a code from an authenticator app after their password. Single sign-on is not affected."
+              value={values.mfaRequired}
+              onChange={mfaRequired => update({mfaRequired})}
             />
           </VStack>
 

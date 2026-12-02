@@ -13,6 +13,7 @@ import {FormActions, FormDrawerLayout} from '../shell/FormDrawer';
 import {MIN_PASSWORD_LENGTH, PASSWORD_RULE, isPasswordTooShort} from '../auth/password';
 import {ROLES, roleLabel} from '../access/roles';
 import GrantFields from '../access/GrantFields';
+import TwoStepSection from './TwoStepSection';
 import type {Choices} from './UserDrawer';
 
 const FORM_ID = 'user-form';
@@ -37,18 +38,32 @@ type Props = {
   choices: Choices;
   /** The signed-in administrator cannot demote or disable themselves. */
   isSelf: boolean;
+  /** The user's two-step sign-in is on; false for a new user. */
+  totpEnabled: boolean;
   onClose: () => void;
   onSaved: (user: UserDetail) => void;
+  onTotpReset: () => void;
 };
 
 const RANK: Record<Role, number> = {user: 0, connection_manager: 1, admin: 2};
 
-export default function UserFormView({userId, title, initial, choices, isSelf, onClose, onSaved}: Props) {
+export default function UserFormView({
+  userId,
+  title,
+  initial,
+  choices,
+  isSelf,
+  totpEnabled,
+  onClose,
+  onSaved,
+  onTotpReset,
+}: Props) {
   const isNew = userId === null;
   const [values, setValues] = useState(initial);
   const [password, setPassword] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
+  const [isTotpEnabled, setIsTotpEnabled] = useState(totpEnabled);
   const update = (patch: Partial<UserFormValues>) => setValues(v => ({...v, ...patch}));
   // With single sign-on, new users may sign in through the provider only.
   const providers = useApiData(api.providers);
@@ -159,6 +174,21 @@ export default function UserFormView({userId, title, initial, choices, isSelf, o
               disabledMessage="You cannot disable your own account."
             />
           </VStack>
+
+          {!isNew && (
+            <>
+              <Divider />
+              <TwoStepSection
+                userId={userId}
+                username={initial.username}
+                isEnabled={isTotpEnabled}
+                onReset={() => {
+                  setIsTotpEnabled(false);
+                  onTotpReset();
+                }}
+              />
+            </>
+          )}
 
           <Divider />
 

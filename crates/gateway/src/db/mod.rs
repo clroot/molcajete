@@ -13,6 +13,7 @@ mod folders;
 mod grants;
 mod groups;
 mod history;
+mod mfa;
 mod oidc;
 mod recordings;
 mod sessions;
@@ -37,6 +38,7 @@ pub use folders::Folder;
 pub use grants::{Access, Principal, Target};
 pub use groups::{Group, GroupUpdate};
 pub use history::{HistoryEntry, HistoryFilter};
+pub use mfa::Totp;
 pub use oidc::PendingLogin;
 pub use recordings::Recording;
 pub use tokens::{ApiToken, NewApiToken, NewSessionTicket};
@@ -357,6 +359,8 @@ pub(crate) mod tests {
 
     /// Every table, children first.
     const TABLES: &[&str] = &[
+        "molcajete_recovery_code",
+        "molcajete_mfa_login",
         "molcajete_session_ticket",
         "molcajete_api_token",
         "molcajete_audit_log",

@@ -12,7 +12,14 @@ type Props = {
   onSaved: (group: GroupDetail) => void;
 };
 
-const NEW_GROUP: GroupFormValues = {name: '', role: 'user', members: [], connections: [], folders: []};
+const NEW_GROUP: GroupFormValues = {
+  name: '',
+  role: 'user',
+  mfaRequired: false,
+  members: [],
+  connections: [],
+  folders: [],
+};
 
 export type GroupChoices = {users: User[]; connections: ConnectionSummary[]; folders: Folder[]};
 
@@ -49,6 +56,7 @@ function LoadedGroupForm({groupId, onClose, onSaved}: LoadedGroupFormProps) {
       ? {
           name: group.name,
           role: group.role,
+          mfaRequired: group.mfaRequired,
           members: group.members,
           connections: group.connections,
           folders: group.folders,

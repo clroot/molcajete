@@ -13,7 +13,7 @@ written in Rust and compiled to WebAssembly.
 |---|---|---|
 | `molcajete-protocol` | protocol code in libguac / guacamole-common / guacamole-common-js | complete: streaming parser, encoder, typed instructions, video framing |
 | `molcajete-client` (wasm) | `guacamole-common-js` (`Guacamole.Client`, `Display`, `Keyboard`, `Mouse`, …) | WebGL2 renderer, WebCodecs video, input, clipboard, audio, recording playback |
-| `molcajete-gateway` | the Guacamole web application (`guacamole-common`, JDBC authentication, session recording) | WebSocket tunnel, web UI, users, groups, connections and grants in PostgreSQL, MySQL or SQLite, single sign-on, session recordings, active sessions and connection history, audit log, API tokens and one-time session links |
+| `molcajete-gateway` | the Guacamole web application (`guacamole-common`, JDBC authentication, session recording) | WebSocket tunnel, web UI, users, groups, connections and grants in PostgreSQL, MySQL or SQLite, single sign-on, two-step sign-in (TOTP), session recordings, active sessions and connection history, audit log, API tokens and one-time session links |
 | `molcajete-daemon` (`molcajeted`) | `guacd` + libguac + protocol plugins | VNC, SSH, RDP (incl. audio); video mode (AV1/H.265/H.264) for busy areas |
 
 The gateway is wire-compatible with the stock `guacd`, and accepts the same
@@ -99,6 +99,8 @@ Worker**, rendering into an `OffscreenCanvas` with WebGL2:
 - **Single sign-on** through any OpenID Connect provider (Keycloak,
   Authentik, Entra ID, …), with roles and group memberships that can follow
   the provider's groups.
+- **Two-step sign-in** with an authenticator app (TOTP) and recovery
+  codes, chosen by each user or required for everyone or for chosen groups.
 - **Session recordings** in Guacamole's format, for stock guacd and
   molcajeted alike: every session of a connection, or the spans a user
   starts and stops from the session menu. Played back in the browser with

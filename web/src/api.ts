@@ -13,6 +13,8 @@ export type User = {
   /** `effectiveRole === 'admin'`. */
   isAdmin: boolean;
   disabled: boolean;
+  /** The user signs in with a code from an authenticator app after the password. */
+  totpEnabled: boolean;
   createdAt: number;
   lastLoginAt: number | null;
 };
@@ -37,6 +39,8 @@ export type Group = {
   id: string;
   name: string;
   role: Role;
+  /** Members must use two-step sign-in. */
+  mfaRequired: boolean;
   memberCount: number;
   createdAt: number;
 };
@@ -46,6 +50,7 @@ export type GroupDetail = Group & Grants & {members: string[]};
 export type GroupInput = Partial<Grants> & {
   name?: string;
   role?: Role;
+  mfaRequired?: boolean;
   members?: string[];
 };
 
@@ -246,6 +251,25 @@ export type AuthProviders = {
   oidc: {displayName: string} | null;
 };
 
+/**
+ * What a correct password leads to when the account uses two-step sign-in:
+ * enter a code (`verify`), or set it up first (`enroll`). No session is
+ * open yet; the gateway keeps the sign-in pending for five minutes.
+ */
+export type MfaStep = {mfa: 'verify' | 'enroll'};
+
+/** `POST /api/auth/login`: the signed-in user, or the step that comes next. */
+export type LoginResult = Me | MfaStep;
+
+/** A new authenticator app secret, also as an `otpauth://` URI and its QR code (an SVG document). */
+export type TotpSetup = {secret: string; uri: string; qrSvg: string};
+
+/** The signed-in user's two-step sign-in (`GET /api/auth/totp`). */
+export type TotpStatus = {enabled: boolean; required: boolean; recoveryCodesLeft: number};
+
+/** One-time codes for when the authenticator app is not at hand; shown once. */
+export type RecoveryCodes = {recoveryCodes: string[]};
+
 /** Where single sign-on starts; a page navigation, not a fetch. */
 export const OIDC_LOGIN_URL = 'api/auth/oidc/login';
 
@@ -281,7 +305,8 @@ export async function request<T>(method: string, path: string, body?: unknown): 
     } catch {
       // Not JSON: keep the generic message.
     }
-    if (response.status === 401 && path !== 'auth/login') onUnauthorized();
+    // A wrong password or code while signing in is not a lost session.
+    if (response.status === 401 && !path.startsWith('auth/login')) onUnauthorized();
     throw new ApiError(response.status, message);
   }
   if (response.status === 204) return undefined as T;
@@ -302,12 +327,23 @@ function authProviders(): Promise<AuthProviders> {
 
 export const api = {
   me: () => request<Me>('GET', 'auth/me'),
-  login: (username: string, password: string) => request<Me>('POST', 'auth/login', {username, password}),
+  login: (username: string, password: string) =>
+    request<LoginResult>('POST', 'auth/login', {username, password}),
+  /** The code after the password: from the authenticator app, or a recovery code. */
+  loginCode: (code: string) => request<Me>('POST', 'auth/login/totp', {code}),
+  /** Sets up two-step sign-in while signing in, when the account must use it. */
+  loginTotpSetup: () => request<TotpSetup>('POST', 'auth/login/totp/setup', {}),
+  loginTotpConfirm: (code: string) => request<Me & RecoveryCodes>('POST', 'auth/login/totp/confirm', {code}),
   /** `logoutUrl`: where to sign out at the identity provider too. */
   logout: () => request<{logoutUrl?: string} | undefined>('POST', 'auth/logout'),
   providers: authProviders,
   changePassword: (currentPassword: string, newPassword: string) =>
     request<void>('PUT', 'auth/password', {currentPassword, newPassword}),
+  totpStatus: () => request<TotpStatus>('GET', 'auth/totp'),
+  totpSetup: () => request<TotpSetup>('POST', 'auth/totp/setup', {}),
+  totpConfirm: (code: string) => request<RecoveryCodes>('POST', 'auth/totp/confirm', {code}),
+  totpDisable: (code: string) => request<void>('POST', 'auth/totp/disable', {code}),
+  newRecoveryCodes: (code: string) => request<RecoveryCodes>('POST', 'auth/totp/recovery-codes', {code}),
 
   connections: () => request<ConnectionSummary[]>('GET', 'connections'),
   connection: (connectionId: string) => request<Connection>('GET', `connections/${id(connectionId)}`),
@@ -339,6 +375,8 @@ export const api = {
   createUser: (input: UserInput) => request<UserDetail>('POST', 'users', input),
   updateUser: (userId: string, input: UserInput) => request<UserDetail>('PUT', `users/${id(userId)}`, input),
   deleteUser: (userId: string) => request<void>('DELETE', `users/${id(userId)}`),
+  /** Turns a user's two-step sign-in off, e.g. after they lost their phone. */
+  resetUserTotp: (userId: string) => request<void>('DELETE', `users/${id(userId)}/totp`),
 
   groups: () => request<Group[]>('GET', 'groups'),
   group: (groupId: string) => request<GroupDetail>('GET', `groups/${id(groupId)}`),

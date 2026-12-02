@@ -79,6 +79,15 @@ pub fn restricted(method: &Method, path: &str, owner_id: &str) -> Option<&'stati
     if *method == Method::PUT && path == "/auth/password" {
         return Some("API tokens cannot change passwords; sign in to change yours.");
     }
+    if *method != Method::GET && path.starts_with("/auth/totp") {
+        return Some("API tokens cannot change two-step sign-in; sign in to change it.");
+    }
+    let user_totp = path
+        .strip_prefix("/users/")
+        .and_then(|rest| rest.strip_suffix("/totp"));
+    if user_totp.is_some() && *method != Method::GET {
+        return Some("API tokens cannot reset two-step sign-in; sign in to reset it.");
+    }
     let own_account = path
         .strip_prefix("/users/")
         .is_some_and(|id| percent_decode(id) == owner_id);
@@ -402,6 +411,22 @@ mod tests {
         for bad in ["", "10.0.0.0/33", "host.example", "10.0.0.0/x", "::/129"] {
             assert_eq!(IpRange::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn tokens_cannot_change_two_step_sign_in() {
+        for (method, path) in [
+            (Method::POST, "/auth/totp/setup"),
+            (Method::POST, "/auth/totp/confirm"),
+            (Method::POST, "/auth/totp/disable"),
+            (Method::POST, "/auth/totp/recovery-codes"),
+            (Method::DELETE, "/users/u2/totp"),
+            (Method::DELETE, "/users/u1/totp/"),
+        ] {
+            assert!(restricted(&method, path, "u1").is_some(), "{method} {path}");
+        }
+        assert_eq!(restricted(&Method::GET, "/auth/totp", "u1"), None);
+        assert_eq!(restricted(&Method::GET, "/users/u2", "u1"), None);
     }
 
     #[test]

@@ -44,17 +44,33 @@ use crate::sensitive;
 pub mod action {
     /// Signed in with a username and password.
     pub const LOGIN_SUCCESS: &str = "login.success";
-    /// A username and password were refused. The actor is the user with
+    /// A username and password, or the code asked for after them
+    /// (`reason` `wrong_code`), were refused. The actor is the user with
     /// that name, or only the name when there is none.
     pub const LOGIN_FAILURE: &str = "login.failure";
     /// Too many failed sign-ins: further attempts from the address, or for
-    /// the username, are refused for a while. Once per lockout; the actor
-    /// is the name typed in the attempt that started it.
+    /// the username, are refused for a while (`reason` `code`: too many
+    /// wrong codes in a row for the user). Once per lockout; the actor is
+    /// the name typed in the attempt that started it.
     pub const LOGIN_THROTTLED: &str = "login.throttled";
     /// Signed out.
     pub const LOGOUT: &str = "logout";
     /// Changed their own password.
     pub const USER_PASSWORD: &str = "user.password";
+    /// Turned on two-step sign-in (TOTP) for themselves, from their
+    /// settings or while signing in (`duringSignIn`).
+    pub const MFA_ENABLE: &str = "mfa.enable";
+    /// Turned off their own two-step sign-in.
+    pub const MFA_DISABLE: &str = "mfa.disable";
+    /// Turned off a user's two-step sign-in for them: an administrator, or
+    /// `molcajete-gateway reset-mfa` (source `command line`). The target is
+    /// the user.
+    pub const MFA_RESET: &str = "mfa.reset";
+    /// Made a new set of recovery codes, replacing the old ones.
+    pub const MFA_RECOVERY_CODES: &str = "mfa.recovery_codes";
+    /// Signed in with a recovery code instead of a TOTP code (`left`: how
+    /// many codes remain).
+    pub const MFA_RECOVERY_USE: &str = "mfa.recovery_use";
 
     /// Signed in through the OpenID Connect provider.
     pub const OIDC_LOGIN_SUCCESS: &str = "oidc.login.success";
@@ -151,6 +167,11 @@ pub mod action {
         LOGIN_THROTTLED,
         LOGOUT,
         USER_PASSWORD,
+        MFA_ENABLE,
+        MFA_DISABLE,
+        MFA_RESET,
+        MFA_RECOVERY_CODES,
+        MFA_RECOVERY_USE,
         OIDC_LOGIN_SUCCESS,
         OIDC_LOGIN_FAILURE,
         OIDC_USER_CREATE,
@@ -540,6 +561,7 @@ mod tests {
             effective_role: crate::db::Role::Admin,
             is_admin: true,
             disabled: false,
+            totp_enabled: false,
             created_at: 0,
             last_login_at: None,
         };

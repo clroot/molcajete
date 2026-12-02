@@ -497,7 +497,8 @@ impl Database {
         Ok(())
     }
 
-    /// Whether any stored credential is encrypted (with any key).
+    /// Whether any stored credential or TOTP secret is encrypted (with any
+    /// key).
     pub async fn has_sealed_secrets(&self) -> DbResult<bool> {
         let row = query!(
             self,
@@ -506,7 +507,7 @@ impl Database {
         )
         .fetch_one(&self.pool)
         .await?;
-        Ok(row.try_get::<i64, _>("n")? > 0)
+        Ok(row.try_get::<i64, _>("n")? > 0 || self.has_sealed_totp().await?)
     }
 
     /// Run on every start: encrypts credentials stored in plain text (by a
@@ -526,10 +527,16 @@ impl Database {
         .await
     }
 
-    /// `molcajete-gateway rotate-key`: re-encrypts every credential that is
-    /// not under the current key with it, in one transaction. Returns how
-    /// many values were re-encrypted.
+    /// `molcajete-gateway rotate-key`: re-encrypts every credential, and
+    /// every user's TOTP secret, that is not under the current key with it
+    /// (credentials in one transaction, TOTP secrets in another). Returns
+    /// how many values were re-encrypted.
     pub async fn rotate_secrets(&self) -> DbResult<usize> {
+        let credentials = self.rotate_connection_secrets().await?;
+        Ok(credentials + self.rotate_totp_secrets().await?)
+    }
+
+    async fn rotate_connection_secrets(&self) -> DbResult<usize> {
         let keys = self.secrets()?;
         self.rewrite_secrets(|id, name, value| {
             if secrets::key_id(value) == Some(keys.current_id()) {

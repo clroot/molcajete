@@ -77,6 +77,9 @@ pub struct AuthConfig {
     /// `[auth.throttle]`: limits on failed password sign-ins.
     #[serde(default)]
     pub throttle: ThrottleConfig,
+    /// `[auth.mfa]`: two-step sign-in with TOTP codes.
+    #[serde(default)]
+    pub mfa: MfaConfig,
 }
 
 impl Default for AuthConfig {
@@ -84,8 +87,36 @@ impl Default for AuthConfig {
         Self {
             session_ttl_hours: default_session_ttl_hours(),
             throttle: ThrottleConfig::default(),
+            mfa: MfaConfig::default(),
         }
     }
+}
+
+/// `[auth.mfa]`: two-step sign-in (see `mfa.rs`). Users can turn it on
+/// for themselves; `required` (or a group's "require two-step sign-in")
+/// makes them set it up at their next password sign-in.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MfaConfig {
+    /// Every user must use it for password sign-ins.
+    #[serde(default)]
+    pub required: bool,
+    /// The name authenticator apps show for the account.
+    #[serde(default = "default_mfa_issuer")]
+    pub issuer: String,
+}
+
+impl Default for MfaConfig {
+    fn default() -> Self {
+        Self {
+            required: false,
+            issuer: default_mfa_issuer(),
+        }
+    }
+}
+
+fn default_mfa_issuer() -> String {
+    "molcajete".into()
 }
 
 /// `[auth.throttle]`: how many failed password sign-ins are let through
