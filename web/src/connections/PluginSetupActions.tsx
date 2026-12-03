@@ -47,7 +47,11 @@ export default function PluginSetupActions({
   const {locale, t} = useI18nState();
   const [runningId, setRunningId] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingState | null>(null);
-  const [notice, setNotice] = useState<{kind: 'success' | 'error'; text: string} | null>(null);
+  const [notice, setNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+    description?: string;
+  } | null>(null);
   const cancelledRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -98,13 +102,19 @@ export default function PluginSetupActions({
       setNotice({kind: 'error', text: result.message || t('connections.pluginActions.failed')});
       return;
     }
-    if (result.setParameters && Object.keys(result.setParameters).length > 0) {
+    const hasSetParameters =
+      result.setParameters !== undefined && Object.keys(result.setParameters).length > 0;
+    if (hasSetParameters && result.setParameters) {
       onApplyParameters(result.setParameters);
     }
     if (result.fieldOptions && Object.keys(result.fieldOptions).length > 0) {
       onApplyFieldOptions(result.fieldOptions);
     }
-    setNotice({kind: 'success', text: result.message || t('connections.pluginActions.completed')});
+    setNotice({
+      kind: 'success',
+      text: result.message || t('connections.pluginActions.completed'),
+      description: hasSetParameters ? t('connections.pluginActions.saveToKeep') : undefined,
+    });
   };
 
   const trigger = async (action: PluginSetupAction) => {
@@ -154,7 +164,7 @@ export default function PluginSetupActions({
           </Text>
         ) : null;
       })}
-      {notice && <Banner status={notice.kind} title={notice.text} />}
+      {notice && <Banner status={notice.kind} title={notice.text} description={notice.description} />}
       <Dialog
         isOpen={pending !== null}
         onOpenChange={open => {

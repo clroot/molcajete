@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import {
+  applyPluginParameters,
   changeProtocol,
   clearSecret,
   countJumpHops,
@@ -15,7 +16,7 @@ import {
   toConnectionForm,
 } from './connectionForm';
 import {requiredLabel} from './jumpHosts';
-import {getProtocols} from './protocols';
+import {getProtocols, selectOptionsWith} from './protocols';
 import type {PluginProtocol} from '../api';
 
 const rdp = {
@@ -437,5 +438,24 @@ describe('tabs and badges', () => {
       expect(out.connection.guacdPort).toBeNull();
       expect(out.connection.attributes).toEqual({});
     }
+  });
+
+  test('applies plugin setup parameters while un-clearing replaced secrets', () => {
+    const base = {
+      ...emptyConnectionForm(),
+      storedSecrets: ['client-key', 'server-cert'],
+      clearedSecrets: ['client-key', 'server-cert'],
+    };
+    const next = applyPluginParameters(base, {'client-key': 'new-key', hostname: '10.0.0.5'});
+    expect(next.fields).toEqual({'client-key': 'new-key', hostname: '10.0.0.5'});
+    expect(next.clearedSecrets).toEqual(['server-cert']);
+  });
+
+  test('preserves saved unknown select values before dynamic options are loaded', () => {
+    expect(selectOptionsWith([], '881448767')).toEqual([{value: '881448767', label: '881448767'}]);
+    expect(selectOptionsWith([{value: '881448767', label: 'Desktop'}], '881448767')).toEqual([
+      {value: '881448767', label: 'Desktop'},
+    ]);
+    expect(selectOptionsWith([{value: '60', label: '60 fps'}], '')).toEqual([{value: '60', label: '60 fps'}]);
   });
 });

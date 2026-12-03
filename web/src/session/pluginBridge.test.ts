@@ -28,6 +28,25 @@ describe('plugin iframe bridge', () => {
     expect(parsePluginMessage('ready')).toBeNull();
     expect(parsePluginMessage({type: 'molcajete:plugin:status', kind: 'unknown'})).toBeNull();
     expect(parsePluginMessage({type: 'other:event'})).toBeNull();
+
+    expect(
+      parsePluginMessage({
+        type: 'molcajete:plugin:stats',
+        rttMs: 12.5,
+        bytesToBrowser: 2048.4,
+        bytesToHost: 128.9,
+      }),
+    ).toEqual({
+      type: 'molcajete:plugin:stats',
+      stats: {rttMs: 12.5, bytesToBrowser: 2048, bytesToHost: 129},
+    });
+    expect(parsePluginMessage({type: 'molcajete:plugin:stats', rttMs: 8})).toEqual({
+      type: 'molcajete:plugin:stats',
+      stats: {rttMs: 8},
+    });
+    expect(parsePluginMessage({type: 'molcajete:plugin:stats'})).toBeNull();
+    expect(parsePluginMessage({type: 'molcajete:plugin:stats', rttMs: -1})).toBeNull();
+    expect(parsePluginMessage({type: 'molcajete:plugin:stats', bytesToBrowser: Number.NaN})).toBeNull();
   });
 
   test('builds host outbound messages', () => {

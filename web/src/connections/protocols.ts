@@ -61,6 +61,18 @@ export function resolveFieldOptions(
   }));
 }
 
+/** Keeps a previously saved select value selectable before dynamic plugin options are fetched. */
+export function selectOptionsWith(
+  options: readonly {value: string; label: string}[] | undefined,
+  value: string,
+): {value: string; label: string}[] {
+  const list = options ? [...options] : [];
+  if (value && !list.some(option => option.value === value)) {
+    list.unshift({value, label: value});
+  }
+  return list;
+}
+
 /** guacd uses the protocol's standard port when none is given. */
 const port = (defaultPort: number, t: TranslateFn): ParameterField => ({
   name: 'port',

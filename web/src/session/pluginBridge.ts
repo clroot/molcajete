@@ -6,9 +6,16 @@ export type PluginBridgeStatus =
   | {kind: 'disconnected'}
   | {kind: 'failed'; title?: string; detail?: string};
 
+export type PluginBridgeStats = {
+  rttMs?: number;
+  bytesToBrowser?: number;
+  bytesToHost?: number;
+};
+
 export type PluginInboundMessage =
   | {type: 'molcajete:plugin:ready'}
   | {type: 'molcajete:plugin:status'; status: PluginBridgeStatus}
+  | {type: 'molcajete:plugin:stats'; stats: PluginBridgeStats}
   | {type: 'molcajete:plugin:open-menu'}
   | {type: 'molcajete:plugin:leave'};
 
@@ -27,6 +34,10 @@ export type HostOutboundMessage = HostInitMessage | HostDisconnectMessage;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNonNegative(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 /** Validates and parses an inbound postMessage payload from a plugin iframe. */
@@ -55,6 +66,23 @@ export function parsePluginMessage(data: unknown): PluginInboundMessage | null {
         };
       }
       return null;
+    }
+    case 'molcajete:plugin:stats': {
+      const stats: PluginBridgeStats = {};
+      if ('rttMs' in data && data.rttMs !== undefined) {
+        if (!isFiniteNonNegative(data.rttMs)) return null;
+        stats.rttMs = data.rttMs;
+      }
+      if ('bytesToBrowser' in data && data.bytesToBrowser !== undefined) {
+        if (!isFiniteNonNegative(data.bytesToBrowser)) return null;
+        stats.bytesToBrowser = Math.round(data.bytesToBrowser);
+      }
+      if ('bytesToHost' in data && data.bytesToHost !== undefined) {
+        if (!isFiniteNonNegative(data.bytesToHost)) return null;
+        stats.bytesToHost = Math.round(data.bytesToHost);
+      }
+      if (Object.keys(stats).length === 0) return null;
+      return {type: 'molcajete:plugin:stats', stats};
     }
     default:
       return null;

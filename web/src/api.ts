@@ -204,6 +204,14 @@ export type Connection = {
   parentId?: string | null;
   /** molcajete's own settings, never sent to guacd (see `ATTRIBUTES`). */
   attributes?: Record<string, string>;
+  /** Owning external plugin ID when `protocol` comes from a plugin; read only. */
+  pluginId?: string;
+};
+
+export type PluginSessionStats = {
+  rttMs?: number;
+  bytesToBrowser?: number;
+  bytesToHost?: number;
 };
 
 /** Connection attributes the gateway knows; flags are "true" or absent. */
@@ -473,12 +481,17 @@ async function pluginSessionRequest(
   path: string,
   token?: string,
   keepalive = false,
+  body?: unknown,
 ): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (token) headers['X-Molcajete-Plugin-Session'] = token;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(`api/${path}`, {
     method,
     credentials: 'same-origin',
     keepalive,
-    headers: token ? {'X-Molcajete-Plugin-Session': token} : undefined,
+    headers: Object.keys(headers).length > 0 ? headers : undefined,
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
     throw new ApiError(response.status, translate('api.requestFailed', {status: response.status}));
@@ -550,8 +563,8 @@ export const api = {
     request<PluginSession>('POST', `connections/${id(connectionId)}/plugin-session`, {}),
   createTicketPluginSession: (ticket: string) =>
     request<PluginSession>('POST', `tickets/${id(ticket)}/plugin-session`, {}),
-  heartbeatPluginSession: (sessionId: string, token?: string) =>
-    pluginSessionRequest('POST', `plugin-sessions/${id(sessionId)}/heartbeat`, token),
+  heartbeatPluginSession: (sessionId: string, token?: string, stats?: PluginSessionStats) =>
+    pluginSessionRequest('POST', `plugin-sessions/${id(sessionId)}/heartbeat`, token, false, stats),
   endPluginSession: (sessionId: string, token?: string, keepalive = false) =>
     pluginSessionRequest('DELETE', `plugin-sessions/${id(sessionId)}`, token, keepalive),
   runPluginAction: (

@@ -68,6 +68,15 @@ export function keepSecret(form: ConnectionForm, name: string): ConnectionForm {
   return {...form, clearedSecrets: form.clearedSecrets.filter(n => n !== name)};
 }
 
+/** Applies parameters returned by a plugin setup action and un-marks any replaced secrets for removal. */
+export function applyPluginParameters(form: ConnectionForm, params: Record<string, string>): ConnectionForm {
+  return {
+    ...form,
+    fields: {...form.fields, ...params},
+    clearedSecrets: form.clearedSecrets.filter(name => !(name in params)),
+  };
+}
+
 /** Stored credentials without a field of their own, such as `sftp-password`. */
 export function otherStoredSecrets(form: ConnectionForm, plugins: readonly PluginProtocol[] = []): string[] {
   const proto = protocolInfo(form.protocol, translate, plugins);

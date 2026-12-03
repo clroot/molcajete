@@ -15,7 +15,12 @@ import SessionMenuButton from './SessionMenuButton';
 import {useMenuShortcut} from './useMenuShortcut';
 import type {ConnectionStatus} from './useSessionEvents';
 import {useSessionSurface} from './useSessionSurface';
-import {buildHostDisconnectMessage, buildHostInitMessage, parsePluginMessage} from './pluginBridge';
+import {
+  buildHostDisconnectMessage,
+  buildHostInitMessage,
+  parsePluginMessage,
+  type PluginBridgeStats,
+} from './pluginBridge';
 
 const styles = stylex.create({
   frame: {
@@ -52,6 +57,7 @@ export default function PluginSessionPage({connectionId, connectionName, ticket,
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const sessionRef = useRef<PluginSession | null>(null);
+  const statsRef = useRef<PluginBridgeStats | null>(null);
   const bridgeActiveRef = useRef(false);
   const loadTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -70,6 +76,7 @@ export default function PluginSessionPage({connectionId, connectionName, ticket,
   useEffect(() => {
     let isCurrent = true;
     bridgeActiveRef.current = false;
+    statsRef.current = null;
     clearTimeout(loadTimerRef.current);
 
     const open = ticket ? api.createTicketPluginSession(ticket) : api.createPluginSession(connectionId);
@@ -110,13 +117,20 @@ export default function PluginSessionPage({connectionId, connectionName, ticket,
     let isCurrent = true;
     const intervalMs = Math.max(2000, session.heartbeatIntervalMs);
     const timer = setInterval(() => {
-      api.heartbeatPluginSession(session.sessionId, session.sessionToken).catch(err => {
-        if (!isCurrent) return;
-        if (err && typeof err === 'object' && 'status' in err && (err.status === 404 || err.status === 401)) {
-          sessionRef.current = null;
-          setStatus({kind: 'disconnected'});
-        }
-      });
+      api
+        .heartbeatPluginSession(session.sessionId, session.sessionToken, statsRef.current ?? undefined)
+        .catch(err => {
+          if (!isCurrent) return;
+          if (
+            err &&
+            typeof err === 'object' &&
+            'status' in err &&
+            (err.status === 404 || err.status === 401)
+          ) {
+            sessionRef.current = null;
+            setStatus({kind: 'disconnected'});
+          }
+        });
     }, intervalMs);
     return () => {
       isCurrent = false;
@@ -158,6 +172,9 @@ export default function PluginSessionPage({connectionId, connectionName, ticket,
           break;
         case 'molcajete:plugin:open-menu':
           setIsMenuOpen(true);
+          break;
+        case 'molcajete:plugin:stats':
+          statsRef.current = {...statsRef.current, ...msg.stats};
           break;
         case 'molcajete:plugin:leave':
           endActiveSession(false);

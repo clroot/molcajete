@@ -248,5 +248,6 @@ export const enConnections = {
 
   'connections.pluginActions.waiting': 'Waiting for the remote host…',
   'connections.pluginActions.completed': 'Action completed.',
+  'connections.pluginActions.saveToKeep': 'Save the connection to store the updated parameters.',
   'connections.pluginActions.failed': 'Action failed.',
 } as const;

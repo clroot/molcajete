@@ -26,6 +26,7 @@ import {useApiData} from '../useApiData';
 import {FormActions, FormDrawerLayout} from '../shell/FormDrawer';
 import {getProtocols, protocolInfo, resolveFieldOptions, type ParameterField} from './protocols';
 import {
+  applyPluginParameters,
   changeProtocol,
   clearSecret,
   countVisualEffects,
@@ -294,7 +295,7 @@ export default function ConnectionFormView({isNew, initial, folders, plugins, on
                       connectionId={isNew ? undefined : form.id}
                       actions={protocol.setupActions}
                       parameters={form.fields}
-                      onApplyParameters={params => setForm(f => ({...f, fields: {...f.fields, ...params}}))}
+                      onApplyParameters={params => setForm(f => applyPluginParameters(f, params))}
                       onApplyFieldOptions={options =>
                         setFieldOptionsState(prev => ({
                           protocol: form.protocol,
