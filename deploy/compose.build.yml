@@ -1,0 +1,21 @@
+# Compose override to build molcajete images locally from source:
+#   docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
+#
+# Pass `CARGO_PROFILE=profiling` to keep debug line tables for pprof flamegraphs:
+#   CARGO_PROFILE=profiling docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
+services:
+  gateway:
+    build:
+      context: ..
+      target: gateway
+      args:
+        CARGO_PROFILE: ${CARGO_PROFILE:-release}
+    image: molcajete-gateway:local
+
+  molcajeted:
+    build:
+      context: ..
+      target: daemon
+      args:
+        CARGO_PROFILE: ${CARGO_PROFILE:-release}
+    image: molcajeted:local

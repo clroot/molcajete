@@ -1,31 +1,35 @@
 # molcajete on a single Docker host: web gateway + molcajeted.
 #
-#   cp deploy/gateway.toml deploy/gateway.local.toml   # edit connections/users
-#   docker compose -f deploy/compose.yml up -d --build
+# Quick start (no configuration file required):
+#   docker compose -f deploy/compose.yml up -d
+#   docker compose -f deploy/compose.yml logs gateway | grep password
 #   open http://127.0.0.1:8080
 #
-# Telemetry (metrics, pprof) listens on its own ports, published on loopback
-# only; logs are JSON on stdout (`docker compose logs`).
+# To customize settings (OIDC, LDAP, PostgreSQL, reverse proxy, etc.), copy
+# deploy/gateway.toml to deploy/gateway.local.toml and uncomment the mount
+# below. To build images from local source instead of pulling GHCR, run:
+#   docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
+#
+# Telemetry (metrics) listens on its own ports, published on loopback only;
+# logs are JSON on stdout (`docker compose logs`).
 name: molcajete
 
 x-telemetry: &telemetry
   MOLCAJETE_LOG_FORMAT: json
   MOLCAJETE_TELEMETRY_LISTEN: 0.0.0.0:9100
-  MOLCAJETE_PROFILING: "true"
   RUST_LOG: info,tower_http=warn,pprof=warn
 
 services:
   gateway:
-    build:
-      context: ..
-      target: gateway
-    image: molcajete-gateway:local
+    image: ghcr.io/molcajete-dev/molcajete-gateway:latest
     environment:
       <<: *telemetry
+      MOLCAJETE_GUACD_HOST: molcajeted
       MOLCAJETE_CLIENT_REPORTS: "true"
     volumes:
-      - ./gateway.local.toml:/etc/molcajete/gateway.toml:ro
-      # Users and connections (SQLite) survive container updates.
+      # Optional: mount a custom configuration file.
+      # - ./gateway.local.toml:/etc/molcajete/gateway.toml:ro
+      # Users, connections (SQLite), recordings, and secret.key survive updates.
       - gateway-data:/var/lib/molcajete
     ports:
       - "127.0.0.1:8080:8080"
@@ -35,10 +39,7 @@ services:
     restart: unless-stopped
 
   molcajeted:
-    build:
-      context: ..
-      target: daemon
-    image: molcajeted:local
+    image: ghcr.io/molcajete-dev/molcajeted:latest
     environment:
       <<: *telemetry
     ports:

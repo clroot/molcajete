@@ -24,7 +24,7 @@ Authoritative reference for `molcajete-gateway` and `molcajeted` CLI flags, subc
 | | `MOLCAJETE_LDAP_BIND_PASSWORD` | | Overrides `[ldap] bind_password_file` and `bind_password`. |
 | | `RUST_LOG` | `info,tower_http=warn,pprof=warn` | `tracing_subscriber` filter expression. |
 
-In the container image (`Dockerfile`), `MOLCAJETE_CONFIG=/etc/molcajete/gateway.toml`, `MOLCAJETE_LISTEN=0.0.0.0:8080`, `MOLCAJETE_STATIC_DIR=/usr/share/molcajete/web`, `MOLCAJETE_DATA_DIR=/var/lib/molcajete`, and `MOLCAJETE_LOG_FORMAT=json` are pre-set.
+In the container image (`Dockerfile`), `WORKDIR` is `/etc/molcajete` (so mounting `gateway.toml` there loads it automatically, and omitting it uses built-in defaults), the web UI is embedded (`--features embed-web`), and `MOLCAJETE_LISTEN=0.0.0.0:8080`, `MOLCAJETE_DATA_DIR=/var/lib/molcajete`, and `MOLCAJETE_LOG_FORMAT=json` are pre-set.
 
 ### Gateway subcommands
 

@@ -28,7 +28,7 @@ spec:
         runAsGroup: 10001
       containers:
         - name: gateway
-          image: localhost:30500/molcajete-gateway:latest
+          image: ghcr.io/molcajete-dev/molcajete-gateway:latest
           imagePullPolicy: IfNotPresent
           env:
             - name: MOLCAJETE_LOG_FORMAT
@@ -78,7 +78,7 @@ spec:
               memory: 512Mi
 
         - name: molcajeted
-          image: localhost:30500/molcajeted:latest
+          image: ghcr.io/molcajete-dev/molcajeted:latest
           imagePullPolicy: IfNotPresent
           env:
             - name: MOLCAJETED_BIND_HOST

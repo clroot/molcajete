@@ -1,0 +1,32 @@
+# Systemd unit for molcajeted.
+#
+# Install:
+#   sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin molcajete || true
+#   sudo install -m 755 molcajeted /usr/local/bin/molcajeted
+#   sudo install -m 644 deploy/systemd/molcajeted.service /etc/systemd/system/molcajeted.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now molcajeted
+
+[Unit]
+Description=molcajete remote desktop proxy daemon
+Documentation=https://github.com/molcajete-dev/molcajete/blob/main/docs/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=molcajete
+Group=molcajete
+ExecStart=/usr/local/bin/molcajeted
+Environment=MOLCAJETED_BIND_HOST=127.0.0.1
+Environment=MOLCAJETED_BIND_PORT=4822
+Environment=MOLCAJETE_LOG_FORMAT=json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

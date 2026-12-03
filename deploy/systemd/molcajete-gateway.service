@@ -1,0 +1,39 @@
+# Systemd unit for molcajete-gateway (with embedded web UI).
+#
+# Install:
+#   sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin molcajete || true
+#   sudo install -d -o molcajete -g molcajete /var/lib/molcajete /etc/molcajete
+#   sudo install -m 755 molcajete-gateway /usr/local/bin/molcajete-gateway
+#   sudo install -m 644 deploy/systemd/molcajete-gateway.service /etc/systemd/system/molcajete-gateway.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now molcajete-gateway
+#
+# Check the initial admin password (when gateway.toml is not provided):
+#   sudo journalctl -u molcajete-gateway | grep password
+
+[Unit]
+Description=molcajete remote desktop web gateway
+Documentation=https://github.com/molcajete-dev/molcajete/blob/main/docs/deployment.md
+After=network-online.target molcajeted.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=molcajete
+Group=molcajete
+WorkingDirectory=/etc/molcajete
+ExecStart=/usr/local/bin/molcajete-gateway
+Environment=MOLCAJETE_LISTEN=127.0.0.1:8080
+Environment=MOLCAJETE_DATA_DIR=/var/lib/molcajete
+Environment=MOLCAJETE_LOG_FORMAT=json
+StateDirectory=molcajete
+ReadWritePaths=/var/lib/molcajete
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

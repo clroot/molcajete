@@ -2,6 +2,9 @@
 
 This guide covers running molcajete locally from source against Docker test targets and using a remote desktop or terminal session in the browser.
 
+> [!TIP]
+> If you only want to run molcajete without compiling from source, see [Deployment](deployment.md) for prebuilt multi-arch Docker images (`ghcr.io/molcajete-dev/molcajete-gateway`, `ghcr.io/molcajete-dev/molcajeted`) and native binaries for macOS, Windows, and Linux.
+
 ## Local quick start
 
 ### Prerequisites
