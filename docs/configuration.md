@@ -15,6 +15,7 @@ Authoritative reference for `molcajete-gateway` and `molcajeted` CLI flags, subc
 | `--guacd-host HOST` | `MOLCAJETE_GUACD_HOST` | | Overrides `[guacd] host`. |
 | `--guacd-port PORT` | `MOLCAJETE_GUACD_PORT` | | Overrides `[guacd] port`. |
 | `--database-url URL` | `MOLCAJETE_DATABASE_URL` | | Overrides `[database] url` when non-empty. |
+| `--plugin ID=URL` | `MOLCAJETE_PLUGINS` | | External protocol plugins (`id=url`, comma-separated or repeated); merges with `[[plugins]]`. |
 | `--client-reports` | `MOLCAJETE_CLIENT_REPORTS` | `false` | Accept browser performance reports at `POST /api/telemetry/client` and expose `clientReports: true` in `/api/settings`. |
 | `--log-format text\|json` | `MOLCAJETE_LOG_FORMAT` | `text` | Log output format (see [Observability](observability.md)). |
 | `--telemetry-listen ADDR` | `MOLCAJETE_TELEMETRY_LISTEN` | | Separate HTTP listener serving `/metrics`, `/healthz`, and `/debug/pprof/*`. |
@@ -59,6 +60,18 @@ Default daemon for connections without a per-connection `guacd` override.
 | `host` | string | `127.0.0.1` | Hostname or IP of `molcajeted` or stock `guacd`. |
 | `port` | u16 | `4822` | Guacamole protocol TCP port. |
 | `handshake_timeout` | u64 (s) | `15` | Seconds to wait for the daemon handshake and initial target connection. |
+
+### `[[plugins]]`
+
+External out-of-process HTTP/WebSocket protocol plugins (see [External Protocol Plugins](plugins.md)).
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | required | Unique plugin identifier (`1–64` lowercase ASCII letters, digits, `-`, or `_`). |
+| `url` | URL | required | Plugin base `http://` or `https://` URL. |
+| `shared_secret` | string | none | Bearer token for internal plugin API calls. Mutually exclusive with `shared_secret_file`. |
+| `shared_secret_file` | path | none | File holding the trimmed shared secret. Mutually exclusive with `shared_secret`. |
+| `timeout_secs` | u64 | `10` | Timeout in seconds for manifest, action, and session requests (`>= 1`). |
 
 ### `[database]`
 

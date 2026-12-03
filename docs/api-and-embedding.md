@@ -148,7 +148,13 @@ All API endpoints live under `/api`, return `Cache-Control: no-store`, and accep
 | `/api/connections/{id}/access` | `GET`, `PUT` | Connection manager | `{ users: string[], groups: string[] }`. `PUT` enforces live session policy. |
 | `/api/connections/{id}/tickets` | `POST` | User with access | `{ parameters?: { dpi?, "resize-method"?, "font-size"? } }` → `201` `{ url, ticket, expiresAt }`. |
 | `/api/connections/{id}/ironrdp` | `POST` | User with access | Issues single-use IronRDP credential `{ token, username, password }` (60 s TTL). |
-| `/api/tickets/{ticket}` | `GET` | Public | Non-destructively inspects ticket metadata (`connectionId`, `name`, `protocol`, flags, `expiresAt`). |
+| `/api/connections/{id}/plugin-session` | `POST` | User with access | Starts an external plugin session and returns `{ sessionId, pluginId, iframeUrl, iframeAllow, sessionToken, heartbeatIntervalMs }` plus scoped `molcajete_plugin_access` cookie. |
+| `/api/tickets/{ticket}` | `GET` | Public | Non-destructively inspects ticket metadata (`connectionId`, `name`, `protocol`, flags, `pluginId?`, `expiresAt`). |
+| `/api/tickets/{ticket}/plugin-session` | `POST` | Public (same-origin) | Redeems a one-time ticket for a plugin connection and returns the same payload as `/api/connections/{id}/plugin-session`. |
+| `/api/plugin-sessions/{id}/heartbeat` | `POST` | Owner / Admin / `X-Molcajete-Plugin-Session` | Refreshes the plugin session heartbeat (`204`, or `404` once ended). |
+| `/api/plugin-sessions/{id}` | `DELETE` | Owner / Admin / `X-Molcajete-Plugin-Session` | Closes the active plugin session (`204`). |
+| `/api/protocols` | `GET` | Signed-in user | Lists protocols advertised by online external plugins (see [External Protocol Plugins](plugins.md)). |
+| `/api/plugins/{pluginId}/actions/{actionId}` | `POST` | Connection manager | Runs a declared plugin setup action (`{ connectionId?, protocol, parameters, input?, continuation? }`). |
 | `/api/folders` | `GET` | Signed-in user | Ancestor folders of visible connections (all for connection managers+). |
 | `/api/folders` | `POST` | Connection manager | `{ name, parentId? }` → `201` `Folder`. |
 | `/api/folders/{id}` | `PUT`, `DELETE` | Connection manager | `PUT` `{ name }` renames; `DELETE` promotes children and enforces live session policy. |

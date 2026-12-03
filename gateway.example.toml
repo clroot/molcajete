@@ -13,6 +13,13 @@ static_dir = "web/dist"
 host = "127.0.0.1"
 port = 4822
 
+# External out-of-process protocol plugins (docs/plugins.md).
+# [[plugins]]
+# id = "sunshine"
+# url = "http://127.0.0.1:4830"
+# shared_secret_file = "/etc/molcajete/sunshine.key"
+# timeout_secs = 10
+
 # Users and connections are stored in a database. Without a [database]
 # section the gateway uses SQLite (<server.data_dir>/molcajete.db).
 # [database]
