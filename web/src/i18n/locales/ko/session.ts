@@ -50,8 +50,13 @@ export const koSession = {
 
   'session.menu.label': '세션 메뉴',
   'session.menu.shortcutToClose': '닫기: {key}',
+  'session.menu.tabControls': '클립보드·도구',
+  'session.menu.tabDisplay': '화면·입력',
+  'session.menu.tabShare': '공유·녹화',
   'session.menu.files': '파일',
   'session.menu.clipboard': '클립보드',
+  'session.menu.manualClipboard': '수동 클립보드',
+  'session.menu.clipboardAttention': '클립보드 권한 확인 필요',
   'session.menu.clipboardDisabled': '이 연결에서는 복사 및 붙여넣기가 꺼져 있습니다.',
   'session.menu.clipboardSync': '클립보드 자동 동기화',
   'session.menu.clipboardSyncBoth': '이 기기와 원격 세션의 클립보드를 양방향으로 자동 동기화합니다.',
@@ -99,6 +104,8 @@ export const koSession = {
   'session.menu.showKeyBar': '키 바 표시',
   'session.menu.showKeyBarDescription':
     '현재 세션 동안 화면 아래에 Esc, Tab, Cmd, Ctrl, Alt, Shift 및 방향키 바를 표시합니다.',
+  'session.menu.inputHeading': '입력',
+  'session.menu.toolsHeading': '세션 도구',
   'session.menu.remoteComposition': '원격 컴퓨터에서 한글 조합',
   'session.menu.remoteCompositionDescMac':
     '누르는 키가 즉시 전달되며 원격 컴퓨터가 한글을 조합합니다. Caps Lock으로 한/영을 전환하세요.',
