@@ -6,6 +6,7 @@ import {Divider} from '@astryxdesign/core/Divider';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Text} from '@astryxdesign/core/Text';
 import {PlusIcon, TrashIcon} from '@heroicons/react/24/outline';
+import type {PluginProtocol} from '../api';
 import {useT} from '../i18n';
 import {
   extraParameter,
@@ -22,56 +23,66 @@ type Props = {
   form: ConnectionForm;
   onChange: (patch: Partial<ConnectionForm>) => void;
   storedSecret: (name: string) => StoredSecret | undefined;
+  isPlugin?: boolean;
+  plugins?: readonly PluginProtocol[];
 };
 
 /** guacd override and free parameters. */
-export default function AdvancedSettings({form, onChange, storedSecret}: Props) {
+export default function AdvancedSettings({
+  form,
+  onChange,
+  storedSecret,
+  isPlugin = false,
+  plugins = [],
+}: Props) {
   const t = useT();
-  const otherSecrets = otherStoredSecrets(form);
+  const otherSecrets = otherStoredSecrets(form, plugins);
   return (
     <VStack gap={5}>
-      <VStack gap={4}>
-        <Heading level={3}>{t('connections.advanced.daemonHeading')}</Heading>
-        <Text color="secondary">{t('connections.advanced.description')}</Text>
-        <HStack gap={3} vAlign="start">
-          <StackItem size="fill">
+      {!isPlugin && (
+        <VStack gap={4}>
+          <Heading level={3}>{t('connections.advanced.daemonHeading')}</Heading>
+          <Text color="secondary">{t('connections.advanced.description')}</Text>
+          <HStack gap={3} vAlign="start">
+            <StackItem size="fill">
+              <TextInput
+                label={t('connections.advanced.guacdHost')}
+                value={form.guacdHost}
+                onChange={guacdHost => onChange({guacdHost})}
+                placeholder={t('connections.param.defaultPlaceholder')}
+                width="100%"
+              />
+            </StackItem>
             <TextInput
-              label={t('connections.advanced.guacdHost')}
-              value={form.guacdHost}
-              onChange={guacdHost => onChange({guacdHost})}
+              label={t('connections.advanced.guacdPort')}
+              value={form.guacdPort}
+              onChange={guacdPort => onChange({guacdPort})}
               placeholder={t('connections.param.defaultPlaceholder')}
-              width="100%"
+              inputMode="numeric"
+              isDisabled={!form.guacdHost.trim()}
+              width={128}
+              status={
+                isGuacdPortValid(form)
+                  ? undefined
+                  : {type: 'error', message: t('connections.advanced.invalidPort')}
+              }
             />
-          </StackItem>
+          </HStack>
           <TextInput
-            label={t('connections.advanced.guacdPort')}
-            value={form.guacdPort}
-            onChange={guacdPort => onChange({guacdPort})}
-            placeholder={t('connections.param.defaultPlaceholder')}
+            label={t('connections.advanced.timeout')}
+            description={t('connections.advanced.timeoutDescription')}
+            value={form.guacdHandshakeTimeout}
+            onChange={guacdHandshakeTimeout => onChange({guacdHandshakeTimeout})}
+            placeholder={t('connections.advanced.sameAsGateway')}
             inputMode="numeric"
-            isDisabled={!form.guacdHost.trim()}
-            width={128}
             status={
-              isGuacdPortValid(form)
+              isHandshakeTimeoutValid(form)
                 ? undefined
-                : {type: 'error', message: t('connections.advanced.invalidPort')}
+                : {type: 'error', message: t('connections.advanced.invalidTimeout')}
             }
           />
-        </HStack>
-        <TextInput
-          label={t('connections.advanced.timeout')}
-          description={t('connections.advanced.timeoutDescription')}
-          value={form.guacdHandshakeTimeout}
-          onChange={guacdHandshakeTimeout => onChange({guacdHandshakeTimeout})}
-          placeholder={t('connections.advanced.sameAsGateway')}
-          inputMode="numeric"
-          status={
-            isHandshakeTimeoutValid(form)
-              ? undefined
-              : {type: 'error', message: t('connections.advanced.invalidTimeout')}
-          }
-        />
-      </VStack>
+        </VStack>
+      )}
       {otherSecrets.length > 0 && (
         <VStack gap={4}>
           {otherSecrets.map(name => (
@@ -85,7 +96,7 @@ export default function AdvancedSettings({form, onChange, storedSecret}: Props) 
           ))}
         </VStack>
       )}
-      <Divider />
+      {(!isPlugin || otherSecrets.length > 0) && <Divider />}
       <ExtraParameters extras={form.extras} onChange={extras => onChange({extras})} />
     </VStack>
   );

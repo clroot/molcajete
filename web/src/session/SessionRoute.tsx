@@ -5,6 +5,7 @@ import {href, navigate} from '../route';
 import {useConnection} from './useConnection';
 import SessionPage from './SessionPage';
 import IronRdpSessionPage from './IronRdpSessionPage';
+import PluginSessionPage from './PluginSessionPage';
 import StatusOverlay from './StatusOverlay';
 
 const leave = () => navigate(href.connections);
@@ -15,6 +16,16 @@ export default function SessionRoute({connectionId}: {connectionId: string}) {
   const [switched, setSwitched] = useState<'molcajete' | 'ironrdp' | null>(null);
   if (!isLoaded) {
     return <StatusOverlay status={{kind: 'connecting'}} connectionName={connection.name} onLeave={leave} />;
+  }
+  if (connection.pluginId) {
+    return (
+      <PluginSessionPage
+        key={`plugin:${connection.pluginId}`}
+        connectionId={connectionId}
+        connectionName={connection.name}
+        onLeave={leave}
+      />
+    );
   }
   const choice = connection.rdpClient;
   const client = connection.protocol === 'rdp' ? (switched ?? choice?.client ?? 'molcajete') : 'molcajete';

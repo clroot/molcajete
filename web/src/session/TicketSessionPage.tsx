@@ -5,6 +5,7 @@ import {api} from '../api';
 import {useT} from '../i18n';
 import {useApiData} from '../useApiData';
 import SessionPage from './SessionPage';
+import PluginSessionPage from './PluginSessionPage';
 import StatusOverlay from './StatusOverlay';
 
 export default function TicketSessionPage({ticket}: {ticket: string}) {
@@ -37,7 +38,11 @@ export default function TicketSessionPage({ticket}: {ticket: string}) {
         disableCopy,
         disablePaste,
         desktopKeyBar,
+        pluginId,
       } = info.data;
+      if (pluginId) {
+        return <PluginSessionPage connectionId={connectionId} connectionName={name} ticket={ticket} />;
+      }
       return (
         <SessionPage
           connectionId={connectionId}

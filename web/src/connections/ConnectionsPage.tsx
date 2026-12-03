@@ -6,9 +6,16 @@ import {MoreMenu} from '@astryxdesign/core/MoreMenu';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {useToast} from '@astryxdesign/core/Toast';
 import {ComputerDesktopIcon, FolderPlusIcon, PlusIcon} from '@heroicons/react/24/outline';
-import {api, canManageConnections, type ConnectionSummary, type Folder, type User} from '../api';
+import {
+  api,
+  canManageConnections,
+  type ConnectionSummary,
+  type Folder,
+  type PluginProtocol,
+  type User,
+} from '../api';
 import {href} from '../route';
-import {useT, type TranslateFn} from '../i18n';
+import {useI18n, type TranslateFn} from '../i18n';
 import {unlockAudio} from '../session/audio';
 import {useApiData} from '../useApiData';
 import PageFrame from '../shell/PageFrame';
@@ -25,11 +32,15 @@ import {folderPath, type TreeRow} from './tree';
 
 const NoConnectionsIcon = () => <ComputerDesktopIcon width={32} height={32} />;
 
-type Listing = {folders: Folder[]; connections: ConnectionSummary[]};
+type Listing = {folders: Folder[]; connections: ConnectionSummary[]; plugins: PluginProtocol[]};
 
 async function loadListing(): Promise<Listing> {
-  const [folders, connections] = await Promise.all([api.folders(), api.connections()]);
-  return {folders, connections};
+  const [folders, connections, plugins] = await Promise.all([
+    api.folders(),
+    api.connections(),
+    api.protocols().catch(() => [] as PluginProtocol[]),
+  ]);
+  return {folders, connections, plugins};
 }
 
 export default function ConnectionsPage({user}: {user: User}) {
@@ -42,9 +53,10 @@ const connectButton = (c: ConnectionSummary, t: TranslateFn) => (
 
 /** A user's view: the connections granted to them, in their folders. */
 function MyConnectionsPage() {
-  const t = useT();
+  const {locale, t} = useI18n();
   const listing = useApiData(loadListing);
-  const {nameColumn, protocolColumn, targetColumn} = createConnectionColumns(t);
+  const plugins = listing.status === 'ready' ? listing.data.plugins : [];
+  const {nameColumn, protocolColumn, targetColumn} = createConnectionColumns(t, plugins, locale);
   const columns: TableColumn<TreeRow>[] = [
     nameColumn,
     protocolColumn,
@@ -85,9 +97,10 @@ function MyConnectionsPage() {
  * connection, with create, edit, move, access and delete.
  */
 function ManageConnectionsPage() {
-  const t = useT();
+  const {locale, t} = useI18n();
   const listing = useApiData(loadListing);
   const folders = listing.status === 'ready' ? listing.data.folders : [];
+  const plugins = listing.status === 'ready' ? listing.data.plugins : [];
   const [drawer, setDrawer] = useState<DrawerState>(CLOSED);
   const [newConnectionFolder, setNewConnectionFolder] = useState<string | null>(null);
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
@@ -138,7 +151,7 @@ function ManageConnectionsPage() {
     ];
   };
 
-  const {nameColumn, protocolColumn, targetColumn, viaColumn} = createConnectionColumns(t);
+  const {nameColumn, protocolColumn, targetColumn, viaColumn} = createConnectionColumns(t, plugins, locale);
   const columns: TableColumn<TreeRow>[] = [
     nameColumn,
     protocolColumn,
@@ -204,6 +217,7 @@ function ManageConnectionsPage() {
       <ConnectionDrawer
         state={drawer}
         folders={folders}
+        plugins={plugins}
         newConnectionFolder={newConnectionFolder}
         onClose={() => setDrawer(CLOSED)}
         onSaved={saved => {

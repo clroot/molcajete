@@ -17,6 +17,8 @@ export type ConnectionInfo = {
   rdpClient?: RdpClientChoice;
   /** Desktop sessions show the bottom key bar by default. */
   desktopKeyBar?: boolean;
+  /** External protocol plugin ID when handled by a plugin. */
+  pluginId?: string;
 };
 
 /**
@@ -66,6 +68,7 @@ export function useConnection(
               canSwitch: found.ironrdpSwitch ?? false,
             },
             desktopKeyBar: found.desktopKeyBar ?? false,
+            pluginId: found.pluginId,
           });
         }
         if (isCurrent) setIsLoaded(true);

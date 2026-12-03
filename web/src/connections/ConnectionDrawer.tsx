@@ -1,5 +1,5 @@
 import {useCallback} from 'react';
-import {api, type Connection, type Folder} from '../api';
+import {api, type Connection, type Folder, type PluginProtocol} from '../api';
 import {useT} from '../i18n';
 import {FormDrawer, FormDrawerLayout} from '../shell/FormDrawer';
 import AsyncContent from '../shell/AsyncContent';
@@ -11,6 +11,7 @@ import ConnectionFormView from './ConnectionFormView';
 type Props = {
   state: DrawerState;
   folders: Folder[];
+  plugins: readonly PluginProtocol[];
   /** Where a new connection goes by default; null for the top level. */
   newConnectionFolder: string | null;
   onClose: () => void;
@@ -18,7 +19,14 @@ type Props = {
 };
 
 /** Creates a connection, or edits one once it has loaded. */
-export default function ConnectionDrawer({state, folders, newConnectionFolder, onClose, onSaved}: Props) {
+export default function ConnectionDrawer({
+  state,
+  folders,
+  plugins,
+  newConnectionFolder,
+  onClose,
+  onSaved,
+}: Props) {
   const t = useT();
   return (
     <FormDrawer
@@ -31,12 +39,20 @@ export default function ConnectionDrawer({state, folders, newConnectionFolder, o
           isNew
           initial={emptyConnectionForm(newConnectionFolder)}
           folders={folders}
+          plugins={plugins}
           onClose={onClose}
           onSaved={onSaved}
         />
       )}
       {state.mode === 'edit' && (
-        <EditConnection key={state.id} id={state.id} folders={folders} onClose={onClose} onSaved={onSaved} />
+        <EditConnection
+          key={state.id}
+          id={state.id}
+          folders={folders}
+          plugins={plugins}
+          onClose={onClose}
+          onSaved={onSaved}
+        />
       )}
     </FormDrawer>
   );
@@ -45,11 +61,12 @@ export default function ConnectionDrawer({state, folders, newConnectionFolder, o
 type EditProps = {
   id: string;
   folders: Folder[];
+  plugins: readonly PluginProtocol[];
   onClose: () => void;
   onSaved: (connection: Connection) => void;
 };
 
-function EditConnection({id, folders, onClose, onSaved}: EditProps) {
+function EditConnection({id, folders, plugins, onClose, onSaved}: EditProps) {
   const t = useT();
   const fetchConnection = useCallback(() => api.connection(id), [id]);
   const connection = useApiData(fetchConnection);
@@ -68,8 +85,9 @@ function EditConnection({id, folders, onClose, onSaved}: EditProps) {
   return (
     <ConnectionFormView
       isNew={false}
-      initial={toConnectionForm(connection.data)}
+      initial={toConnectionForm(connection.data, plugins)}
       folders={folders}
+      plugins={plugins}
       onClose={onClose}
       onSaved={onSaved}
     />

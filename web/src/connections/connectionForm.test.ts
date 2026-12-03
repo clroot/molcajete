@@ -15,6 +15,8 @@ import {
   toConnectionForm,
 } from './connectionForm';
 import {requiredLabel} from './jumpHosts';
+import {getProtocols} from './protocols';
+import type {PluginProtocol} from '../api';
 
 const rdp = {
   id: 'office',
@@ -368,5 +370,72 @@ describe('tabs and badges', () => {
       recording: {...configured.recording, record: true},
     };
     expect(tabBadgeCounts(recorded).features).toBe(2); // enable-drive + recording
+  });
+
+  test('merges plugin protocols, resolves localized fields, and strips guacd/recording for plugins', () => {
+    const sunshinePlugin: PluginProtocol[] = [
+      {
+        pluginId: 'sunshine',
+        pluginName: 'Sunshine Plugin',
+        status: 'online',
+        id: 'sunshine',
+        label: 'Sunshine',
+        labels: {en: 'Sunshine', ko: '선샤인'},
+        fields: [
+          {
+            name: 'hostname',
+            label: 'Host',
+            labels: {en: 'Host', ko: '호스트'},
+            kind: 'text',
+            isRequired: true,
+          },
+          {name: 'fps', label: 'FPS', kind: 'number', defaultValue: '60', section: 'display'},
+          {name: 'client-key', label: 'Client Key', kind: 'password', isSecret: true},
+        ],
+        secretParameters: ['client-key', 'server-cert'],
+        capabilities: {recording: false, sharing: false, tickets: true},
+        setupActions: [{id: 'pair', label: 'Pair'}],
+        client: {entryPath: '/client/index.html', iframeAllow: ['fullscreen', 'gamepad']},
+      },
+    ];
+
+    const koProtocols = getProtocols(undefined, sunshinePlugin, 'ko');
+    const koSunshine = koProtocols.find(p => p.value === 'sunshine')!;
+    expect(koSunshine.label).toBe('선샤인');
+    expect(koSunshine.fields[0].label).toBe('호스트');
+    expect(koSunshine.fields.some(f => f.name === 'read-only')).toBe(true);
+
+    const fresh = changeProtocol(
+      {...emptyConnectionForm(), name: 'Gaming'},
+      'sunshine',
+      true,
+      sunshinePlugin,
+    );
+    expect(fresh.fields.fps).toBe('60');
+
+    const loaded = toConnectionForm(
+      {
+        id: 'gaming',
+        name: 'Gaming',
+        protocol: 'sunshine',
+        guacdHost: 'stale-guacd',
+        guacdPort: 4822,
+        parameters: {hostname: '10.0.0.9', fps: '120', custom: 'x'},
+        storedSecrets: ['client-key', 'server-cert'],
+        attributes: {'record-sessions': 'true', 'desktop-key-bar': 'true'},
+      },
+      sunshinePlugin,
+    );
+    expect(loaded.fields).toEqual({hostname: '10.0.0.9', fps: '120'});
+    expect(loaded.extras.map(e => e.name)).toEqual(['custom']);
+    expect(otherStoredSecrets(loaded, sunshinePlugin)).toEqual(['server-cert']);
+
+    const out = toConnection(loaded, undefined, sunshinePlugin);
+    expect(out.ok).toBe(true);
+    if (out.ok) {
+      expect(out.connection.guacdHost).toBeNull();
+      expect(out.connection.guacdPort).toBeNull();
+      expect(out.connection.attributes).toEqual({});
+    }
   });
 });

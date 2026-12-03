@@ -250,4 +250,8 @@ export const koSession = {
   'session.sharing.duration8h': '8시간',
   'session.sharing.duration24h': '24시간',
   'session.sharing.durationMinutes': '{minutes}분',
+
+  'session.plugin.startFailedTitle': '플러그인 세션을 시작할 수 없습니다',
+  'session.plugin.menuDescription':
+    '이 세션은 외부 프로토콜 플러그인으로 실행되고 있습니다. 녹화 및 세션 공유는 플러그인이 지원하는 경우에만 제공됩니다.',
 } as const satisfies Record<keyof typeof enSession, string>;

@@ -1,10 +1,10 @@
 // The connection form's state and its conversion from/to the API shape.
 // Kept free of React so the rules can be tested directly.
-import {ATTRIBUTES, type Connection} from '../api';
+import {ATTRIBUTES, type Connection, type PluginProtocol} from '../api';
 import {translate, type TranslateFn} from '../i18n';
 import {isTerminal} from '../session/terminal';
 import {protocolInfo} from './protocols';
-import {JUMP_HOST_PARAMETERS} from './jumpHosts';
+import {JUMP_HOST_FIELDS, JUMP_HOST_PARAMETERS} from './jumpHosts';
 import {fileTransferFields, fileTransferSwitch} from './fileTransfer';
 
 export type ConnectionTab = 'connection' | 'display' | 'features' | 'advanced';
@@ -69,12 +69,14 @@ export function keepSecret(form: ConnectionForm, name: string): ConnectionForm {
 }
 
 /** Stored credentials without a field of their own, such as `sftp-password`. */
-export function otherStoredSecrets(form: ConnectionForm): string[] {
+export function otherStoredSecrets(form: ConnectionForm, plugins: readonly PluginProtocol[] = []): string[] {
+  const proto = protocolInfo(form.protocol, translate, plugins);
   const known = new Set([
-    ...protocolInfo(form.protocol).fields.map(f => f.name),
+    ...proto.fields.map(f => f.name),
     ...fileTransferFields(form.protocol).map(f => f.name),
   ]);
-  return form.storedSecrets.filter(name => !known.has(name) && !JUMP_HOST_PARAMETERS.has(name));
+  const ignored = proto.pluginId ? new Set<string>() : JUMP_HOST_PARAMETERS;
+  return form.storedSecrets.filter(name => !known.has(name) && !ignored.has(name));
 }
 
 /** Whether and how sessions are recorded (connection attributes, not guacd parameters). */
@@ -154,10 +156,15 @@ let nextExtraKey = 1;
 export const extraParameter = (name = '', value = ''): ExtraParameter => ({key: nextExtraKey++, name, value});
 
 /** Splits parameters into the protocol's own fields (with jump host and file transfer fields) and free extras. */
-function splitParameters(protocol: string, parameters: Record<string, string>) {
+function splitParameters(
+  protocol: string,
+  parameters: Record<string, string>,
+  plugins: readonly PluginProtocol[] = [],
+) {
+  const proto = protocolInfo(protocol, translate, plugins);
   const known = new Set([
-    ...protocolInfo(protocol).fields.map(f => f.name),
-    ...JUMP_HOST_PARAMETERS,
+    ...proto.fields.map(f => f.name),
+    ...(proto.pluginId ? [] : JUMP_HOST_FIELDS.map(f => f.name)),
     ...fileTransferFields(protocol).map(f => f.name),
   ]);
   const fields: Record<string, string> = {};
@@ -200,7 +207,7 @@ export function emptyConnectionForm(parentId: string | null = null): ConnectionF
   };
 }
 
-export function toConnectionForm(c: Connection): ConnectionForm {
+export function toConnectionForm(c: Connection, plugins: readonly PluginProtocol[] = []): ConnectionForm {
   return {
     id: c.id,
     name: c.name,
@@ -209,7 +216,7 @@ export function toConnectionForm(c: Connection): ConnectionForm {
     guacdPort: c.guacdPort == null ? '' : String(c.guacdPort),
     guacdHandshakeTimeout: c.guacdHandshakeTimeout == null ? '' : String(c.guacdHandshakeTimeout),
     parentId: c.parentId ?? '',
-    ...splitParameters(c.protocol, c.parameters),
+    ...splitParameters(c.protocol, c.parameters, plugins),
     recording: toRecordingChoices(c.attributes),
     rdpClient: toRdpClientChoices(c.attributes),
     desktopKeyBar: c.attributes?.[ATTRIBUTES.desktopKeyBar] === 'true',
@@ -224,10 +231,15 @@ export function toConnectionForm(c: Connection): ConnectionForm {
  * move into that field. A new connection also gets the protocol's
  * defaults for fields that have no value.
  */
-export function changeProtocol(form: ConnectionForm, protocol: string, isNew = false): ConnectionForm {
-  const changed = {...form, protocol, ...splitParameters(protocol, joinParameters(form))};
+export function changeProtocol(
+  form: ConnectionForm,
+  protocol: string,
+  isNew = false,
+  plugins: readonly PluginProtocol[] = [],
+): ConnectionForm {
+  const changed = {...form, protocol, ...splitParameters(protocol, joinParameters(form), plugins)};
   if (isNew) {
-    for (const field of protocolInfo(protocol).fields) {
+    for (const field of protocolInfo(protocol, translate, plugins).fields) {
       if (field.defaultValue !== undefined && !changed.fields[field.name]) {
         changed.fields[field.name] = field.defaultValue;
       }
@@ -267,35 +279,45 @@ export function countJumpHops(raw: string | undefined): number {
 }
 
 /** Number of enabled RDP visual effects on the form. */
-export function countVisualEffects(form: ConnectionForm): number {
-  return protocolInfo(form.protocol)
+export function countVisualEffects(form: ConnectionForm, plugins: readonly PluginProtocol[] = []): number {
+  return protocolInfo(form.protocol, translate, plugins)
     .fields.filter(field => field.section === 'visual-effects')
     .filter(field => form.fields[field.name] === 'true').length;
 }
 
 /** Non-default setting counts shown as badges on secondary tabs. */
-export function tabBadgeCounts(form: ConnectionForm): TabBadgeCounts {
+export function tabBadgeCounts(
+  form: ConnectionForm,
+  plugins: readonly PluginProtocol[] = [],
+): TabBadgeCounts {
+  const proto = protocolInfo(form.protocol, translate, plugins);
+  const isPlugin = Boolean(proto.pluginId);
   const ft = fileTransferSwitch(form.protocol);
+  const pluginDisplayCount = isPlugin
+    ? proto.fields.filter(f => f.section === 'display' && Boolean(form.fields[f.name])).length
+    : 0;
   const display =
-    countVisualEffects(form) +
+    countVisualEffects(form, plugins) +
+    pluginDisplayCount +
     (form.protocol === 'rdp' && Boolean(form.fields['dpi']) ? 1 : 0) +
     (form.protocol === 'rdp' && Boolean(form.fields['server-layout']) ? 1 : 0) +
     ((form.protocol === 'ssh' || form.protocol === 'telnet') && Boolean(form.fields['font-size']) ? 1 : 0) +
-    (!isTerminal(form.protocol) && form.desktopKeyBar ? 1 : 0) +
+    (!isTerminal(form.protocol) && !isPlugin && form.desktopKeyBar ? 1 : 0) +
     (form.fields['read-only'] === 'true' ? 1 : 0) +
     (form.fields['disable-copy'] === 'true' ? 1 : 0) +
     (form.fields['disable-paste'] === 'true' ? 1 : 0);
 
+  const canRecord = !isPlugin || Boolean(proto.capabilities?.recording);
   const features =
     (ft && form.fields[ft] === 'true' ? 1 : 0) +
-    (form.recording.record || form.recording.onDemand ? 1 : 0) +
+    (canRecord && (form.recording.record || form.recording.onDemand) ? 1 : 0) +
     (offersIronRdp(form) && (form.rdpClient.client === 'ironrdp' || form.rdpClient.canSwitch) ? 1 : 0);
 
   const advanced =
-    (countJumpHops(form.fields['jump-hosts']) > 0 ? 1 : 0) +
-    (form.guacdHost.trim() !== '' ? 1 : 0) +
-    (form.guacdHandshakeTimeout.trim() !== '' ? 1 : 0) +
-    otherStoredSecrets(form).length +
+    (!isPlugin && countJumpHops(form.fields['jump-hosts']) > 0 ? 1 : 0) +
+    (!isPlugin && form.guacdHost.trim() !== '' ? 1 : 0) +
+    (!isPlugin && form.guacdHandshakeTimeout.trim() !== '' ? 1 : 0) +
+    otherStoredSecrets(form, plugins).length +
     form.extras.filter(e => e.name.trim() !== '' || e.value !== '').length;
 
   return {display, features, advanced};
@@ -303,22 +325,29 @@ export function tabBadgeCounts(form: ConnectionForm): TabBadgeCounts {
 
 export type FormResult = {ok: true; connection: Connection} | {ok: false; reason: string; tab: ConnectionTab};
 
-export function toConnection(form: ConnectionForm, t: TranslateFn = translate): FormResult {
+export function toConnection(
+  form: ConnectionForm,
+  t: TranslateFn = translate,
+  plugins: readonly PluginProtocol[] = [],
+): FormResult {
   if (!form.name.trim()) {
     return {ok: false, reason: t('connections.form.validation.missingName'), tab: 'connection'};
   }
-  if (!isGuacdPortValid(form)) {
+  const proto = protocolInfo(form.protocol, t, plugins);
+  const isPlugin = Boolean(proto.pluginId);
+  if (!isPlugin && !isGuacdPortValid(form)) {
     return {ok: false, reason: t('connections.form.validation.invalidPort'), tab: 'advanced'};
   }
-  if (!isHandshakeTimeoutValid(form)) {
+  if (!isPlugin && !isHandshakeTimeoutValid(form)) {
     return {ok: false, reason: t('connections.form.validation.invalidTimeout'), tab: 'advanced'};
   }
-  const guacdHost = form.guacdHost.trim();
-  const guacdPort = form.guacdPort.trim();
+  const guacdHost = isPlugin ? '' : form.guacdHost.trim();
+  const guacdPort = isPlugin ? '' : form.guacdPort.trim();
   const parameters = joinParameters(form);
   // A value typed after clearing replaces the stored one anyway.
   const clearSecrets = form.clearedSecrets.filter(name => !(name in parameters));
-  const handshakeTimeout = form.guacdHandshakeTimeout.trim();
+  const handshakeTimeout = isPlugin ? '' : form.guacdHandshakeTimeout.trim();
+  const canRecord = !isPlugin || Boolean(proto.capabilities?.recording);
   return {
     ok: true,
     connection: {
@@ -332,9 +361,11 @@ export function toConnection(form: ConnectionForm, t: TranslateFn = translate): 
       ...(clearSecrets.length > 0 ? {clearSecrets} : {}),
       ...(form.parentId ? {parentId: form.parentId} : {}),
       attributes: {
-        ...toAttributes(form.recording),
+        ...(canRecord ? toAttributes(form.recording) : {}),
         ...rdpClientAttributes(form),
-        ...(!isTerminal(form.protocol) && form.desktopKeyBar ? {[ATTRIBUTES.desktopKeyBar]: 'true'} : {}),
+        ...(!isTerminal(form.protocol) && !isPlugin && form.desktopKeyBar
+          ? {[ATTRIBUTES.desktopKeyBar]: 'true'}
+          : {}),
       },
     },
   };

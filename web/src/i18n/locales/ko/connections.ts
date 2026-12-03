@@ -244,4 +244,8 @@ export const koConnections = {
   'connections.protocols.k8s.pod': '파드',
   'connections.protocols.k8s.container': '컨테이너',
   'connections.protocols.k8s.useSsl': 'TLS 사용',
+
+  'connections.pluginActions.waiting': '원격 호스트의 응답을 기다리는 중…',
+  'connections.pluginActions.completed': '작업을 완료했습니다.',
+  'connections.pluginActions.failed': '작업에 실패했습니다.',
 } as const satisfies Record<keyof typeof enConnections, string>;

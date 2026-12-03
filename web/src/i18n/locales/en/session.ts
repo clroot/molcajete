@@ -250,4 +250,8 @@ export const enSession = {
   'session.sharing.duration8h': '8 hours',
   'session.sharing.duration24h': '24 hours',
   'session.sharing.durationMinutes': '{minutes} minutes',
+
+  'session.plugin.startFailedTitle': 'The plugin session could not start',
+  'session.plugin.menuDescription':
+    'This session runs inside an external protocol plugin. Recording and session sharing are managed by the plugin when supported.',
 } as const;

@@ -101,6 +101,82 @@ export type ConnectionSummary = {
   ironrdpSwitch?: boolean;
   /** Desktop sessions show the bottom key bar by default; older gateways leave it out. */
   desktopKeyBar?: boolean;
+  /** External protocol plugin ID when `protocol` comes from a plugin. */
+  pluginId?: string;
+};
+
+export type PluginFieldOption = {
+  value: string;
+  label: string;
+  labels?: Record<string, string>;
+};
+
+export type PluginField = {
+  name: string;
+  label: string;
+  labels?: Record<string, string>;
+  kind: 'text' | 'password' | 'number' | 'multiline' | 'switch' | 'select';
+  description?: string;
+  descriptions?: Record<string, string>;
+  placeholder?: string;
+  isRequired?: boolean;
+  isSecret?: boolean;
+  options?: PluginFieldOption[];
+  onValue?: string;
+  defaultValue?: string;
+  section?: 'security' | 'display' | 'visual-effects' | 'input';
+};
+
+export type PluginSetupAction = {
+  id: string;
+  label: string;
+  labels?: Record<string, string>;
+  description?: string;
+  descriptions?: Record<string, string>;
+};
+
+export type PluginCapabilities = {
+  recording: boolean;
+  sharing: boolean;
+  tickets: boolean;
+};
+
+export type PluginClientConfig = {
+  entryPath: string;
+  iframeAllow: string[];
+};
+
+export type PluginProtocol = {
+  pluginId: string;
+  pluginName: string;
+  status: string;
+  id: string;
+  label: string;
+  labels?: Record<string, string>;
+  fields: PluginField[];
+  secretParameters?: string[];
+  capabilities: PluginCapabilities;
+  setupActions?: PluginSetupAction[];
+  client: PluginClientConfig;
+};
+
+export type PluginActionResult = {
+  status: 'completed' | 'pending' | 'failed';
+  message?: string;
+  code?: string;
+  continuation?: string;
+  pollIntervalMs?: number;
+  setParameters?: Record<string, string>;
+  fieldOptions?: Record<string, PluginFieldOption[]>;
+};
+
+export type PluginSession = {
+  sessionId: string;
+  pluginId: string;
+  iframeUrl: string;
+  iframeAllow: string[];
+  sessionToken: string;
+  heartbeatIntervalMs: number;
 };
 
 /** A one-time credential for IronRDP's client (`POST /api/connections/{id}/ironrdp`). */
@@ -214,6 +290,7 @@ export type TicketInfo = {
   disableCopy: boolean;
   disablePaste: boolean;
   desktopKeyBar?: boolean;
+  pluginId?: string;
   expiresAt: number;
 };
 
@@ -391,6 +468,23 @@ export async function request<T>(method: string, path: string, body?: unknown): 
 
 const id = (value: string) => encodeURIComponent(value);
 
+async function pluginSessionRequest(
+  method: 'POST' | 'DELETE',
+  path: string,
+  token?: string,
+  keepalive = false,
+): Promise<void> {
+  const response = await fetch(`api/${path}`, {
+    method,
+    credentials: 'same-origin',
+    keepalive,
+    headers: token ? {'X-Molcajete-Plugin-Session': token} : undefined,
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, translate('api.requestFailed', {status: response.status}));
+  }
+}
+
 // The configuration does not change while the page is open.
 let providers: Promise<AuthProviders> | null = null;
 function authProviders(): Promise<AuthProviders> {
@@ -451,6 +545,26 @@ export const api = {
     request<void>('PUT', `connections/${id(connectionId)}/parent`, {parentId}),
   ironrdpGrant: (connectionId: string) =>
     request<IronRdpGrant>('POST', `connections/${id(connectionId)}/ironrdp`),
+  protocols: () => request<PluginProtocol[]>('GET', 'protocols'),
+  createPluginSession: (connectionId: string) =>
+    request<PluginSession>('POST', `connections/${id(connectionId)}/plugin-session`, {}),
+  createTicketPluginSession: (ticket: string) =>
+    request<PluginSession>('POST', `tickets/${id(ticket)}/plugin-session`, {}),
+  heartbeatPluginSession: (sessionId: string, token?: string) =>
+    pluginSessionRequest('POST', `plugin-sessions/${id(sessionId)}/heartbeat`, token),
+  endPluginSession: (sessionId: string, token?: string, keepalive = false) =>
+    pluginSessionRequest('DELETE', `plugin-sessions/${id(sessionId)}`, token, keepalive),
+  runPluginAction: (
+    pluginId: string,
+    actionId: string,
+    body: {
+      connectionId?: string;
+      protocol: string;
+      parameters: Record<string, string>;
+      input?: unknown;
+      continuation?: string;
+    },
+  ) => request<PluginActionResult>('POST', `plugins/${id(pluginId)}/actions/${id(actionId)}`, body),
   connectionAccess: (connectionId: string) =>
     request<Access>('GET', `connections/${id(connectionId)}/access`),
   setConnectionAccess: (connectionId: string, access: Access) =>

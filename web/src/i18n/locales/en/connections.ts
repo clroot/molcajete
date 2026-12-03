@@ -245,4 +245,8 @@ export const enConnections = {
   'connections.protocols.k8s.pod': 'Pod',
   'connections.protocols.k8s.container': 'Container',
   'connections.protocols.k8s.useSsl': 'Use TLS',
+
+  'connections.pluginActions.waiting': 'Waiting for the remote host…',
+  'connections.pluginActions.completed': 'Action completed.',
+  'connections.pluginActions.failed': 'Action failed.',
 } as const;
