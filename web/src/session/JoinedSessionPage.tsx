@@ -6,6 +6,7 @@ import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
 import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Selector} from '@astryxdesign/core/Selector';
+import {Switch} from '@astryxdesign/core/Switch';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {Button} from '@astryxdesign/core/Button';
 import {Kbd} from '@astryxdesign/core/Kbd';
@@ -20,6 +21,7 @@ import {useSessionEvents} from './useSessionEvents';
 import {useSessionSurface} from './useSessionSurface';
 import {useMolcajeteClient} from './useMolcajeteClient';
 import {useMenuShortcut} from './useMenuShortcut';
+import {useClipboardSync} from './useClipboardSync';
 import StatusOverlay from './StatusOverlay';
 import SessionMenuButton from './SessionMenuButton';
 import {FullScreenVideoSwitch, type ScaleMode} from './SessionMenu';
@@ -140,6 +142,7 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
   const joined = useJoined({kind, id});
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [scaleMode, setScaleMode] = useState<ScaleMode>('fit');
+  const [clipboardSync, setClipboardSync] = useState(true);
 
   const onEvent = useCallback(
     (event: SessionEvent) => {
@@ -188,6 +191,24 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
   useMenuShortcut(toggleMenu);
 
   const isConnected = session.status.kind === 'connected';
+  const canControl = joined !== null && !joined.readOnly;
+  const sendClipboardRef = useRef((_text: string) => {});
+  const onAutoSendClipboard = useCallback((text: string) => sendClipboardRef.current(text), []);
+  const {readAccess, requestReadAccess, noteManualSend} = useClipboardSync({
+    displayRef,
+    enabled: clipboardSync,
+    isConnected,
+    canCopy: false,
+    canPaste: canControl,
+    isTerminal: false,
+    onSend: onAutoSendClipboard,
+  });
+  useEffect(() => {
+    sendClipboardRef.current = text => {
+      dispatch({type: 'clipboard', detail: text});
+      client()?.send_clipboard(text);
+    };
+  });
   const isRecorded = useIsRecorded({kind, id}, isConnected);
   useRecordingNotice(isRecorded);
   // The owner leaving closes the tunnel normally.
@@ -201,7 +222,6 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
       : session.status;
   const fallbackName = t('session.joined.fallbackName');
   const connectionName = joined?.connectionName ?? fallbackName;
-  const canControl = joined !== null && !joined.readOnly;
   const subtitle = joined
     ? joined.readOnly
       ? t('session.joined.subtitleWatching', {owner: joined.owner})
@@ -251,17 +271,51 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
             <LayoutContent>
               <VStack gap={5}>
                 {canControl && (
-                  <TextArea
-                    label={t('session.menu.clipboard')}
-                    description={t('session.joined.clipboardDescription')}
-                    value={session.clipboard}
-                    onChange={text => {
-                      dispatch({type: 'clipboard', detail: text});
-                      client()?.send_clipboard(text);
-                    }}
-                    rows={5}
-                    hasSpellCheck={false}
-                  />
+                  <VStack gap={4}>
+                    <Switch
+                      label={t('session.menu.clipboardSync')}
+                      description={t('session.menu.clipboardSyncPasteOnly')}
+                      value={clipboardSync}
+                      onChange={enabled => {
+                        setClipboardSync(enabled);
+                        if (enabled) requestReadAccess();
+                      }}
+                    />
+                    {clipboardSync && readAccess === 'prompt' && (
+                      <VStack gap={2}>
+                        <Text type="supporting" color="secondary">
+                          {t('session.menu.clipboardPermissionPrompt')}
+                        </Text>
+                        <Button
+                          label={t('session.menu.clipboardAllow')}
+                          variant="secondary"
+                          onClick={requestReadAccess}
+                        />
+                      </VStack>
+                    )}
+                    {clipboardSync && readAccess === 'denied' && (
+                      <Text type="supporting" color="secondary">
+                        {t('session.menu.clipboardPermissionDenied')}
+                      </Text>
+                    )}
+                    {clipboardSync && readAccess === 'unsupported' && (
+                      <Text type="supporting" color="secondary">
+                        {t('session.menu.clipboardAutoPasteUnsupported')}
+                      </Text>
+                    )}
+                    <TextArea
+                      label={t('session.menu.clipboard')}
+                      description={t('session.joined.clipboardDescription')}
+                      value={session.clipboard}
+                      onChange={text => {
+                        noteManualSend();
+                        dispatch({type: 'clipboard', detail: text});
+                        client()?.send_clipboard(text);
+                      }}
+                      rows={5}
+                      hasSpellCheck={false}
+                    />
+                  </VStack>
                 )}
                 <Selector
                   label={t('session.menu.fit')}

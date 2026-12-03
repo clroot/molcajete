@@ -15,6 +15,7 @@ import {useT} from '../i18n';
 import {formatParts} from '../i18n/formatParts';
 import {automaticScaleLabel, scaleOptionsWith} from './displayScale';
 import {TEXT_SIZE, clampTextSize, type RemoteScale} from './displaySettings';
+import type {ClipboardReadAccess} from './clipboardSync';
 import {terminalKeys} from './terminal';
 import type {Restrictions} from './useConnection';
 
@@ -43,6 +44,10 @@ type Props = {
   restrictions: Restrictions;
   clipboard: string;
   onClipboardChange: (text: string) => void;
+  clipboardSync: boolean;
+  onClipboardSyncChange: (enabled: boolean) => void;
+  clipboardReadAccess: ClipboardReadAccess;
+  onRequestClipboardRead: () => void;
   scaleMode: ScaleMode;
   onScaleModeChange: (mode: ScaleMode) => void;
   /** `null` for protocols whose remote display the menu cannot change. */
@@ -76,10 +81,21 @@ type Props = {
 };
 
 /**
- * The clipboard text and, in terminals, the copy and paste shortcuts, as far
- * as the connection allows them.
+ * Automatic clipboard sync toggle, browser permission status, manual
+ * clipboard fallback, and terminal copy/paste shortcuts.
  */
-function Clipboard({restrictions, isTerminal, hasKeyboard, keyBar, clipboard, onClipboardChange}: Props) {
+function Clipboard({
+  restrictions,
+  isTerminal,
+  hasKeyboard,
+  keyBar,
+  clipboard,
+  onClipboardChange,
+  clipboardSync,
+  onClipboardSyncChange,
+  clipboardReadAccess,
+  onRequestClipboardRead,
+}: Props) {
   const t = useT();
   const canCopy = !restrictions.disableCopy;
   // A read-only connection takes nothing from the browser, the clipboard
@@ -88,8 +104,42 @@ function Clipboard({restrictions, isTerminal, hasKeyboard, keyBar, clipboard, on
   if (!canCopy && !canPaste) {
     return <Text color="secondary">{t('session.menu.clipboardDisabled')}</Text>;
   }
+  const syncDescription =
+    canCopy && canPaste
+      ? t('session.menu.clipboardSyncBoth')
+      : canCopy
+        ? t('session.menu.clipboardSyncCopyOnly')
+        : t('session.menu.clipboardSyncPasteOnly');
   return (
-    <>
+    <VStack gap={4}>
+      <Switch
+        label={t('session.menu.clipboardSync')}
+        description={syncDescription}
+        value={clipboardSync}
+        onChange={onClipboardSyncChange}
+      />
+      {clipboardSync && canPaste && clipboardReadAccess === 'prompt' && (
+        <VStack gap={2}>
+          <Text type="supporting" color="secondary">
+            {t('session.menu.clipboardPermissionPrompt')}
+          </Text>
+          <Button
+            label={t('session.menu.clipboardAllow')}
+            variant="secondary"
+            onClick={onRequestClipboardRead}
+          />
+        </VStack>
+      )}
+      {clipboardSync && canPaste && clipboardReadAccess === 'denied' && (
+        <Text type="supporting" color="secondary">
+          {t('session.menu.clipboardPermissionDenied')}
+        </Text>
+      )}
+      {clipboardSync && canPaste && clipboardReadAccess === 'unsupported' && !isTerminal && (
+        <Text type="supporting" color="secondary">
+          {t('session.menu.clipboardAutoPasteUnsupported')}
+        </Text>
+      )}
       <TextArea
         label={t('session.menu.clipboard')}
         description={
@@ -132,7 +182,7 @@ function Clipboard({restrictions, isTerminal, hasKeyboard, keyBar, clipboard, on
           )}
         </VStack>
       )}
-    </>
+    </VStack>
   );
 }
 

@@ -51,6 +51,18 @@ export const enSession = {
   'session.menu.files': 'Files',
   'session.menu.clipboard': 'Clipboard',
   'session.menu.clipboardDisabled': 'Copying and pasting are turned off for this connection.',
+  'session.menu.clipboardSync': 'Sync clipboard automatically',
+  'session.menu.clipboardSyncBoth': 'Copies between this device and the remote session automatically.',
+  'session.menu.clipboardSyncCopyOnly': 'Copies from the remote session to this device automatically.',
+  'session.menu.clipboardSyncPasteOnly':
+    'Sends text copied on this device to the remote session automatically.',
+  'session.menu.clipboardAllow': 'Allow clipboard access',
+  'session.menu.clipboardPermissionPrompt':
+    'Allow clipboard access so text you copy on this device reaches the remote session automatically.',
+  'session.menu.clipboardPermissionDenied':
+    'Clipboard access is blocked in your browser settings. Use the field below to send text manually.',
+  'session.menu.clipboardAutoPasteUnsupported':
+    'This browser does not allow background clipboard reads. Use the field below to send text.',
   'session.menu.clipboardBoth':
     'Text here is sent to the remote clipboard; copies on the remote side show up here.',
   'session.menu.clipboardCopyOnly':
@@ -113,6 +125,7 @@ export const enSession = {
     'The browser did not allow copying the selection. Press {key} to copy it.',
   'session.copy.blocked': 'The browser did not allow copying the selection.',
   'session.copy.offerCopy': 'The browser did not copy the selection by itself.',
+  'session.copy.offerCopyDesktop': 'Remote clipboard text could not be copied automatically.',
   'session.copy.button': 'Copy',
 
   'session.badges.linkOpenHint': '{key} + click to open in a new tab',

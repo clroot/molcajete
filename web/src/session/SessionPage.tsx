@@ -45,6 +45,7 @@ import RecordingSection from './RecordingSection';
 import {newPageId, useSharedSession, type Participant} from './sharing';
 import {unlockAudio} from './audio';
 import {hasLinks, isTerminal} from './terminal';
+import {useClipboardSync, useClipboardSyncPreference} from './useClipboardSync';
 import {useCopyFeedback} from './useCopyFeedback';
 import {transferStatus, useFiles} from './files';
 import FilesDrawer from './FilesDrawer';
@@ -107,9 +108,11 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
     display: connectionDisplay,
     restrictions,
     desktopKeyBar = false,
+    isLoaded,
   } = useConnection(connectionId, ticket?.connection ?? connection);
   const ticketId = ticket?.ticket;
   const [remoteComposition, setRemoteComposition] = useRemoteComposition(connectionId);
+  const [clipboardSyncEnabled, setClipboardSyncEnabled] = useClipboardSyncPreference(connectionId);
   const displayChoices = useDisplayChoices(connectionId);
   const display = effectiveDisplay(displayChoices.choices, connectionDisplay);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -122,7 +125,31 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
   const terminal = isTerminal(protocol);
   // A device used by finger: no shortcuts, and the key bar unless this browser chose otherwise.
   const isCoarsePointer = useMediaQuery('(pointer: coarse)');
-  const onCopyEvent = useCopyFeedback(terminal, !isCoarsePointer);
+  const canCopy = isLoaded && !restrictions.disableCopy;
+  const canPaste = isLoaded && !restrictions.disablePaste && !restrictions.readOnly;
+  const noteLocalWrittenRef = useRef((_text: string) => {});
+  const onManualCopy = useCallback((text: string) => noteLocalWrittenRef.current(text), []);
+  const {onRemoteWrite, onCopyShortcut} = useCopyFeedback(terminal, !isCoarsePointer, onManualCopy);
+  const sendClipboardRef = useRef((_text: string) => {});
+  const onAutoSendClipboard = useCallback((text: string) => sendClipboardRef.current(text), []);
+  const {readAccess, handleRemoteClipboard, requestReadAccess, noteLocalWritten, noteManualSend} =
+    useClipboardSync({
+      displayRef,
+      enabled: clipboardSyncEnabled,
+      isConnected: session.status.kind === 'connected',
+      canCopy,
+      canPaste,
+      isTerminal: terminal,
+      onSend: onAutoSendClipboard,
+      onRemoteWrite,
+    });
+  useEffect(() => {
+    noteLocalWrittenRef.current = noteLocalWritten;
+  }, [noteLocalWritten]);
+  const latestClipboardRef = useRef(session.clipboard);
+  useEffect(() => {
+    latestClipboardRef.current = session.clipboard;
+  }, [session.clipboard]);
   const [keyBarChoice, setKeyBarChoice] = useState(() =>
     readPreference<boolean | null>('terminalKeys', null),
   );
@@ -160,10 +187,14 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
         });
       }
       // Copies on the remote side land in the local clipboard as well.
-      onCopyEvent(event);
+      if (event.type === 'clipboard') handleRemoteClipboard(event.detail);
+      else if (event.type === 'copy') {
+        if (event.detail.ok) noteLocalWritten(latestClipboardRef.current);
+        onCopyShortcut(event.detail.ok);
+      }
       if (event.type === 'zoom') onZoom.current(event.detail.delta);
     },
-    [dispatch, dispatchFiles, onCopyEvent, showToast],
+    [dispatch, dispatchFiles, handleRemoteClipboard, noteLocalWritten, onCopyShortcut, showToast],
   );
   const onStartFailed = useCallback(
     (detail: string) =>
@@ -203,6 +234,12 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
     canReport: ticketId === undefined,
     onEvent,
     onStartFailed,
+  });
+  useEffect(() => {
+    sendClipboardRef.current = text => {
+      dispatch({type: 'clipboard', detail: text});
+      client()?.send_clipboard(text);
+    };
   });
 
   // `mode` is set once the client exists.
@@ -325,7 +362,6 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
     if (!keyboardOpen) client()?.focus();
   };
 
-  const canPaste = !restrictions.disablePaste && !restrictions.readOnly;
   const paste = async () => {
     let text = '';
     try {
@@ -442,9 +478,17 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
         restrictions={restrictions}
         clipboard={session.clipboard}
         onClipboardChange={text => {
+          noteManualSend();
           dispatch({type: 'clipboard', detail: text});
           client()?.send_clipboard(text);
         }}
+        clipboardSync={clipboardSyncEnabled}
+        onClipboardSyncChange={enabled => {
+          setClipboardSyncEnabled(enabled);
+          if (enabled) requestReadAccess();
+        }}
+        clipboardReadAccess={readAccess}
+        onRequestClipboardRead={requestReadAccess}
         scaleMode={scaleMode}
         onScaleModeChange={mode => {
           setScaleMode(mode);
