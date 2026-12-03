@@ -40,14 +40,14 @@ Connection managers and administrators configure connections under *Connections*
 - **Id**: `1–64` characters (`[A-Za-z0-9._-]`), used in `#/connect/<id>`, recording names, and metrics; immutable after creation.
 - **Name** and **Folder**: display name and folder placement.
 - **Protocol**: `vnc`, `rdp`, `ssh`, `telnet`, or `kubernetes` (`molcajeted` serves `vnc`, `rdp`, `ssh`; `telnet` and `kubernetes` require stock `guacd`).
-- **Parameters**: protocol settings sent to the daemon in `connect` (host, port, credentials, RDP security/layout/resize/DPI, SSH private key/font size, Kubernetes namespace/pod/container, plus arbitrary Guacamole key/value pairs under *Advanced*). Empty values are omitted.
+- **Parameters**: protocol settings sent to the daemon in `connect` (host, port, credentials, RDP security/layout/resize/DPI, SSH private key/font size, Kubernetes namespace/pod/container, plus arbitrary Guacamole key/value pairs under *Network & advanced*). Empty values are omitted.
 - **RDP visual effects**: toggles for `enable-wallpaper`, `enable-theming`, `enable-font-smoothing`, `enable-full-window-drag`, `enable-desktop-composition`, and `enable-menu-animations`. Each enabled switch stores `"true"` (unselected stores nothing; server Group Policy can still override).
 - **Clipboard and input**:
   - *Read-only* (`read-only`): blocks keyboard, pointer, touch, and client clipboard input (implies `disable-paste`).
   - *Block copying from the remote side* (`disable-copy`) and *Block pasting into the remote side* (`disable-paste`): enforced by the daemon and reflected in the session menu.
-  - **RDP clipboard line endings** (`normalize-clipboard`, under *Advanced*): `molcajeted` defaults to `windows` (CRLF toward Windows, LF toward the browser); `unix` keeps LF both ways; `preserve` (stock `guacd`'s default) passes text verbatim.
+  - **RDP clipboard line endings** (`normalize-clipboard`, under *Network & advanced*): `molcajeted` defaults to `windows` (CRLF toward Windows, LF toward the browser); `unix` keeps LF both ways; `preserve` (stock `guacd`'s default) passes text verbatim.
   - **Desktop key bar** (`desktop-key-bar`): for VNC/RDP, shows the bottom modifier and navigation bar (`Cmd`, `Ctrl`, `Alt`, `Shift`, `Esc`, `Tab`, arrows, `Home`, `End`, `PgUp`, `PgDn`, `Del`) by default when enabled.
-- **Daemon override** (*Advanced → guacd host / port* and *Handshake timeout*): routes an individual connection to a specific `molcajeted` or stock `guacd` host/port with a custom handshake wait (`1–3600` s) instead of the gateway defaults.
+- **Daemon override** (*Network & advanced → Daemon override* and *Handshake timeout*): routes an individual connection to a specific `molcajeted` or stock `guacd` host/port with a custom handshake wait (`1–3600` s) instead of the gateway defaults.
 
 Deleting a connection removes it from the list immediately; already-open tunnels continue until closed, and existing recordings are preserved.
 
@@ -67,7 +67,7 @@ Any protocol (`vnc`, `rdp`, `ssh`) served by `molcajeted` can connect through 1 
 
 - **`jump-hosts`**: comma- or newline-separated hops (`user@host`, `user@host:port`, or `[ipv6]:port`; default port `22`), up to 4.
 - **Shared credentials**: `jump-host-username`, `jump-host-password`, `jump-host-private-key`, `jump-host-passphrase`, and `jump-host-host-key` (known_hosts line, public key, or `SHA256:...` fingerprint; blank accepts any key).
-- **Per-hop overrides**: set `jump-host-<n>-password`, `jump-host-<n>-private-key`, `jump-host-<n>-passphrase`, or `jump-host-<n>-host-key` (`n` = `1..4`) under *Advanced* when a specific hop differs.
+- **Per-hop overrides**: set `jump-host-<n>-password`, `jump-host-<n>-private-key`, `jump-host-<n>-passphrase`, or `jump-host-<n>-host-key` (`n` = `1..4`) under *Network & advanced* when a specific hop differs.
 
 Missing hop usernames or passwords are requested interactively at connect time, and errors identify the failing hop (e.g. `jump host 1 (admin@bastion:22) ...`).
 

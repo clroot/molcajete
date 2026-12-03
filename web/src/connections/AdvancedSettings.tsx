@@ -1,8 +1,8 @@
-import {VStack, HStack} from '@astryxdesign/core/Stack';
+import {VStack, HStack, StackItem} from '@astryxdesign/core/Stack';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Button} from '@astryxdesign/core/Button';
 import {IconButton} from '@astryxdesign/core/IconButton';
-import {Collapsible} from '@astryxdesign/core/Collapsible';
+import {Divider} from '@astryxdesign/core/Divider';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Text} from '@astryxdesign/core/Text';
 import {PlusIcon, TrashIcon} from '@heroicons/react/24/outline';
@@ -24,71 +24,70 @@ type Props = {
   storedSecret: (name: string) => StoredSecret | undefined;
 };
 
-/** guacd override and free parameters, collapsed unless already in use. */
+/** guacd override and free parameters. */
 export default function AdvancedSettings({form, onChange, storedSecret}: Props) {
   const t = useT();
   const otherSecrets = otherStoredSecrets(form);
-  const isInUse =
-    form.extras.length > 0 ||
-    form.guacdHost !== '' ||
-    otherSecrets.length > 0 ||
-    form.guacdHandshakeTimeout !== '';
   return (
-    <Collapsible
-      defaultIsOpen={isInUse}
-      trigger={<Heading level={3}>{t('connections.advanced.heading')}</Heading>}>
-      <VStack gap={5} paddingBlockStart={3}>
-        <VStack gap={4}>
-          <Text color="secondary">{t('connections.advanced.description')}</Text>
-          <TextInput
-            label={t('connections.advanced.guacdHost')}
-            value={form.guacdHost}
-            onChange={guacdHost => onChange({guacdHost})}
-            placeholder={t('connections.param.defaultPlaceholder')}
-          />
+    <VStack gap={5}>
+      <VStack gap={4}>
+        <Heading level={3}>{t('connections.advanced.daemonHeading')}</Heading>
+        <Text color="secondary">{t('connections.advanced.description')}</Text>
+        <HStack gap={3} vAlign="start">
+          <StackItem size="fill">
+            <TextInput
+              label={t('connections.advanced.guacdHost')}
+              value={form.guacdHost}
+              onChange={guacdHost => onChange({guacdHost})}
+              placeholder={t('connections.param.defaultPlaceholder')}
+              width="100%"
+            />
+          </StackItem>
           <TextInput
             label={t('connections.advanced.guacdPort')}
             value={form.guacdPort}
             onChange={guacdPort => onChange({guacdPort})}
-            placeholder={t('connections.advanced.sameAsGateway')}
+            placeholder={t('connections.param.defaultPlaceholder')}
             inputMode="numeric"
             isDisabled={!form.guacdHost.trim()}
+            width={128}
             status={
               isGuacdPortValid(form)
                 ? undefined
                 : {type: 'error', message: t('connections.advanced.invalidPort')}
             }
           />
-          <TextInput
-            label={t('connections.advanced.timeout')}
-            description={t('connections.advanced.timeoutDescription')}
-            value={form.guacdHandshakeTimeout}
-            onChange={guacdHandshakeTimeout => onChange({guacdHandshakeTimeout})}
-            placeholder={t('connections.advanced.sameAsGateway')}
-            inputMode="numeric"
-            status={
-              isHandshakeTimeoutValid(form)
-                ? undefined
-                : {type: 'error', message: t('connections.advanced.invalidTimeout')}
-            }
-          />
-        </VStack>
-        {otherSecrets.length > 0 && (
-          <VStack gap={4}>
-            {otherSecrets.map(name => (
-              <ParameterInput
-                key={name}
-                field={{name, label: name, kind: 'password'}}
-                value={form.fields[name] ?? ''}
-                onChange={value => onChange({fields: {...form.fields, [name]: value}})}
-                secret={storedSecret(name)}
-              />
-            ))}
-          </VStack>
-        )}
-        <ExtraParameters extras={form.extras} onChange={extras => onChange({extras})} />
+        </HStack>
+        <TextInput
+          label={t('connections.advanced.timeout')}
+          description={t('connections.advanced.timeoutDescription')}
+          value={form.guacdHandshakeTimeout}
+          onChange={guacdHandshakeTimeout => onChange({guacdHandshakeTimeout})}
+          placeholder={t('connections.advanced.sameAsGateway')}
+          inputMode="numeric"
+          status={
+            isHandshakeTimeoutValid(form)
+              ? undefined
+              : {type: 'error', message: t('connections.advanced.invalidTimeout')}
+          }
+        />
       </VStack>
-    </Collapsible>
+      {otherSecrets.length > 0 && (
+        <VStack gap={4}>
+          {otherSecrets.map(name => (
+            <ParameterInput
+              key={name}
+              field={{name, label: name, kind: 'password'}}
+              value={form.fields[name] ?? ''}
+              onChange={value => onChange({fields: {...form.fields, [name]: value}})}
+              secret={storedSecret(name)}
+            />
+          ))}
+        </VStack>
+      )}
+      <Divider />
+      <ExtraParameters extras={form.extras} onChange={extras => onChange({extras})} />
+    </VStack>
   );
 }
 

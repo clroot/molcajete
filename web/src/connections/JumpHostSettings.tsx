@@ -1,9 +1,11 @@
-import {VStack} from '@astryxdesign/core/Stack';
+import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Text} from '@astryxdesign/core/Text';
+import {Badge} from '@astryxdesign/core/Badge';
 import {useT} from '../i18n';
 import ParameterInput, {type StoredSecret} from './ParameterInput';
+import {countJumpHops} from './connectionForm';
 import {getJumpHostFields} from './jumpHosts';
 
 type Props = {
@@ -15,11 +17,16 @@ type Props = {
 /** The *SSH jump hosts* section, collapsed unless a jump host is set. */
 export default function JumpHostSettings({fields, onChange, storedSecret}: Props) {
   const t = useT();
-  const isInUse = Boolean(fields['jump-hosts']);
+  const hopCount = countJumpHops(fields['jump-hosts']);
   return (
     <Collapsible
-      defaultIsOpen={isInUse}
-      trigger={<Heading level={3}>{t('connections.jumpHosts.heading')}</Heading>}>
+      defaultIsOpen={hopCount > 0}
+      trigger={
+        <HStack gap={2} vAlign="center">
+          <Heading level={3}>{t('connections.jumpHosts.heading')}</Heading>
+          {hopCount > 0 && <Badge variant="neutral" label={String(hopCount)} />}
+        </HStack>
+      }>
       <VStack gap={4} paddingBlockStart={3}>
         <Text color="secondary">{t('connections.jumpHosts.description')}</Text>
         {getJumpHostFields(t).map(field => (
