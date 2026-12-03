@@ -15,9 +15,18 @@
   }
 
   html,
-  body,
-  #root {
+  body {
     height: 100%;
+  }
+
+  /*
+   * The dynamic viewport height, with the padding inside: in a Home Screen
+   * web app WebKit counts the status bar in 100vh, and a root that is 100%
+   * tall plus its top padding makes the page scroll.
+   */
+  #root {
+    box-sizing: border-box;
+    height: 100dvh;
   }
 
   html[data-session-view='true'],
@@ -30,16 +39,6 @@
   }
 
   @media (display-mode: standalone) {
-    /*
-     * WebKit replaces the blur under the status bar with a solid fill only
-     * when a full-width fixed element more than 10px tall sits at the top
-     * edge. With the default status-bar style the page starts below the
-     * bar and the safe-area inset is 0, so the strip keeps a minimum height.
-     */
-    :root {
-      --app-top-inset: max(env(safe-area-inset-top, 0px), 12px);
-    }
-
     html,
     body {
       overscroll-behavior-y: none;
@@ -49,14 +48,24 @@
       padding-top: var(--app-top-inset);
     }
 
+    /*
+     * iOS and iPadOS blur the top of a Home Screen web app unless a fixed
+     * element spans the top edge. WebKit takes the colour of the status bar
+     * area from that element's computed background-color once its box is
+     * more than 10px tall, not from what it paints. Clipping the background
+     * to the (absent) text leaves the strip unpainted, so it covers nothing
+     * and the page needs no padding to stay clear of it.
+     */
     .standalone-status-bar {
       display: block;
       position: fixed;
       top: 0;
       left: 0;
       right: 0;
-      height: var(--app-top-inset);
+      height: 11px;
       background-color: light-dark(#f1f1f1, #1b1b1b);
+      -webkit-background-clip: text;
+      background-clip: text;
       pointer-events: none;
       z-index: 2147483647;
     }
