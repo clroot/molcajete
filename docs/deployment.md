@@ -12,24 +12,41 @@ browser
   -> remote targets                      VNC, RDP, SSH (molcajeted); also Telnet/K8s (guacd)
 ```
 
-| Container / binary | Image target | Ports | Notes |
+| Container / binary | Image / target | Ports | Notes |
 | --- | --- | --- | --- |
-| `molcajete-gateway` | `gateway` | `8080` HTTP/WS, `9100` telemetry | Serves built UI from `/usr/share/molcajete/web`, manages DB & recordings. |
-| `molcajeted` | `daemon` | `4822` Guacamole TCP, `9100` telemetry (`9101` in Compose/K8s) | Includes `ffmpeg` (`libsvtav1`, `libx265`, `libx264`). |
+| `molcajete-gateway` | `ghcr.io/molcajete-dev/molcajete-gateway` (`gateway`) | `8080` HTTP/WS, `9100` telemetry | Embeds the built UI (`--features embed-web`, overridable with `MOLCAJETE_STATIC_DIR`), manages DB & recordings. |
+| `molcajeted` | `ghcr.io/molcajete-dev/molcajeted` (`daemon`) | `4822` Guacamole TCP, `9100` telemetry (`9101` in Compose/K8s) | Includes `ffmpeg` (`libsvtav1`, `libx265`, `libx264`). |
 
 > [!CAUTION]
 > The Guacamole protocol on port `4822` has **no authentication**. Bind `molcajeted` to loopback (`127.0.0.1`) or keep it on a private pod/bridge network reachable only by the gateway. Keep telemetry ports (`9100`/`9101`) behind the cluster or loopback so reverse proxies never expose `/metrics` or `/debug/pprof/*`.
 
-## Building the container images
+## Container images (GHCR) and building from source
+
+Prebuilt multi-architecture images (`linux/amd64`, `linux/arm64`) are published to GitHub Container Registry on every `v*` release tag:
 
 ```sh
-docker build --target gateway -t molcajete-gateway:<tag> .
-docker build --target daemon  -t molcajeted:<tag> .
+docker pull ghcr.io/molcajete-dev/molcajete-gateway:latest
+docker pull ghcr.io/molcajete-dev/molcajeted:latest
+```
+
+Verify an image's SLSA build provenance with the GitHub CLI:
+
+```sh
+gh attestation verify oci://ghcr.io/molcajete-dev/molcajete-gateway:latest --owner molcajete-dev
+gh attestation verify oci://ghcr.io/molcajete-dev/molcajeted:latest --owner molcajete-dev
+```
+
+To build the images locally from source instead:
+
+```sh
+docker build --target gateway -t molcajete-gateway:local .
+docker build --target daemon  -t molcajeted:local .
 ```
 
 Image build details (`Dockerfile`):
 - Build toolchain defaults: `RUST_VERSION=1.94`, `DEBIAN_SUITE=trixie`, `BUN_VERSION=1.4.0`, `WASM_BINDGEN_VERSION=0.2.130`.
-- Default Cargo profile: `CARGO_PROFILE=profiling` (release optimization with `debug = "line-tables-only"` for CPU flamegraph symbolization). Pass `--build-arg CARGO_PROFILE=release` for slightly smaller binaries without line tables.
+- Default Cargo profile: `CARGO_PROFILE=release`. Pass `--build-arg CARGO_PROFILE=profiling` to keep line tables for `pprof` CPU flamegraph symbolization.
+- `gateway` compiles with `--features embed-web`, works from `/etc/molcajete`, and starts with built-in defaults if `gateway.toml` is not mounted.
 - Both images run on `debian:trixie-slim` as uid `10001` (`molcajete`) under `tini` as PID 1, default `MOLCAJETE_LOG_FORMAT=json`, and stop cleanly on `SIGTERM`.
 - Building `molcajeted` requires a C compiler (`ring`, `libzstd-sys`). Compiling with `--features openh264` bundles OpenH264 (requires a C++ compiler) for built-in H.264 video fallback and non-macOS server-side EGFX H.264 decoding; the stock Docker images omit `openh264` and rely on `ffmpeg` for video encoding and browser-side WebCodecs (`video/x-molcajete-egfx-h264-v1`) for EGFX H.264 passthrough.
 
@@ -37,21 +54,27 @@ Image build details (`Dockerfile`):
 
 ### Docker Compose (single host)
 
-`deploy/compose.yml` starts `gateway` and `molcajeted` with SQLite on a named volume (`gateway-data:/var/lib/molcajete`), JSON logs, telemetry, profiling, and browser client reports enabled:
+`deploy/compose.yml` starts `gateway` and `molcajeted` using the prebuilt GHCR images with SQLite on a named volume (`gateway-data:/var/lib/molcajete`), `MOLCAJETE_GUACD_HOST=molcajeted`, JSON logs, telemetry, and browser client reports enabled—with no configuration file required:
 
 ```sh
-cp deploy/gateway.toml deploy/gateway.local.toml   # set admin password and connections
-docker compose -f deploy/compose.yml up -d --build
+docker compose -f deploy/compose.yml up -d
+docker compose -f deploy/compose.yml logs gateway | grep password   # initial generated admin password
 open http://127.0.0.1:8080
 curl -s http://127.0.0.1:9100/metrics | head      # gateway metrics
 curl -s http://127.0.0.1:9101/metrics | head      # molcajeted metrics
+```
+
+To customize `gateway.toml`, copy `deploy/gateway.toml` to `deploy/gateway.local.toml` and uncomment the volume mount in `deploy/compose.yml`. To build images from local source instead of pulling GHCR, add `deploy/compose.build.yml`:
+
+```sh
+docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
 ```
 
 All ports bind to `127.0.0.1` only. Place a TLS reverse proxy in front before exposing to a network.
 
 ### Kubernetes
 
-`deploy/k8s/` provides a Kustomize template running `gateway` and `molcajeted` as two containers in one pod (`127.0.0.1:4822`):
+`deploy/k8s/` provides a Kustomize template running `gateway` and `molcajeted` (`ghcr.io/molcajete-dev/...:latest`) as two containers in one pod (`127.0.0.1:4822`):
 
 1. Create a configuration file from `deploy/gateway.toml` with `[guacd] host = "127.0.0.1"`.
 2. Store it in a Secret named `molcajete-config` (key `gateway.toml`), for example via Sealed Secrets, and reference it in `deploy/k8s/kustomization.yaml`:
@@ -60,7 +83,7 @@ All ports bind to `127.0.0.1` only. Place a TLS reverse proxy in front before ex
      --from-file=gateway.toml=./gateway.toml --dry-run=client -o yaml \
      | kubeseal -o yaml > sealed-secret.yaml
    ```
-3. Update image repositories/tags in `deploy/k8s/deployment.yaml` and customize `deploy/k8s/ingress.yaml` (defaults to `ingressClassName: tailscale`).
+3. Pin image tags in `deploy/k8s/kustomization.yaml` (or `deploy/k8s/deployment.yaml`) and customize `deploy/k8s/ingress.yaml` (defaults to `ingressClassName: tailscale`).
 4. **Configure persistent storage and secrets (required)**:
    > [!WARNING]
    > `deploy/k8s/deployment.yaml` sets `readOnlyRootFilesystem: true` on `gateway` and mounts only `/etc/molcajete` (read-only) and `/tmp` (`emptyDir`). Without either mounting a writable PersistentVolume at `/var/lib/molcajete` (`MOLCAJETE_DATA_DIR`) **or** configuring an external PostgreSQL/MySQL `[database]` and explicit `[secrets]` / `MOLCAJETE_SECRET_KEY`, the gateway cannot create `molcajete.db`, `secret.key`, or recordings and will fail or lose state.
@@ -71,16 +94,39 @@ Template behavior notes:
 - `strategy: Recreate` ensures old and new gateway versions never share the database simultaneously during upgrades.
 - `/tmp` uses a disk-backed `emptyDir` (`256Mi`) for `ffmpeg` scratch files and `pprof` samples.
 - `gateway` probes `GET /healthz` on port `8080`; `molcajeted` binds `127.0.0.1` and probes `GET /healthz` on telemetry port `9101`.
-- Gateway memory limit (`512Mi`) accounts for ~150 MiB needed when symbolizing CPU profiles; `molcajeted` CPU limit (`4`) bounds image/video encoding.
+- Gateway memory limit (`512Mi`) accounts for ~150 MiB needed when symbolizing CPU profiles (when running a `profiling` build); `molcajeted` CPU limit (`4`) bounds image/video encoding.
 - With `[oidc]` or `[header_auth.jwt]`, pods require outbound HTTPS access to the provider's discovery/JWKS endpoints.
+
+### Native release binaries and Linux (`systemd`)
+
+Prebuilt release archives (`molcajete-v<version>-<target>.tar.gz` / `.zip`, with `molcajete-gateway` built using `--features embed-web` and `molcajeted`) are published on [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) alongside `SHA256SUMS.txt` and SLSA build provenance (`gh attestation verify <archive> --owner molcajete-dev`):
+
+| Platform | Target | Package manager |
+| --- | --- | --- |
+| Linux x64 | `x86_64-unknown-linux-gnu` | Homebrew on Linux (`molcajete-dev/tap/molcajete`) or `.tar.gz` + `deploy/systemd/` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | Homebrew on Linux (`molcajete-dev/tap/molcajete`) or `.tar.gz` + `deploy/systemd/` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `brew install molcajete-dev/tap/molcajete` |
+| Windows x64 | `x86_64-pc-windows-msvc` | `scoop install molcajete` (`molcajete-dev/scoop-bucket`) or `.zip` |
+
+For bare-metal Linux installations using `systemd`, see `deploy/systemd/molcajeted.service` and `deploy/systemd/molcajete-gateway.service`.
 
 ### `molcajeted` natively on macOS (VideoToolbox)
 
-Linux containers on macOS cannot access Apple's media engine. Running `molcajeted` natively on macOS enables hardware **VideoToolbox** encoding (H.265 and H.264) and server-side VideoToolbox H.264 decoding for EGFX while keeping the gateway in a container or cluster:
+Linux containers on macOS cannot access Apple's media engine. Running `molcajeted` natively on macOS enables hardware **VideoToolbox** encoding (H.265 and H.264) and server-side VideoToolbox H.264 decoding for EGFX while keeping the gateway in a container, cluster, or running natively:
 
 ```text
-gateway (pod) -> host.orb.internal:4822 -> molcajeted (launchd agent, 127.0.0.1:4822 on Mac)
+gateway (pod or local) -> host.orb.internal:4822 (or 127.0.0.1:4822) -> molcajeted (launchd agent on Mac)
 ```
+
+**Recommended (Homebrew):**
+
+```sh
+brew install molcajete-dev/tap/molcajete
+brew services start molcajete
+grep '"video encoders"' "$(brew --prefix)/var/log/molcajeted.log" | tail -1
+```
+
+**From source (with `launchd` plist):**
 
 1. Build and install the binary and Homebrew `ffmpeg` (for software AV1 / fallback):
    ```sh
@@ -95,10 +141,10 @@ gateway (pod) -> host.orb.internal:4822 -> molcajeted (launchd agent, 127.0.0.1:
    grep '"video encoders"' ~/Library/Logs/molcajete/molcajeted.log | tail -1
    ```
    After upgrading the binary: `launchctl kickstart -k gui/$(id -u)/io.molcajete.molcajeted`.
-3. Point the gateway at `host.orb.internal:4822` (and remove `molcajeted` from the pod if desired).
+3. Point the gateway at `host.orb.internal:4822` (if `gateway` runs in a container) or `127.0.0.1:4822` (if `gateway` runs natively on macOS).
 
 macOS notes:
-- The plist sets `MOLCAJETED_VIDEO=h265,h264,av1` so VideoToolbox hardware H.265/H.264 is chosen ahead of software AV1, and sets `MOLCAJETED_FFMPEG=/opt/homebrew/bin/ffmpeg` because `launchd` omits Homebrew from `PATH`.
+- The Homebrew service and plist set `MOLCAJETED_VIDEO=h265,h264,av1` so VideoToolbox hardware H.265/H.264 is chosen ahead of software AV1, and set `MOLCAJETED_FFMPEG` to Homebrew's `ffmpeg` because `launchd` omits Homebrew from `PATH`.
 - `molcajeted` binds to `127.0.0.1` (OrbStack forwards `host.orb.internal` to Mac loopback, including telemetry port `9101`).
 - Remote targets are resolved from the Mac (use LAN/Tailnet addresses rather than cluster DNS; `host.orb.internal:5900` reaches macOS Screen Sharing).
 - `launchd` does not rotate `StandardOutPath`; truncate or configure `/etc/newsyslog.d/` periodically.
@@ -107,15 +153,22 @@ macOS notes:
 
 Running `molcajeted` natively on Windows gives `ffmpeg` access to GPU hardware encoders (NVENC, QSV, AMF) unavailable inside WSL or containers.
 
-1. Build with the MSVC toolchain on Windows or cross-compile from Linux with `x86_64-pc-windows-gnu`:
+1. Install via Scoop or extract the release `.zip`:
+   ```powershell
+   scoop bucket add molcajete https://github.com/molcajete-dev/scoop-bucket
+   scoop install molcajete
+   scoop install ffmpeg
+   ```
+   Or extract `molcajete-v<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) (includes `run-molcajeted.ps1` and `molcajete-gateway.exe` with the embedded web UI).
+   To build from source instead:
    ```sh
-   cargo build --release -p molcajete-gateway -p molcajete-daemon
-   # or from Linux:
+   cargo build --release -p molcajete-gateway --features embed-web
+   cargo build --release -p molcajete-daemon
+   # or cross-compile from Linux:
    rustup target add x86_64-pc-windows-gnu
    cargo build --release --target x86_64-pc-windows-gnu -p molcajete-gateway -p molcajete-daemon
    ```
-   Build the web UI via `scripts/build-web.sh` (in WSL or Git Bash) and set `MOLCAJETE_STATIC_DIR` to `web/dist`.
-2. Put a hardware-enabled `ffmpeg` in `PATH` or set `MOLCAJETED_FFMPEG`.
+2. Put a hardware-enabled `ffmpeg` in `PATH` or set `MOLCAJETED_FFMPEG` (or use `deploy/windows/run-molcajeted.ps1`).
 3. Run under a service wrapper (WinSW, NSSM) or Task Scheduler; both binaries exit cleanly on `Ctrl+C`.
 
 Windows differences:

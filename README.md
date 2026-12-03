@@ -41,7 +41,38 @@ The reference client draws each layer on a 2D `<canvas>` on the page's main thre
 
 ## Quick start
 
-Requirements: Rust `1.94+` with `wasm32-unknown-unknown`, `wasm-bindgen-cli` `0.2.130`, `bun`, and Docker.
+### Docker Compose (prebuilt images)
+
+Multi-architecture images (`linux/amd64`, `linux/arm64`) are published to GHCR on every release:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/molcajete-dev/molcajete/main/deploy/compose.yml
+docker compose -f compose.yml up -d
+# Check the generated initial admin password, then open http://127.0.0.1:8080
+docker compose -f compose.yml logs gateway | grep password
+```
+
+### Native binaries (macOS, Windows, Linux)
+
+- **macOS (Apple Silicon, VideoToolbox hardware encoding)**:
+  ```sh
+  brew install molcajete-dev/tap/molcajete
+  brew services start molcajete   # runs molcajeted on 127.0.0.1:4822
+  molcajete-gateway               # open http://127.0.0.1:8080
+  ```
+- **Windows (x64, NVENC/QSV/AMF hardware encoding)**:
+  ```powershell
+  scoop bucket add molcajete https://github.com/molcajete-dev/scoop-bucket
+  scoop install molcajete
+  ```
+  Or download `molcajete-v*-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) (includes `run-molcajeted.ps1`).
+- **Linux (`x86_64` / `aarch64`)**: download the `.tar.gz` archive from [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) (systemd unit files live in `deploy/systemd/`).
+
+`molcajete-gateway` ships with the web UI embedded and starts with built-in defaults when `gateway.toml` is absent, logging the generated `admin` password on first run.
+
+### Build from source
+
+Requirements: Rust `1.94+` with `wasm32-unknown-unknown`, `wasm-bindgen-cli` `0.2.130`, `bun`, and Docker (for test targets).
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -63,7 +94,7 @@ To also serve the `vnc-rs`, `ssh-rs`, and `rdp-rs` connections in `gateway.examp
 cargo run -p molcajete-daemon -- -l 4823
 ```
 
-See [Getting Started](docs/getting-started.md) for Keycloak/LDAP/jump-host local stacks and an end-user session guide, or [Deployment](docs/deployment.md) for containers, Kubernetes, macOS, and Windows.
+See [Getting Started](docs/getting-started.md) for Keycloak/LDAP/jump-host local stacks and an end-user session guide, or [Deployment](docs/deployment.md) for containers, Kubernetes, macOS, Windows, and Linux systemd.
 
 ## Embedding
 
