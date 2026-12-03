@@ -1,0 +1,237 @@
+import type {enConnections} from '../en/connections';
+
+export const koConnections = {
+  'connections.page.title': '연결',
+  'connections.page.loadError': '연결 목록을 불러올 수 없습니다',
+  'connections.page.connect': '연결',
+  'connections.page.newConnection': '새 연결',
+  'connections.page.newFolder': '새 폴더',
+  'connections.page.userEmptyTitle': '아직 연결이 없습니다',
+  'connections.page.userEmptyDescription': '관리자에게 연결 접근 권한을 요청하세요.',
+  'connections.page.managerEmptyDescription':
+    'VNC, RDP, SSH, Telnet 또는 Kubernetes 연결을 추가해 시작하세요.',
+  'connections.page.moveToMenu': '이동…',
+  'connections.page.accessMenu': '접근 권한…',
+  'connections.page.newConnectionHere': '여기에 새 연결 추가',
+  'connections.page.newFolderHere': '여기에 새 폴더 추가',
+  'connections.page.renameMenu': '이름 변경',
+  'connections.page.savedToast': '{name}을(를) 저장했습니다.',
+  'connections.page.movedToast': '{name}을(를) {folder}(으)로 이동했습니다.',
+  'connections.page.savedAccessToast': '{name}의 접근 권한을 저장했습니다.',
+  'connections.page.deletedToast': '{name}을(를) 삭제했습니다.',
+  'connections.page.deleteTitle': '{name}을(를) 삭제할까요?',
+  'connections.page.deleteFolderDescription':
+    '폴더 안의 항목은 상위 폴더로 이동합니다. 이 폴더에 설정된 접근 권한은 제거되므로 사용자가 내부 연결에 접근하지 못할 수 있습니다.',
+  'connections.page.deleteConnectionDescription':
+    '사용자가 더 이상 이 연결에 접근할 수 없습니다. 이미 열린 세션은 연결이 끊길 때까지 유지됩니다.',
+
+  'connections.columns.protocol': '프로토콜',
+  'connections.columns.target': '대상',
+  'connections.columns.via': '경유',
+  'connections.columns.notSet': '설정되지 않음',
+  'connections.columns.defaultGuacd': '기본 guacd',
+
+  'connections.tree.searchLabel': '연결 검색',
+  'connections.tree.searchPlaceholder': '이름, 호스트 또는 폴더로 검색',
+  'connections.tree.nothingMatchesTitle': '일치하는 항목 없음',
+  'connections.tree.nothingMatchesDescription': '“{query}”와(과) 일치하는 폴더나 연결이 없습니다.',
+
+  'connections.drawer.label': '연결',
+  'connections.drawer.loadError': '연결을 불러올 수 없습니다',
+  'connections.drawer.newTitle': '새 연결',
+  'connections.drawer.editTitle': '연결 편집',
+  'connections.drawer.createSubmit': '연결 만들기',
+
+  'connections.form.idLabel': 'ID',
+  'connections.form.idDescription':
+    "연결 주소에 사용됩니다. 영문자, 숫자, '-', '_', '.'만 사용할 수 있습니다.",
+  'connections.form.protocolLabel': '프로토콜',
+  'connections.form.folderLabel': '폴더',
+  'connections.form.folderDescription': '이 폴더에 권한이 있는 사용자와 그룹이 연결을 열 수 있습니다.',
+  'connections.form.topLevel': '최상위',
+  'connections.form.protocolSettings': '{protocol} 설정',
+  'connections.form.visualEffects': '시각 효과',
+  'connections.form.clipboardAndInput': '클립보드 및 입력',
+  'connections.form.desktopKeyBarLabel': '기본으로 키 바 표시',
+  'connections.form.desktopKeyBarDescription':
+    '원격 데스크톱 아래에 Esc, Tab, Cmd, Ctrl, Alt, Shift 및 방향키 바를 표시하여 Cmd+T처럼 브라우저가 가로채는 단축키도 원격 호스트로 보낼 수 있습니다. 사용자는 세션 메뉴에서 현재 세션의 표시 여부를 바꿀 수 있습니다.',
+  'connections.form.validation.missingName': '연결 이름을 입력하세요.',
+  'connections.form.validation.invalidPort': 'guacd 포트는 숫자여야 합니다.',
+  'connections.form.validation.invalidTimeout': '핸드셰이크 시간 제한은 1~3600초여야 합니다.',
+
+  'connections.param.defaultPlaceholder': '기본값',
+  'connections.secret.storedPlaceholder': '저장됨 — 바꾸려면 입력하세요',
+  'connections.secret.clearedPlaceholder': '저장 시 삭제됨',
+  'connections.secret.clear': '저장된 {label} 지우기',
+  'connections.secret.keep': '저장된 {label} 유지하기',
+
+  'connections.folderDialog.newTitle': '새 폴더',
+  'connections.folderDialog.renameTitle': '폴더 이름 변경',
+  'connections.folderDialog.inParent': '위치: {parent}',
+  'connections.folderDialog.createSubmit': '폴더 만들기',
+  'connections.folderDialog.missingName': '폴더 이름을 입력하세요.',
+
+  'connections.moveDialog.title': '{name} 이동',
+  'connections.moveDialog.folderSubtitle': '폴더 안의 모든 항목도 함께 이동합니다.',
+  'connections.moveDialog.submit': '이동',
+  'connections.moveDialog.label': '이동 위치',
+  'connections.moveDialog.description':
+    '새 폴더에 권한이 있는 사용자와 그룹이 열 수 있으며, 떠나는 상위 폴더의 권한은 더 이상 적용되지 않습니다.',
+
+  'connections.accessDialog.title': '{name} 접근 권한',
+  'connections.accessDialog.folderSubtitle': '이 폴더와 그 안의 모든 하위 폴더에 있는 연결에 적용됩니다.',
+  'connections.accessDialog.connectionSubtitle': '이 연결을 열 수 있는 사용자와 그룹입니다.',
+  'connections.accessDialog.loadError': '접근 권한을 불러올 수 없습니다',
+  'connections.accessDialog.users': '사용자',
+  'connections.accessDialog.noUsers': '사용자 없음',
+  'connections.accessDialog.searchUsers': '사용자 검색',
+  'connections.accessDialog.groups': '그룹',
+  'connections.accessDialog.noGroups': '그룹 없음',
+  'connections.accessDialog.searchGroups': '그룹 검색',
+
+  'connections.advanced.heading': '고급',
+  'connections.advanced.description': '게이트웨이 기본값 대신 다른 guacd 또는 molcajeted로 연결합니다.',
+  'connections.advanced.guacdHost': 'guacd 호스트',
+  'connections.advanced.guacdPort': 'guacd 포트',
+  'connections.advanced.sameAsGateway': '게이트웨이의 guacd와 동일',
+  'connections.advanced.invalidPort': '포트 번호를 입력하세요.',
+  'connections.advanced.timeout': '핸드셰이크 시간 제한(초)',
+  'connections.advanced.timeoutDescription': 'guacd가 원격 데스크톱에 연결될 때까지 기다리는 시간입니다.',
+  'connections.advanced.invalidTimeout': '1~3600초 사이의 값을 입력하세요.',
+  'connections.advanced.otherParameters': '기타 매개변수',
+  'connections.advanced.otherParametersDescription':
+    'color-depth, enable-audio 같은 기타 guacd 매개변수입니다.',
+  'connections.advanced.parameter': '매개변수',
+  'connections.advanced.value': '값',
+  'connections.advanced.removeParameter': '{name} 제거',
+  'connections.advanced.unnamedParameter': '매개변수',
+  'connections.advanced.addParameter': '매개변수 추가',
+
+  'connections.rdpClient.heading': '클라이언트',
+  'connections.rdpClient.recordedDisabled':
+    '녹화되는 세션은 molcajete를 사용합니다. IronRDP를 선택하려면 세션 녹화를 끄세요.',
+  'connections.rdpClient.openWith': '세션 열기 방식',
+  'connections.rdpClient.openWithDescription':
+    'IronRDP는 브라우저에서 RDP를 직접 실행하고 molcajeted는 연결만 중계합니다. 지연이 줄어들지만 녹화, 공유, 파일 패널, 성능 통계는 사용할 수 없습니다. 저장된 비밀번호는 어느 쪽이든 서버에만 보관됩니다.',
+  'connections.rdpClient.allowSwitch': '세션 메뉴에서 전환 허용',
+  'connections.rdpClient.allowSwitchDescription':
+    '사용자가 세션 중에 다른 클라이언트로 다시 연결할 수 있습니다.',
+
+  'connections.recording.heading': '녹화',
+  'connections.recording.record': '세션 녹화',
+  'connections.recording.recordDescription':
+    '모든 세션이 저장되어 관리자가 녹화 메뉴에서 재생할 수 있습니다.',
+  'connections.recording.onDemand': '세션 메뉴에서 녹화 허용',
+  'connections.recording.onDemandDescription':
+    '세션 사용자가 직접 녹화를 시작하고 중지할 수 있습니다. 본인이 녹화한 내용은 재생하고 다운로드할 수 있으며 관리자도 볼 수 있습니다.',
+  'connections.recording.offInGatewayTitle': '게이트웨이 설정에서 녹화가 꺼져 있습니다',
+  'connections.recording.offInGatewayDescription':
+    '[recordings] enabled가 true로 설정될 때까지 세션이 녹화되지 않습니다.',
+  'connections.recording.mouse': '마우스 기록',
+  'connections.recording.mouseDescription': '포인터 위치와 클릭한 지점을 함께 기록합니다.',
+  'connections.recording.keys': '키 입력 기록',
+  'connections.recording.keysDescription': '입력한 모든 키를 저장해 무엇이 입력되었는지 재생할 수 있습니다.',
+  'connections.recording.keysWarningTitle': '키 입력에는 비밀번호도 포함됩니다',
+  'connections.recording.keysWarningAllAdmins':
+    '세션 중에 입력한 모든 내용(비밀번호 포함)을 모든 관리자가 녹화에서 확인할 수 있습니다.',
+  'connections.recording.keysWarningWithUser':
+    '녹화 중에 입력한 모든 내용(비밀번호 포함)을 모든 관리자와 녹화한 사용자가 확인할 수 있습니다.',
+  'connections.recording.molcajeteFormats': 'molcajete 이미지·비디오 형식 유지',
+  'connections.recording.molcajeteFormatsDescription':
+    'molcajeted와 함께 대역폭을 덜 사용하지만, molcajete에서만 재생할 수 있으며 Guacamole 플레이어나 guacenc에서는 재생할 수 없습니다.',
+
+  'connections.fileTransfer.heading': '파일 전송',
+  'connections.fileTransfer.maxFileSize': '최대 파일 크기 (MiB)',
+  'connections.fileTransfer.maxFileSizeDescription':
+    '양방향 모두 이보다 큰 파일은 거부됩니다. molcajeted에서만 적용됩니다.',
+  'connections.fileTransfer.noLimit': '제한 없음',
+  'connections.fileTransfer.enableSftp': 'SFTP로 파일 전송',
+  'connections.fileTransfer.enableSftpDescription':
+    '사용자가 터미널과 동일한 로그인으로 파일을 탐색, 업로드 및 다운로드할 수 있습니다.',
+  'connections.fileTransfer.sftpRoot': '루트 폴더',
+  'connections.fileTransfer.sftpRootDescription':
+    '파일 탐색이 시작되는 위치입니다. 바깥의 파일도 터미널에서는 여전히 접근할 수 있습니다.',
+  'connections.fileTransfer.sftpDisableDownload': '다운로드 차단',
+  'connections.fileTransfer.sftpDisableUpload': '업로드 차단',
+  'connections.fileTransfer.enableDrive': '드라이브 공유',
+  'connections.fileTransfer.enableDriveDescription':
+    'molcajeted 호스트의 폴더가 원격 세션에 드라이브로 나타나며, 사용자는 브라우저에서 파일을 업로드하고 다운로드할 수 있습니다.',
+  'connections.fileTransfer.drivePath': 'molcajeted 호스트의 폴더',
+  'connections.fileTransfer.drivePathDescription':
+    '이 연결의 모든 사용자가 공유합니다. 연결마다 별도의 폴더를 지정하세요.',
+  'connections.fileTransfer.createDrivePath': '폴더가 없으면 생성',
+  'connections.fileTransfer.createDrivePathDescription': '경로의 마지막 폴더만 새로 만듭니다.',
+  'connections.fileTransfer.driveName': '드라이브 이름',
+  'connections.fileTransfer.disableDownload': '브라우저로 다운로드 차단',
+  'connections.fileTransfer.disableUpload': '브라우저에서 업로드 차단',
+
+  'connections.jumpHosts.heading': 'SSH 점프 호스트',
+  'connections.jumpHosts.description':
+    '배스천 호스트를 거쳐야만 닿을 수 있는 서버에 연결합니다. 비어 있는 비밀번호는 세션이 시작될 때 물어봅니다.',
+  'connections.jumpHosts.hosts': '점프 호스트',
+  'connections.jumpHosts.hostsDescription':
+    '거쳐 갈 순서대로 한 줄에 하나씩 입력하세요(user@host 또는 user@host:port). molcajeted만 점프 호스트를 통해 연결합니다.',
+  'connections.jumpHosts.usernameDescription': '사용자 이름이 지정되지 않은 점프 호스트에 사용됩니다.',
+  'connections.jumpHosts.privateKey': '개인 키',
+  'connections.jumpHosts.passphrase': '키 암호',
+  'connections.jumpHosts.hostKey': '호스트 키',
+  'connections.jumpHosts.hostKeyDescription':
+    '점프 호스트가 이 키(known_hosts 줄, 공개 키 또는 SHA256 지문)를 제시할 때만 연결합니다. 비워 두면 모든 키를 수락합니다.',
+  'connections.jumpHosts.requiredUsername': '점프 호스트 사용자 이름',
+  'connections.jumpHosts.requiredPassword': '점프 호스트 비밀번호',
+  'connections.jumpHosts.requiredHopPassword': '점프 호스트 {hop} 비밀번호',
+
+  'connections.protocols.hostname': '호스트 이름',
+  'connections.protocols.port': '포트',
+  'connections.protocols.passwordDescription': '저장하지 않고 연결할 때 직접 입력하려면 비워 두세요.',
+  'connections.protocols.vncUsernameDescription': '사용자 이름을 요구하는 서버에서만 사용합니다.',
+  'connections.protocols.readOnly': '읽기 전용',
+  'connections.protocols.readOnlyDescription':
+    '사용자가 화면을 볼 수 있지만 키 입력, 클릭, 터치는 전송되지 않습니다.',
+  'connections.protocols.disableCopy': '원격에서 복사 차단',
+  'connections.protocols.disableCopyDescription':
+    '원격 컴퓨터에서 복사한 텍스트가 사용자 클립보드로 전달되지 않습니다.',
+  'connections.protocols.disablePaste': '원격으로 붙여넣기 차단',
+  'connections.protocols.disablePasteDescription': '사용자 클립보드 내용이 원격 컴퓨터로 전송되지 않습니다.',
+  'connections.protocols.trafficNote': '네트워크 전송량이 늘어납니다.',
+  'connections.protocols.rdp.wallpaper': '바탕 화면 배경 표시',
+  'connections.protocols.rdp.wallpaperDesc': '단색 검은 배경 대신 배경 화면을 표시합니다.',
+  'connections.protocols.rdp.theming': '창 테마',
+  'connections.protocols.rdp.themingDesc': '테마가 적용된 창 테두리, 버튼, 컨트롤을 사용합니다.',
+  'connections.protocols.rdp.fontSmoothing': '글꼴 다듬기 (ClearType)',
+  'connections.protocols.rdp.fontSmoothingDesc': '계단 현상 없이 매끄러운 글꼴을 표시합니다.',
+  'connections.protocols.rdp.fullWindowDrag': '끄는 동안 창 내용 표시',
+  'connections.protocols.rdp.fullWindowDragDesc': '윤곽선만 표시하지 않고 내용을 함께 그립니다.',
+  'connections.protocols.rdp.composition': '데스크톱 컴포지션 (투명도, 그림자)',
+  'connections.protocols.rdp.compositionDesc': '반투명 창 테두리와 그림자 효과를 사용합니다.',
+  'connections.protocols.rdp.menuAnimations': '메뉴 애니메이션',
+  'connections.protocols.rdp.menuAnimationsDesc': '메뉴가 서서히 나타나고 미끄러지듯 열립니다.',
+  'connections.protocols.rdp.domain': '도메인',
+  'connections.protocols.rdp.security': '보안 모드',
+  'connections.protocols.rdp.security.any': '협상 (자동)',
+  'connections.protocols.rdp.security.nla': 'NLA',
+  'connections.protocols.rdp.security.nlaExt': '확장 NLA',
+  'connections.protocols.rdp.security.tls': 'TLS',
+  'connections.protocols.rdp.security.rdp': 'RDP 암호화',
+  'connections.protocols.rdp.security.vmconnect': 'Hyper-V / VMConnect',
+  'connections.protocols.rdp.ignoreCert': '서버 인증서 무시',
+  'connections.protocols.rdp.ignoreCertDesc': '자체 서명된 인증서를 허용합니다.',
+  'connections.protocols.rdp.serverLayout': '키보드 레이아웃',
+  'connections.protocols.rdp.serverLayoutDesc':
+    '원격 세션의 키보드 레이아웃입니다. 한국어를 선택하면 원격 컴퓨터가 한글을 조합하며 한/영 및 한자 키를 사용할 수 있습니다.',
+  'connections.protocols.rdp.layout.enUs': '영어 (US)',
+  'connections.protocols.rdp.layout.koKr': '한국어',
+  'connections.protocols.rdp.layout.failsafe': '전체 (텍스트를 유니코드로 전송)',
+  'connections.protocols.rdp.resizeMethod': '창 크기에 맞춰 원격 데스크톱 크기 조정',
+  'connections.protocols.rdp.resizeMethodDesc':
+    '원격 데스크톱이 브라우저 창 크기를 따라 자동으로 조정됩니다.',
+  'connections.protocols.rdp.dpi': '화면 배율',
+  'connections.protocols.rdp.dpiDesc': '원격 데스크톱의 텍스트와 앱 크기입니다.',
+  'connections.protocols.ssh.privateKey': '개인 키',
+  'connections.protocols.ssh.passphrase': '키 암호',
+  'connections.protocols.ssh.fontSize': '글꼴 크기',
+  'connections.protocols.k8s.namespace': '네임스페이스',
+  'connections.protocols.k8s.pod': '파드',
+  'connections.protocols.k8s.container': '컨테이너',
+  'connections.protocols.k8s.useSsl': 'TLS 사용',
+} as const satisfies Record<keyof typeof enConnections, string>;
