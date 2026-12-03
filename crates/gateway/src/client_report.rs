@@ -233,7 +233,7 @@ pub async fn receive(
     headers: HeaderMap,
     Json(report): Json<ClientReport>,
 ) -> StatusCode {
-    if !state.client_reports {
+    if !state.runtime().client_reports {
         return StatusCode::NOT_FOUND;
     }
     // Only existing connections become label values.

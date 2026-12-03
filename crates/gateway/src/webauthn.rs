@@ -139,14 +139,18 @@ fn request_origin(headers: &HeaderMap) -> Option<String> {
 }
 
 /// The relying party of the request's address, if passkeys work there.
-fn relying_party<'a>(state: &'a AppState, headers: &HeaderMap) -> Option<(&'a str, &'a Webauthn)> {
-    let parties = state.webauthn.as_ref()?;
+fn relying_party<'a>(
+    runtime: &'a crate::Runtime,
+    headers: &HeaderMap,
+) -> Option<(&'a str, &'a Webauthn)> {
+    let parties = runtime.webauthn.as_ref()?;
     parties.for_origin(&request_origin(headers)?)
 }
 
 /// The RP id of the request's address, if passkeys work there.
-pub fn rp_for<'a>(state: &'a AppState, headers: &HeaderMap) -> Option<&'a str> {
-    relying_party(state, headers).map(|(rp_id, _)| rp_id)
+pub fn rp_for(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    let runtime = state.runtime();
+    relying_party(&runtime, headers).map(|(rp_id, _)| rp_id.to_owned())
 }
 
 fn not_here() -> ApiError {
@@ -273,7 +277,8 @@ async fn start_registration(
     user: &User,
     kind: &str,
 ) -> ApiResult<Started> {
-    let (rp_id, webauthn) = relying_party(state, headers).ok_or_else(not_here)?;
+    let runtime = state.runtime();
+    let (rp_id, webauthn) = relying_party(&runtime, headers).ok_or_else(not_here)?;
     let existing = state.db.passkeys(&user.id, Some(rp_id)).await?;
     let exclude = existing
         .iter()
@@ -328,7 +333,8 @@ async fn finish_registration(
     during_sign_in: bool,
 ) -> ApiResult<(Passkey, Vec<String>)> {
     let name = passkey_name(body.name.as_deref())?;
-    let (rp_id, webauthn) = relying_party(state, headers).ok_or_else(not_here)?;
+    let runtime = state.runtime();
+    let (rp_id, webauthn) = relying_party(&runtime, headers).ok_or_else(not_here)?;
     let registration: PasskeyRegistration =
         take(state, &body.ceremony_id, kind, Some(&user.id), rp_id).await?;
     let passkey = webauthn
@@ -509,7 +515,8 @@ pub async fn login_start(
     Json(_): Json<Map<String, Value>>,
 ) -> ApiResult<Json<Started>> {
     let user = mfa::pending_user(&state, &mfa::pending_hash(&headers)?, false).await?;
-    let (rp_id, webauthn) = relying_party(&state, &headers).ok_or_else(not_here)?;
+    let runtime = state.runtime();
+    let (rp_id, webauthn) = relying_party(&runtime, &headers).ok_or_else(not_here)?;
     let stored = state.db.passkeys(&user.id, Some(rp_id)).await?;
     let passkeys: Vec<WebauthnPasskey> = stored
         .iter()
@@ -555,7 +562,8 @@ pub async fn login_finish(
 ) -> ApiResult<Response> {
     let token_hash = mfa::pending_hash(&headers)?;
     let user = mfa::pending_user(&state, &token_hash, true).await?;
-    let (rp_id, webauthn) = relying_party(&state, &headers).ok_or_else(not_here)?;
+    let runtime = state.runtime();
+    let (rp_id, webauthn) = relying_party(&runtime, &headers).ok_or_else(not_here)?;
     let authentication: PasskeyAuthentication = take(
         &state,
         &body.ceremony_id,
@@ -667,7 +675,8 @@ pub async fn passwordless_start(
             "Password sign-in is turned off; use single sign-on.",
         ));
     }
-    let (rp_id, webauthn) = relying_party(&state, &headers).ok_or_else(not_here)?;
+    let runtime = state.runtime();
+    let (rp_id, webauthn) = relying_party(&runtime, &headers).ok_or_else(not_here)?;
     let (options, authentication) = webauthn
         .start_discoverable_authentication()
         .map_err(|err| anyhow::anyhow!("starting a passkey sign-in: {err}"))?;
@@ -686,7 +695,8 @@ pub async fn passwordless_finish(
     headers: HeaderMap,
     Json(body): Json<AssertionRequest>,
 ) -> ApiResult<Response> {
-    let (rp_id, webauthn) = relying_party(&state, &headers).ok_or_else(not_here)?;
+    let runtime = state.runtime();
+    let (rp_id, webauthn) = relying_party(&runtime, &headers).ok_or_else(not_here)?;
     let authentication: DiscoverableAuthentication =
         take(&state, &body.ceremony_id, "passwordless", None, rp_id).await?;
     let refuse = |reason: &'static str| {

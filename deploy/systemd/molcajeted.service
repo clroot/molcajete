@@ -2,10 +2,17 @@
 #
 # Install:
 #   sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin molcajete || true
+#   sudo install -d -o molcajete -g molcajete /etc/molcajete
 #   sudo install -m 755 molcajeted /usr/local/bin/molcajeted
+#   sudo install -m 644 -o root -g molcajete molcajeted.example.toml /etc/molcajete/molcajeted.toml
 #   sudo install -m 644 deploy/systemd/molcajeted.service /etc/systemd/system/molcajeted.service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now molcajeted
+#
+# Configure /etc/molcajete/molcajeted.toml (or /etc/molcajete/molcajeted.env
+# for environment overrides, or `sudo systemctl edit molcajeted` for unit
+# drop-ins). Reload runtime settings without dropping active sessions:
+#   sudo systemctl reload molcajeted
 
 [Unit]
 Description=molcajete remote desktop proxy daemon
@@ -17,10 +24,10 @@ Wants=network-online.target
 Type=simple
 User=molcajete
 Group=molcajete
+WorkingDirectory=/etc/molcajete
+EnvironmentFile=-/etc/molcajete/molcajeted.env
 ExecStart=/usr/local/bin/molcajeted
-Environment=MOLCAJETED_BIND_HOST=127.0.0.1
-Environment=MOLCAJETED_BIND_PORT=4822
-Environment=MOLCAJETE_LOG_FORMAT=json
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

@@ -698,7 +698,9 @@ async fn start_plugin_session(
             "One-time session links are not supported by this plugin.",
         ));
     }
-    if !proto.capabilities.recording && recording::wanted(&state.config.recordings, connection) {
+    if !proto.capabilities.recording
+        && recording::wanted(&state.runtime().config.recordings, connection)
+    {
         return Err(ApiError::bad_request(
             "Recorded connections cannot use this plugin.",
         ));

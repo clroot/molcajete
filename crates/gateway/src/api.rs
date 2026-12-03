@@ -141,7 +141,8 @@ pub async fn login(
     let local_password = found
         .as_ref()
         .is_some_and(|(_, hash)| hash != auth::NO_PASSWORD);
-    if !local_password && let Some(directory) = &state.ldap {
+    let runtime = state.runtime();
+    if !local_password && let Some(directory) = &runtime.ldap {
         let local = found.map(|(user, _)| user);
         let attempt = DirectoryLogin {
             typed: body.username.trim(),
@@ -329,7 +330,7 @@ pub async fn start_session(
     id_token: Option<&str>,
 ) -> ApiResult<HeaderValue> {
     let token = auth::new_token();
-    let ttl_secs = state.config.auth.session_ttl_hours.max(1) * 3600;
+    let ttl_secs = state.runtime().config.auth.session_ttl_hours.max(1) * 3600;
     state
         .db
         .create_session(
@@ -352,9 +353,10 @@ pub async fn logout(
     auth::Peer(peer): auth::Peer,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    let runtime = state.runtime();
     let mut logout_url = None;
     // A user the proxy names signs out at the proxy.
-    if let Some(header_auth) = &state.header_auth
+    if let Some(header_auth) = &runtime.header_auth
         && header_auth.applies(&headers, peer)
     {
         if let Some(Ok(user)) = header_auth.user(&state, &headers, peer).await {
@@ -380,7 +382,7 @@ pub async fn logout(
             let entry = Entry::new(action::LOGOUT).by(user).from(&address);
             audit::record(&state.db, entry).await;
         }
-        if let (Some(oidc), Some(id_token)) = (&state.oidc, id_token) {
+        if let (Some(oidc), Some(id_token)) = (&runtime.oidc, id_token) {
             logout_url = oidc.logout_url(&id_token).await;
         }
     }
@@ -419,7 +421,8 @@ impl Me {
     pub async fn load(state: &AppState, user: User) -> ApiResult<Self> {
         let has_password = state.db.password_hash(&user.id).await? != auth::NO_PASSWORD;
         let password_sign_in = has_password
-            || (state.ldap.is_some() && state.db.has_identity(&user.id, ldap::ISSUER).await?);
+            || (state.runtime().ldap.is_some()
+                && state.db.has_identity(&user.id, ldap::ISSUER).await?);
         Ok(Self {
             user,
             has_password,
@@ -1547,7 +1550,8 @@ pub async fn delete_group(
 // started from the session menu. Only administrators delete them.
 
 fn recordings_dir(state: &AppState) -> std::path::PathBuf {
-    state.config.recordings.directory(&state.config.server)
+    let runtime = state.runtime();
+    runtime.config.recordings.directory(&runtime.config.server)
 }
 
 /// A recording still being written reports the size of its file so far.

@@ -152,10 +152,11 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           STAGE="molcajete-${TAG}-${TARGET}"
-          mkdir -p "${STAGE}" dist
+          mkdir -p "${STAGE}/systemd" dist
           cp "target/${TARGET}/release/molcajete-gateway" "${STAGE}/"
           cp "target/${TARGET}/release/molcajeted" "${STAGE}/"
-          cp gateway.example.toml LICENSE NOTICE "${STAGE}/"
+          cp gateway.example.toml molcajeted.example.toml LICENSE NOTICE "${STAGE}/"
+          cp deploy/systemd/molcajeted.service deploy/systemd/molcajete-gateway.service "${STAGE}/systemd/"
           tar -czf "dist/${STAGE}.tar.gz" "${STAGE}"
 
       - name: Package archive (Windows)
@@ -169,7 +170,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item "target/$env:TARGET/release/molcajete-gateway.exe" "$stage/"
           Copy-Item "target/$env:TARGET/release/molcajeted.exe" "$stage/"
-          Copy-Item gateway.example.toml, LICENSE, NOTICE, deploy/windows/run-molcajeted.ps1 "$stage/"
+          Copy-Item gateway.example.toml, molcajeted.example.toml, LICENSE, NOTICE, deploy/windows/run-molcajeted.ps1, deploy/windows/run-gateway.ps1 "$stage/"
           Compress-Archive -Path $stage -DestinationPath "dist/$stage.zip" -Force
 
       - uses: actions/upload-artifact@v4
@@ -425,16 +426,45 @@ jobs:
               bin.install "molcajete-gateway"
               bin.install "molcajeted"
               pkgshare.install "gateway.example.toml"
+              pkgshare.install "molcajeted.example.toml"
+            end
+
+            def post_install
+              (etc/"molcajete").mkpath
+              (var/"lib/molcajete").mkpath
+              (var/"log").mkpath
+
+              molcajeted_conf = etc/"molcajete/molcajeted.toml"
+              unless molcajeted_conf.exist?
+                video_order = OS.mac? ? '["h265", "h264", "av1"]' : '["av1", "h265", "h264"]'
+                molcajeted_conf.write <<~TOML
+                  # User-owned configuration for molcajeted (preserved across upgrades).
+                  # Full reference: #{pkgshare}/molcajeted.example.toml
+                  bind_host = "127.0.0.1"
+                  bind_port = 4822
+                  video = #{video_order}
+                TOML
+              end
+
+              gateway_conf = etc/"molcajete/gateway.toml"
+              unless gateway_conf.exist?
+                gateway_conf.write <<~TOML
+                  # User-owned configuration for molcajete-gateway (preserved across upgrades).
+                  # Full reference: #{pkgshare}/gateway.example.toml
+                  [server]
+                  listen = "127.0.0.1:8080"
+                  data_dir = "#{var}/lib/molcajete"
+
+                  [guacd]
+                  host = "127.0.0.1"
+                  port = 4822
+                TOML
+              end
             end
 
             service do
-              run [opt_bin/"molcajeted"]
-              environment_variables(
-                MOLCAJETED_BIND_HOST: "127.0.0.1",
-                MOLCAJETED_BIND_PORT: "4822",
-                MOLCAJETED_VIDEO: "h265,h264,av1",
-                MOLCAJETED_FFMPEG: Formula["ffmpeg"].opt_bin/"ffmpeg",
-              )
+              run [opt_bin/"molcajeted", "--config", etc/"molcajete/molcajeted.toml"]
+              environment_variables PATH: "#{Formula["ffmpeg"].opt_bin}:#{std_service_path_env}"
               keep_alive true
               log_path var/"log/molcajeted.log"
               error_log_path var/"log/molcajeted.log"
@@ -442,11 +472,19 @@ jobs:
 
             def caveats
               <<~EOS
+                Configuration lives in (preserved across upgrades):
+                  #{etc}/molcajete/molcajeted.toml
+                  #{etc}/molcajete/gateway.toml
+
                 To start molcajeted as a background service (enabling VideoToolbox on macOS):
                   brew services start molcajete
 
-                To run the gateway locally (serves the embedded web UI on http://127.0.0.1:8080):
-                  molcajete-gateway
+                To run molcajete-gateway as a background service:
+                  brew install molcajete-dev/tap/molcajete-gateway
+                  brew services start molcajete-gateway
+
+                Or run the gateway in the foreground (serves http://127.0.0.1:8080):
+                  molcajete-gateway --config #{etc}/molcajete/gateway.toml
               EOS
             end
 
@@ -457,10 +495,94 @@ jobs:
           end
           EOF
 
+          cat > tap/Formula/molcajete-gateway.rb <<EOF
+          class MolcajeteGateway < Formula
+            desc "Background service for molcajete-gateway"
+            homepage "https://github.com/molcajete-dev/molcajete"
+            version "${VERSION}"
+            license "Apache-2.0"
+
+            depends_on "molcajete-dev/tap/molcajete"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/molcajete-dev/molcajete/releases/download/${TAG}/molcajete-${TAG}-aarch64-apple-darwin.tar.gz"
+                sha256 "${SHA_MACOS_ARM64}"
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
+                url "https://github.com/molcajete-dev/molcajete/releases/download/${TAG}/molcajete-${TAG}-aarch64-unknown-linux-gnu.tar.gz"
+                sha256 "${SHA_LINUX_ARM64}"
+              elsif Hardware::CPU.intel?
+                url "https://github.com/molcajete-dev/molcajete/releases/download/${TAG}/molcajete-${TAG}-x86_64-unknown-linux-gnu.tar.gz"
+                sha256 "${SHA_LINUX_X64}"
+              end
+            end
+
+            def install
+              pkgshare.install "gateway.example.toml"
+            end
+
+            def post_install
+              (etc/"molcajete").mkpath
+              (var/"lib/molcajete").mkpath
+              (var/"log").mkpath
+
+              gateway_conf = etc/"molcajete/gateway.toml"
+              unless gateway_conf.exist?
+                gateway_conf.write <<~TOML
+                  # User-owned configuration for molcajete-gateway (preserved across upgrades).
+                  # Full reference: #{pkgshare}/gateway.example.toml
+                  [server]
+                  listen = "127.0.0.1:8080"
+                  data_dir = "#{var}/lib/molcajete"
+
+                  [guacd]
+                  host = "127.0.0.1"
+                  port = 4822
+                TOML
+              end
+            end
+
+            service do
+              run [
+                Formula["molcajete-dev/tap/molcajete"].opt_bin/"molcajete-gateway",
+                "--config",
+                etc/"molcajete/gateway.toml",
+              ]
+              working_dir var/"lib/molcajete"
+              keep_alive true
+              log_path var/"log/molcajete-gateway.log"
+              error_log_path var/"log/molcajete-gateway.log"
+            end
+
+            def caveats
+              <<~EOS
+                Configuration lives in (preserved across upgrades):
+                  #{etc}/molcajete/gateway.toml
+
+                Start or restart the gateway service:
+                  brew services start molcajete-gateway
+                  brew services restart molcajete-gateway
+
+                Reload hot-reloadable settings without restarting:
+                  pkill -HUP -x molcajete-gateway
+              EOS
+            end
+
+            test do
+              gateway = Formula["molcajete-dev/tap/molcajete"].opt_bin/"molcajete-gateway"
+              assert_match version.to_s, shell_output("#{gateway} --version")
+            end
+          end
+          EOF
+
           cd tap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/molcajete.rb
+          git add Formula/molcajete.rb Formula/molcajete-gateway.rb
           if ! git diff --cached --quiet; then
             git commit -m "Update molcajete to ${VERSION}"
             git push
@@ -507,6 +629,21 @@ jobs:
                   }
               },
               "bin": ["molcajete-gateway.exe", "molcajeted.exe"],
+              "persist": ["config", "data"],
+              "post_install": [
+                  "$cfg = Join-Path $persist_dir 'config'",
+                  "$data = Join-Path $persist_dir 'data'",
+                  "New-Item -ItemType Directory -Force -Path $cfg, $data | Out-Null",
+                  "$dCfg = Join-Path $cfg 'molcajeted.toml'",
+                  "if (-not (Test-Path $dCfg)) { @('# User-owned configuration for molcajeted (persisted across scoop update).', 'bind_host = \"127.0.0.1\"', 'bind_port = 4822', 'video = [\"h265\", \"h264\", \"av1\"]') | Set-Content -Path $dCfg -Encoding UTF8 }",
+                  "$gCfg = Join-Path $cfg 'gateway.toml'",
+                  "$tomlData = $data -replace '\\\\', '/'",
+                  "if (-not (Test-Path $gCfg)) { @('# User-owned configuration for molcajete-gateway (persisted across scoop update).', '[server]', 'listen = \"127.0.0.1:8080\"', ('data_dir = \"' + $tomlData + '\"'), '', '[guacd]', 'host = \"127.0.0.1\"', 'port = 4822') | Set-Content -Path $gCfg -Encoding UTF8 }",
+              ],
+              "notes": [
+                  "Configuration files are persisted under $persist_dir\\config\\ (molcajeted.toml and gateway.toml).",
+                  "Start either service with run-molcajeted.ps1 or run-gateway.ps1 in $dir (or press Ctrl+Break in the console to reload runtime settings).",
+              ],
               "suggest": {"ffmpeg": "ffmpeg"},
               "checkver": "github",
               "autoupdate": {

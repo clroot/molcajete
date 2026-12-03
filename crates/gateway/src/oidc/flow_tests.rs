@@ -56,20 +56,10 @@ async fn sso(extra: &str) -> Sso {
     let (db, data) = db::tests::sqlite().await;
     bootstrap::seed(&db, &config).await.unwrap();
     let oidc = Oidc::new(config.oidc.clone().unwrap()).unwrap();
-    let state = Arc::new(AppState {
-        throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, None),
-        ironrdp: Default::default(),
-        plugins: Default::default(),
-        config,
-        db,
-        client_reports: false,
-        tunnels: Default::default(),
-        sessions: Default::default(),
-        oidc: Some(oidc),
-        ldap: None,
-        header_auth: None,
-        webauthn: None,
-    });
+    let throttle = crate::throttle::LoginThrottle::new(&config.auth.throttle, None);
+    let mut runtime = crate::Runtime::build(config, false).unwrap();
+    runtime.oidc = Some(oidc);
+    let state = Arc::new(AppState::new(runtime, db, throttle));
     Sso {
         router: router(state.clone()),
         state,
@@ -646,23 +636,14 @@ async fn logout_signs_out_at_the_provider() {
 #[tokio::test]
 async fn unreachable_provider_is_reported() {
     let sso = sso("").await;
-    let mut config = sso.state.config.oidc.clone().unwrap();
+    let sso_runtime = sso.state.runtime();
+    let mut config = sso_runtime.config.oidc.clone().unwrap();
     // Nothing listens on port 9 here.
     config.issuer = "http://127.0.0.1:9".into();
-    let state = Arc::new(AppState {
-        throttle: crate::throttle::LoginThrottle::new(&sso.state.config.auth.throttle, None),
-        ironrdp: Default::default(),
-        plugins: Default::default(),
-        config: sso.state.config.clone(),
-        db: sso.state.db.clone(),
-        client_reports: false,
-        tunnels: Default::default(),
-        sessions: Default::default(),
-        oidc: Some(Oidc::new(config).unwrap()),
-        ldap: None,
-        header_auth: None,
-        webauthn: None,
-    });
+    let throttle = crate::throttle::LoginThrottle::new(&sso_runtime.config.auth.throttle, None);
+    let mut runtime = crate::Runtime::build(sso_runtime.config.clone(), false).unwrap();
+    runtime.oidc = Some(Oidc::new(config).unwrap());
+    let state = Arc::new(AppState::new(runtime, sso.state.db.clone(), throttle));
     let response = router(state)
         .oneshot(
             Request::get("/api/auth/oidc/login")

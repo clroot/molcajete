@@ -22,7 +22,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 clap = { version = "4", features = ["derive", "env"] }
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
-tokio = { version = "1", features = ["net", "rt", "signal", "time"] }
+tokio = { version = "1", features = ["net", "rt", "signal", "sync", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # SIGPROF sampling does not exist on Windows.

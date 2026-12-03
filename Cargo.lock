@@ -3136,7 +3136,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -3154,7 +3154,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "alacritty_terminal",
@@ -3191,10 +3191,13 @@ dependencies = [
  "russh",
  "russh-sftp",
  "rustls",
+ "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "toml",
  "tracing",
  "uuid",
  "webpki-roots 1.0.12",
@@ -3204,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-gateway"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3252,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ruzstd",
  "thiserror 2.0.21",
@@ -3260,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-telemetry"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",

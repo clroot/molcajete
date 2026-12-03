@@ -16,10 +16,10 @@ Authoritative reference for `molcajete-gateway` and `molcajeted` CLI flags, subc
 | `--guacd-port PORT` | `MOLCAJETE_GUACD_PORT` | | Overrides `[guacd] port`. |
 | `--database-url URL` | `MOLCAJETE_DATABASE_URL` | | Overrides `[database] url` when non-empty. |
 | `--plugin ID=URL` | `MOLCAJETE_PLUGINS` | | External protocol plugins (`id=url`, comma-separated or repeated); merges with `[[plugins]]`. |
-| `--client-reports` | `MOLCAJETE_CLIENT_REPORTS` | `false` | Accept browser performance reports at `POST /api/telemetry/client` and expose `clientReports: true` in `/api/settings`. |
-| `--log-format text\|json` | `MOLCAJETE_LOG_FORMAT` | `text` | Log output format (see [Observability](observability.md)). |
-| `--telemetry-listen ADDR` | `MOLCAJETE_TELEMETRY_LISTEN` | | Separate HTTP listener serving `/metrics`, `/healthz`, and `/debug/pprof/*`. |
-| `--profiling` | `MOLCAJETE_PROFILING` | `false` | Enable CPU profiling endpoints on the telemetry listener (Unix + `profiling` feature; no-op with warning without `--telemetry-listen`). |
+| `--client-reports[=true\|false]` | `MOLCAJETE_CLIENT_REPORTS` | `false` | Overrides `[telemetry] client_reports`: accept browser performance reports at `POST /api/telemetry/client` and expose `clientReports: true` in `/api/settings`. |
+| `--log-format text\|json` | `MOLCAJETE_LOG_FORMAT` | `text` | Overrides `[telemetry] log_format`: log output format (see [Observability](observability.md)). |
+| `--telemetry-listen ADDR` | `MOLCAJETE_TELEMETRY_LISTEN` | | Overrides `[telemetry] telemetry_listen`: separate HTTP listener serving `/metrics`, `/healthz`, and `/debug/pprof/*`. |
+| `--profiling[=true\|false]` | `MOLCAJETE_PROFILING` | `false` | Overrides `[telemetry] profiling`: enable CPU profiling endpoints on the telemetry listener (Unix + `profiling` feature; no-op with warning without `--telemetry-listen`). |
 | | `MOLCAJETE_SECRET_KEY` | | Base64-encoded 32-byte key for encrypting stored credentials and TOTP secrets; overrides `[secrets]`. |
 | | `MOLCAJETE_OIDC_CLIENT_SECRET` | | Overrides `[oidc] client_secret_file` and `client_secret`. |
 | | `MOLCAJETE_LDAP_BIND_PASSWORD` | | Overrides `[ldap] bind_password_file` and `bind_password`. |
@@ -227,6 +227,17 @@ Trusts an authenticating reverse proxy via HTTP headers or a signed JWT.
 | `[sharing] shadowing` | bool | `true` | Allow administrators to watch live sessions (*Watch* / `#/watch/<id>`). |
 | `[sharing] max_link_minutes` | u64 | `1440` | Maximum duration (in minutes) selectable for share links. |
 
+**`[telemetry]`**
+
+CLI flags and `MOLCAJETE_*` environment variables take precedence over `[telemetry]` keys (`flag > environment > file > default`).
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `log_format` | `"text"` \| `"json"` | `"text"` | Log output format (requires restart). |
+| `telemetry_listen` | socket addr | none | Separate telemetry HTTP listener address (requires restart). |
+| `profiling` | bool | `false` | Enable `/debug/pprof/*` on the telemetry listener (Unix + `profiling`, requires restart). |
+| `client_reports` | bool | `false` | Accept browser performance reports at `POST /api/telemetry/client` (hot-reloadable). |
+
 ### `[[users]]` and `[[connections]]`
 
 - **`[[users]]`**: `username` (required), `password` (required). Imported once at startup as `admin` if the username does not yet exist. If the database has zero users and no `[[users]]` are defined, an `admin` user is created with a random password logged at startup.
@@ -251,23 +262,26 @@ Stored in `molcajete_connection_attribute` and never forwarded to `guacd`/`molca
 | `ironrdp-switch` | Allow switching between molcajete's client and IronRDP in the session menu (RDP only; disallowed with `record-sessions`). |
 | `desktop-key-bar` | Show the desktop modifier/navigation key bar by default for VNC/RDP sessions. |
 
-## `molcajeted` CLI and environment
+## `molcajeted` configuration, CLI, and environment
 
-| Flag | Environment variable | Default | Meaning |
-| --- | --- | --- | --- |
-| `-b`, `--bind-host ADDR` | `MOLCAJETED_BIND_HOST` | `127.0.0.1` | Listen IP address (`0.0.0.0` in daemon container image). |
-| `-l`, `--bind-port PORT` | `MOLCAJETED_BIND_PORT` | `4822` | Guacamole protocol TCP port. |
-| `--video LIST` | `MOLCAJETED_VIDEO` | `av1,h265,h264` | Comma-separated codec preference order (`av1`, `h265`/`hevc`, `h264`/`avc`, or `none`). |
-| `--ffmpeg PATH` | `MOLCAJETED_FFMPEG` | `ffmpeg` in `PATH` | Path to `ffmpeg` executable for video encoding. |
-| `--image-zstd true\|false` | `MOLCAJETED_IMAGE_ZSTD` | `true` | Enable `image/x-molcajete-zstd-v1` lossless images when supported by the client. |
-| `--encode-threads N` | `MOLCAJETED_ENCODE_THREADS` | `0` | Shared rayon image-encoding thread pool size (`0` = half of CPU cores clamped `1..=8`; `1` = inline on session task). |
-| `--resume-timeout SECS` | `MOLCAJETED_RESUME_TIMEOUT` | `120` | Grace period holding detached RDP/VNC sessions (`0` disables). Overridden per connection by `resume-timeout`. |
-| `--resume-timeout-ssh SECS` | `MOLCAJETED_RESUME_TIMEOUT_SSH` | `300` | Grace period holding detached SSH sessions (`0` disables). |
-| `--resume-max-detached N` | `MOLCAJETED_RESUME_MAX_DETACHED` | `16` | Max detached sessions held concurrently in memory. |
-| `--log-format text\|json` | `MOLCAJETE_LOG_FORMAT` | `text` | Log output format (`json` in container image). |
-| `--telemetry-listen ADDR` | `MOLCAJETE_TELEMETRY_LISTEN` | | Telemetry HTTP listener (`/metrics`, `/healthz`, `/debug/pprof/*`). |
-| `--profiling` | `MOLCAJETE_PROFILING` | `false` | Enable CPU profiling on telemetry listener (Unix + `profiling` feature). |
-| | `RUST_LOG` | `info,pprof=warn` | Log filter. |
+`molcajeted` optionally reads a TOML file (`--config` / `MOLCAJETED_CONFIG`, or `molcajeted.toml` in the working directory when present; see `molcajeted.example.toml`). Precedence for every setting is **`flag > environment > file > default`**, and unknown keys fail parsing. Sending `SIGHUP` (or `Ctrl+Break` on Windows) reloads `video`, `ffmpeg`, `image_zstd`, `encode_threads`, `resume_timeout`, `resume_timeout_ssh`, and `resume_max_detached` for subsequent sessions without dropping active sessions; changes to `bind_host`, `bind_port`, `log_format`, `telemetry_listen`, or `profiling` log a warning until restart.
+
+| Flag | Environment variable | TOML key | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `-c`, `--config PATH` | `MOLCAJETED_CONFIG` | | `molcajeted.toml` (if present) | Path to the TOML configuration file. |
+| `-b`, `--bind-host ADDR` | `MOLCAJETED_BIND_HOST` | `bind_host` | `127.0.0.1` | Listen IP address (`0.0.0.0` in daemon container image). |
+| `-l`, `--bind-port PORT` | `MOLCAJETED_BIND_PORT` | `bind_port` | `4822` | Guacamole protocol TCP port. |
+| `--video LIST` | `MOLCAJETED_VIDEO` | `video` | `av1,h265,h264` | Codec preference order (`av1`, `h265`/`hevc`, `h264`/`avc`, or `none`); TOML accepts a list or comma-separated string. |
+| `--ffmpeg PATH` | `MOLCAJETED_FFMPEG` | `ffmpeg` | `ffmpeg` in `PATH` | Path to `ffmpeg` executable for video encoding. |
+| `--image-zstd true\|false` | `MOLCAJETED_IMAGE_ZSTD` | `image_zstd` | `true` | Enable `image/x-molcajete-zstd-v1` lossless images when supported by the client. |
+| `--encode-threads N` | `MOLCAJETED_ENCODE_THREADS` | `encode_threads` | `0` | Shared rayon image-encoding thread pool size (`0` = half of CPU cores clamped `1..=8`; `1` = inline on session task). |
+| `--resume-timeout SECS` | `MOLCAJETED_RESUME_TIMEOUT` | `resume_timeout` | `120` | Grace period holding detached RDP/VNC sessions (`0` disables). Overridden per connection by `resume-timeout`. |
+| `--resume-timeout-ssh SECS` | `MOLCAJETED_RESUME_TIMEOUT_SSH` | `resume_timeout_ssh` | `300` | Grace period holding detached SSH sessions (`0` disables). |
+| `--resume-max-detached N` | `MOLCAJETED_RESUME_MAX_DETACHED` | `resume_max_detached` | `16` | Max detached sessions held concurrently in memory. |
+| `--log-format text\|json` | `MOLCAJETE_LOG_FORMAT` | `log_format` | `text` | Log output format (`json` in container image). |
+| `--telemetry-listen ADDR` | `MOLCAJETE_TELEMETRY_LISTEN` | `telemetry_listen` | | Telemetry HTTP listener (`/metrics`, `/healthz`, `/debug/pprof/*`). |
+| `--profiling[=true\|false]` | `MOLCAJETE_PROFILING` | `profiling` | `false` | Enable CPU profiling on telemetry listener (Unix + `profiling` feature). |
+| | `RUST_LOG` | | `info,pprof=warn` | Log filter. |
 
 ## Daemon protocol parameters
 

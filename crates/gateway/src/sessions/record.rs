@@ -173,7 +173,7 @@ pub async fn menu_state(state: &AppState, session: &LiveSession) -> Value {
         .recording_slot(session.id)
         .and_then(|slot| slot.current());
     let on_demand = !always
-        && state.config.recordings.enabled
+        && state.runtime().config.recordings.enabled
         && state
             .db
             .connection(&session.connection_id)
@@ -206,7 +206,7 @@ pub async fn start(
     address: ClientAddress,
     Path(page): Path<String>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    if !state.config.recordings.enabled {
+    if !state.runtime().config.recordings.enabled {
         return Err(forbidden("Recording is turned off in the gateway."));
     }
     let session = own_session(&state, &user, &page)?;
@@ -255,6 +255,7 @@ async fn begin(
         recording::stock_formats_only(&mut info);
     }
     let parameters = BTreeMap::from([("read-only".to_owned(), "true".to_owned())]);
+    let runtime = state.runtime();
     let (host, port) = (session.guacd.0.as_str(), session.guacd.1);
     let guacd = guacd::connect(
         (host, port),
@@ -262,7 +263,7 @@ async fn begin(
         &parameters,
         &info,
         false,
-        Duration::from_secs(state.config.guacd.handshake_timeout),
+        Duration::from_secs(runtime.config.guacd.handshake_timeout),
     )
     .await
     .map_err(|err| {
@@ -281,7 +282,7 @@ async fn begin(
         id: user.id.clone(),
         username: user.username.clone(),
     };
-    let directory = state.config.recordings.directory(&state.config.server);
+    let directory = runtime.config.recordings.directory(&runtime.config.server);
     let origin = Origin {
         session: session.id,
         user: &owner,

@@ -163,11 +163,8 @@ async fn complete(app: &TestApp, id: &str) -> (db::Recording, String) {
     for _ in 0..200 {
         let recording = app.state.db.recording(id).await.unwrap();
         if recording.ended_at.is_some() {
-            let directory = app
-                .state
-                .config
-                .recordings
-                .directory(&app.state.config.server);
+            let runtime = app.state.runtime();
+            let directory = runtime.config.recordings.directory(&runtime.config.server);
             let path = recording::file_path(&directory, &recording).unwrap();
             return (recording, std::fs::read_to_string(path).unwrap());
         }

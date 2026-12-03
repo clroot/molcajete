@@ -232,8 +232,9 @@ impl HeaderAuth {
     ) -> Result<User, ApiError> {
         let username = claimed.username.as_str();
         let key = (claimed.issuer.clone(), claimed.subject.clone());
+        let runtime = state.runtime();
         let interval = Duration::from_secs(self.config.sync_interval_secs);
-        let session = Duration::from_secs(state.config.auth.session_ttl_hours.max(1) * 3600);
+        let session = Duration::from_secs(runtime.config.auth.session_ttl_hours.max(1) * 3600);
         let seen = self.seen.lock().unwrap().get(&key).cloned();
 
         // Seen recently with the same name and groups: only check the user
@@ -255,7 +256,7 @@ impl HeaderAuth {
             return Err(refused("invalid_username", username));
         }
         let address = ClientAddress(
-            proxy::resolve(headers, peer, &state.config.server.trusted_proxies).display,
+            proxy::resolve(headers, peer, &runtime.config.server.trusted_proxies).display,
         );
         let account = Account {
             issuer: &claimed.issuer,

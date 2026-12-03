@@ -52,13 +52,13 @@ use clap::Parser as _;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::api::ApiError;
 use crate::config::Config;
 use crate::db::{Database, DbError};
 
-#[derive(clap::Parser, Debug)]
+#[derive(clap::Parser, Debug, Clone)]
 #[command(version, about)]
 struct Cli {
     /// Path to the TOML configuration file (defaults to `gateway.toml` if present).
@@ -87,15 +87,21 @@ struct Cli {
     plugins: Vec<String>,
     /// Accept performance reports from the browser client
     /// (`POST /api/telemetry/client`), logged and recorded as metrics.
-    #[arg(long, env = "MOLCAJETE_CLIENT_REPORTS")]
-    client_reports: bool,
+    #[arg(
+        long,
+        env = "MOLCAJETE_CLIENT_REPORTS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    client_reports: Option<bool>,
     #[command(flatten)]
     telemetry: molcajete_telemetry::TelemetryArgs,
     #[command(subcommand)]
     command: Option<Command>,
 }
 
-#[derive(clap::Subcommand, Debug)]
+#[derive(clap::Subcommand, Debug, Clone)]
 enum Command {
     /// Sets a user's password (read from stdin) and makes the account an
     /// enabled administrator, creating it if needed. For recovery.
@@ -125,14 +131,10 @@ enum Command {
     RotateKey,
 }
 
-pub struct AppState {
+/// Configuration-derived runtime state swapped atomically on reload.
+pub struct Runtime {
     pub config: Config,
-    pub db: Database,
     pub client_reports: bool,
-    /// Which tunnel each page session opened, for client reports.
-    pub tunnels: client_report::Tunnels,
-    /// The remote desktop sessions open right now.
-    pub sessions: Arc<sessions::Registry>,
     /// Single sign-on, when `[oidc]` is configured.
     pub oidc: Option<oidc::Oidc>,
     /// Password sign-in against a directory, when `[ldap]` is configured.
@@ -142,6 +144,40 @@ pub struct AppState {
     pub header_auth: Option<header_auth::HeaderAuth>,
     /// Passkeys, when some address allows them (`[auth.webauthn]`).
     pub webauthn: Option<webauthn::RelyingParties>,
+}
+
+impl Runtime {
+    pub fn build(config: Config, client_reports: bool) -> anyhow::Result<Self> {
+        let oidc = config.oidc.clone().map(oidc::Oidc::new).transpose()?;
+        let ldap = config
+            .ldap
+            .clone()
+            .map(|c| ldap::Ldap::new(c).map(ldap::Directory::Ldap))
+            .transpose()?;
+        let webauthn = webauthn::RelyingParties::new(&config)?;
+        let header_auth = config
+            .header_auth
+            .clone()
+            .map(header_auth::HeaderAuth::new)
+            .transpose()?;
+        Ok(Self {
+            config,
+            client_reports,
+            oidc,
+            ldap,
+            header_auth,
+            webauthn,
+        })
+    }
+}
+
+pub struct AppState {
+    runtime: std::sync::RwLock<Arc<Runtime>>,
+    pub db: Database,
+    /// Which tunnel each page session opened, for client reports.
+    pub tunnels: client_report::Tunnels,
+    /// The remote desktop sessions open right now.
+    pub sessions: Arc<sessions::Registry>,
     /// Failed password sign-ins and the Argon2 verification slots.
     pub throttle: throttle::LoginThrottle,
     /// One-time credentials for IronRDP's web client.
@@ -151,23 +187,59 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn new(runtime: Runtime, db: Database, throttle: throttle::LoginThrottle) -> Self {
+        Self::with_plugins(runtime, db, throttle, Default::default())
+    }
+
+    pub fn with_plugins(
+        runtime: Runtime,
+        db: Database,
+        throttle: throttle::LoginThrottle,
+        plugins: Arc<plugins::PluginRegistry>,
+    ) -> Self {
+        Self {
+            runtime: std::sync::RwLock::new(Arc::new(runtime)),
+            db,
+            tunnels: Default::default(),
+            sessions: Default::default(),
+            throttle,
+            ironrdp: ironrdp::Grants::default(),
+            plugins,
+        }
+    }
+
+    /// Snapshot of the current configuration and integration clients.
+    pub fn runtime(&self) -> Arc<Runtime> {
+        Arc::clone(&self.runtime.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Replaces the active runtime snapshot (used by SIGHUP reload and tests).
+    pub fn swap_runtime(&self, next: Arc<Runtime>) {
+        *self.runtime.write().unwrap_or_else(|e| e.into_inner()) = next;
+    }
+
     /// Whether users can sign in without a password here: through single
     /// sign-on or a directory.
     pub fn has_external_accounts(&self) -> bool {
-        self.oidc.is_some() || self.ldap.is_some() || self.header_auth.is_some()
+        let runtime = self.runtime();
+        runtime.oidc.is_some() || runtime.ldap.is_some() || runtime.header_auth.is_some()
     }
 
     /// Whether the username and password form is offered.
     pub fn password_login(&self) -> bool {
-        self.oidc.as_ref().is_none_or(|o| o.config.password_login)
+        self.runtime()
+            .oidc
+            .as_ref()
+            .is_none_or(|o| o.config.password_login)
     }
 }
 
 /// Lets the page know which optional features are on.
 async fn client_settings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let runtime = state.runtime();
     axum::Json(serde_json::json!({
-        "clientReports": state.client_reports,
-        "recordings": state.config.recordings.enabled,
+        "clientReports": runtime.client_reports,
+        "recordings": runtime.config.recordings.enabled,
     }))
 }
 
@@ -180,8 +252,9 @@ async fn websocket_tunnel(
 ) -> Response {
     let query = query.as_deref().unwrap_or("");
     let mut request = tunnel::TunnelRequest::from_query(query);
+    let runtime = state.runtime();
     let address =
-        proxy::resolve(&headers, Some(peer), &state.config.server.trusted_proxies).display;
+        proxy::resolve(&headers, Some(peer), &runtime.config.server.trusted_proxies).display;
     // A one-time session link stands in for the session cookie (and so
     // for the same-origin check that protects it).
     let ticketed = tickets::from_query(query);
@@ -233,7 +306,7 @@ async fn websocket_tunnel(
     });
     // Our own client offers the binary subprotocol next to `guacamole`;
     // the first one listed here that the client offered is selected.
-    let protocols: &[&'static str] = if state.config.server.binary_tunnel {
+    let protocols: &[&'static str] = if runtime.config.server.binary_tunnel {
         &[tunnel::BINARY_SUBPROTOCOL, tunnel::TEXT_SUBPROTOCOL]
     } else {
         &[tunnel::TEXT_SUBPROTOCOL]
@@ -445,7 +518,13 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/plugins/{plugin_id}", any(plugins::proxy_root))
         .route("/plugins/{plugin_id}/{*rest}", any(plugins::proxy))
         .route("/healthz", get(|| async { "ok" }));
-    let app = match state.config.server.disk_static_dir() {
+    let static_dir = state
+        .runtime()
+        .config
+        .server
+        .disk_static_dir()
+        .map(std::path::Path::to_path_buf);
+    let app = match static_dir {
         Some(dir) => {
             app.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true))
         }
@@ -493,34 +572,33 @@ async fn unlock_secrets(db: Database, config: &Config) -> anyhow::Result<Databas
     Ok(db.with_secrets(keys))
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
-    molcajete_telemetry::init_logging(cli.telemetry.log_format, "info,tower_http=warn,pprof=warn");
-
+fn load_config_with_overrides(
+    cli: &Cli,
+) -> anyhow::Result<(
+    Config,
+    Option<PathBuf>,
+    molcajete_telemetry::TelemetryConfig,
+    bool,
+)> {
     let (mut config, loaded_from) =
         Config::load_optional(cli.config.as_deref(), std::path::Path::new("gateway.toml"))?;
-    match &loaded_from {
-        Some(path) => info!(path = %path.display(), "loaded configuration"),
-        None => info!("no gateway.toml found, using default configuration"),
-    }
     if let Some(listen) = cli.listen {
         config.server.listen = listen;
     }
-    if let Some(dir) = cli.static_dir {
-        config.server.static_dir = Some(dir);
+    if let Some(dir) = &cli.static_dir {
+        config.server.static_dir = Some(dir.clone());
     }
-    if let Some(dir) = cli.data_dir {
-        config.server.data_dir = dir;
+    if let Some(dir) = &cli.data_dir {
+        config.server.data_dir = dir.clone();
     }
-    if let Some(host) = cli.guacd_host.filter(|h| !h.is_empty()) {
-        config.guacd.host = host;
+    if let Some(host) = cli.guacd_host.as_deref().filter(|h| !h.is_empty()) {
+        config.guacd.host = host.to_owned();
     }
     if let Some(port) = cli.guacd_port {
         config.guacd.port = port;
     }
-    if let Some(url) = cli.database_url.filter(|u| !u.is_empty()) {
-        config.database.url = Some(url);
+    if let Some(url) = cli.database_url.as_deref().filter(|u| !u.is_empty()) {
+        config.database.url = Some(url.to_owned());
     }
     if !cli.plugins.is_empty() {
         for raw in &cli.plugins {
@@ -533,6 +611,89 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         config.validate()?;
+    }
+    let telemetry = cli.telemetry.resolve(&config.telemetry.telemetry_file());
+    let client_reports = cli
+        .client_reports
+        .or(config.telemetry.client_reports)
+        .unwrap_or(false);
+    Ok((config, loaded_from, telemetry, client_reports))
+}
+
+fn log_runtime_integrations(runtime: &Runtime) {
+    if let Some(ldap) = &runtime.ldap {
+        info!(urls = ?ldap.config().urls, "password sign-in against an LDAP directory");
+    }
+    if let Some(header_auth) = &runtime.header_auth {
+        info!(
+            header = %header_auth.config.jwt.as_ref().map_or(&header_auth.config.user_header, |j| &j.header),
+            proxies = ?header_auth.config.trusted_proxies,
+            "users named by an authenticating proxy"
+        );
+        if header_auth.config.logout_url.is_none() {
+            warn!(
+                "header_auth has no logout_url: signing out here does nothing while the proxy \
+                 keeps sending the user's name"
+            );
+        }
+    }
+    if let Some(oidc) = &runtime.oidc {
+        info!(
+            issuer = %oidc.config.issuer,
+            password_login = oidc.config.password_login,
+            "single sign-on through OpenID Connect"
+        );
+    }
+}
+
+async fn reload_runtime(
+    state: &AppState,
+    cli: &Cli,
+    startup_config: &Config,
+    startup_telemetry: &molcajete_telemetry::TelemetryConfig,
+) -> anyhow::Result<Vec<&'static str>> {
+    let (mut next_config, _, next_telemetry, next_client_reports) =
+        load_config_with_overrides(cli)?;
+    let restart_required =
+        startup_config.restart_required_changes(&next_config, startup_telemetry, &next_telemetry);
+    // Keep process-lifetime fields bound at startup so live paths and listeners
+    // stay consistent until an actual restart.
+    next_config.server.listen = startup_config.server.listen;
+    next_config.server.static_dir = startup_config.server.static_dir.clone();
+    next_config.server.data_dir = startup_config.server.data_dir.clone();
+    next_config.database = startup_config.database.clone();
+    next_config.secrets = startup_config.secrets.clone();
+    next_config.auth.throttle = startup_config.auth.throttle.clone();
+    next_config.plugins = startup_config.plugins.clone();
+
+    let next_runtime = Runtime::build(next_config, next_client_reports)?;
+    if next_runtime.config.recordings.enabled {
+        let dir = next_runtime
+            .config
+            .recordings
+            .directory(&next_runtime.config.server);
+        if let Err(err) = tokio::fs::create_dir_all(&dir).await {
+            warn!(error = %err, dir = %dir.display(), "cannot create the recordings directory");
+        }
+    }
+    log_runtime_integrations(&next_runtime);
+    state.swap_runtime(Arc::new(next_runtime));
+    Ok(restart_required)
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let (config, loaded_from, startup_telemetry, client_reports) =
+        load_config_with_overrides(&cli)?;
+
+    molcajete_telemetry::init_logging(
+        startup_telemetry.log_format,
+        "info,tower_http=warn,pprof=warn",
+    );
+    match &loaded_from {
+        Some(path) => info!(path = %path.display(), "loaded configuration"),
+        None => info!("no gateway.toml found, using default configuration"),
     }
 
     if let Some(Command::SetPassword { username }) = cli.command {
@@ -604,7 +765,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    molcajete_telemetry::start(&cli.telemetry, "gateway").await?;
+    molcajete_telemetry::start(&startup_telemetry, "gateway").await?;
     let listen = config.server.listen;
     match config.server.disk_static_dir() {
         Some(dir) if !dir.join("index.html").exists() => {
@@ -614,41 +775,8 @@ async fn main() -> anyhow::Result<()> {
         None => info!("serving embedded web UI"),
     }
 
-    let oidc = config.oidc.clone().map(oidc::Oidc::new).transpose()?;
-    let ldap = config
-        .ldap
-        .clone()
-        .map(|config| ldap::Ldap::new(config).map(ldap::Directory::Ldap))
-        .transpose()?;
-    if let Some(ldap) = &ldap {
-        info!(urls = ?ldap.config().urls, "password sign-in against an LDAP directory");
-    }
-    let webauthn = webauthn::RelyingParties::new(&config)?;
-    let header_auth = config
-        .header_auth
-        .clone()
-        .map(header_auth::HeaderAuth::new)
-        .transpose()?;
-    if let Some(header_auth) = &header_auth {
-        info!(
-            header = %header_auth.config.jwt.as_ref().map_or(&header_auth.config.user_header, |j| &j.header),
-            proxies = ?header_auth.config.trusted_proxies,
-            "users named by an authenticating proxy"
-        );
-        if header_auth.config.logout_url.is_none() {
-            warn!(
-                "header_auth has no logout_url: signing out here does nothing while the proxy \
-                 keeps sending the user's name"
-            );
-        }
-    }
-    if let Some(oidc) = &oidc {
-        info!(
-            issuer = %oidc.config.issuer,
-            password_login = oidc.config.password_login,
-            "single sign-on through OpenID Connect"
-        );
-    }
+    let runtime = Runtime::build(config.clone(), client_reports)?;
+    log_runtime_integrations(&runtime);
     let db = unlock_secrets(open_database(&config).await?, &config).await?;
     let sealed = db
         .seal_plaintext_secrets()
@@ -668,29 +796,55 @@ async fn main() -> anyhow::Result<()> {
     if config.recordings.enabled {
         let directory = config.recordings.directory(&config.server);
         info!(dir = %directory.display(), "session recordings enabled");
-        recording::start_maintenance(db.clone(), config.recordings.clone(), directory).await;
     }
-
-    audit::start_maintenance(db.clone(), config.audit.clone());
-    sessions::history::start_maintenance(db.clone(), config.history.clone());
 
     let plugins = plugins::PluginRegistry::load(&config.plugins)?;
     plugins.refresh_all().await;
 
-    let state = Arc::new(AppState {
-        throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
-        ironrdp: ironrdp::Grants::default(),
-        plugins,
-        config,
-        db,
-        client_reports: cli.client_reports,
-        tunnels: Default::default(),
-        sessions: Default::default(),
-        oidc,
-        ldap,
-        header_auth,
-        webauthn,
+    let throttle = crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone()));
+    let state = Arc::new(AppState::with_plugins(runtime, db, throttle, plugins));
+    recording::start_maintenance(state.clone()).await;
+    audit::start_maintenance(state.clone());
+    sessions::history::start_maintenance(state.clone());
+
+    let mut reload = molcajete_telemetry::reload_signal();
+    let reload_state = state.clone();
+    let reload_cli = cli.clone();
+    let reload_startup_config = config.clone();
+    let reload_startup_telemetry = startup_telemetry.clone();
+    let reload_task = tokio::spawn(async move {
+        while reload.changed().await.is_ok() {
+            match reload_runtime(
+                &reload_state,
+                &reload_cli,
+                &reload_startup_config,
+                &reload_startup_telemetry,
+            )
+            .await
+            {
+                Ok(changed) => {
+                    if !changed.is_empty() {
+                        warn!(
+                            settings = ?changed,
+                            "some changed settings require a restart to take effect"
+                        );
+                    }
+                    let current = reload_state.runtime();
+                    info!(
+                        guacd_host = %current.config.guacd.host,
+                        guacd_port = current.config.guacd.port,
+                        client_reports = current.client_reports,
+                        recordings = current.config.recordings.enabled,
+                        "reloaded configuration"
+                    );
+                }
+                Err(err) => {
+                    error!(error = %err, "configuration reload failed; keeping current settings");
+                }
+            }
+        }
     });
+
     let listener = tokio::net::TcpListener::bind(listen).await?;
     info!(%listen, "gateway listening");
 
@@ -700,6 +854,7 @@ async fn main() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(molcajete_telemetry::shutdown_signal())
     .await?;
+    reload_task.abort();
     info!("gateway stopped");
     Ok(())
 }
@@ -729,6 +884,8 @@ mod tests {
     mod on_demand_recording;
     /// External protocol plugins (src/tests/plugins.rs).
     mod plugins;
+    /// Configuration hot reload (src/tests/reload.rs).
+    mod reload;
     /// Sessions resumed by the tab that opened them (src/tests/resume.rs).
     mod resume;
     /// Share links and administrators watching sessions (src/tests/sharing.rs).
@@ -780,23 +937,9 @@ mod tests {
             .unwrap();
         let plugins = crate::plugins::PluginRegistry::load(&config.plugins).unwrap();
         plugins.refresh_all().await;
-        let state = Arc::new(AppState {
-            throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
-            header_auth: config
-                .header_auth
-                .clone()
-                .map(|c| crate::header_auth::HeaderAuth::new(c).unwrap()),
-            webauthn: crate::webauthn::RelyingParties::new(&config).unwrap(),
-            ironrdp: crate::ironrdp::Grants::default(),
-            plugins,
-            config,
-            db,
-            client_reports: false,
-            tunnels: Default::default(),
-            sessions: Default::default(),
-            oidc: None,
-            ldap: None,
-        });
+        let throttle = crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone()));
+        let runtime = Runtime::build(config, false).unwrap();
+        let state = Arc::new(AppState::with_plugins(runtime, db, throttle, plugins));
         TestApp {
             router: router(state.clone()),
             state,
@@ -1986,11 +2129,8 @@ mod tests {
             if let Some(recording) = all.into_iter().next()
                 && recording.ended_at.is_some()
             {
-                let directory = app
-                    .state
-                    .config
-                    .recordings
-                    .directory(&app.state.config.server);
+                let runtime = app.state.runtime();
+                let directory = runtime.config.recordings.directory(&runtime.config.server);
                 let path = recording::file_path(&directory, &recording).unwrap();
                 let text = std::fs::read_to_string(path).unwrap();
                 return (recording, text);
@@ -2236,11 +2376,8 @@ mod tests {
     #[tokio::test]
     async fn users_reach_only_the_recordings_they_started() {
         let app = app().await;
-        let directory = app
-            .state
-            .config
-            .recordings
-            .directory(&app.state.config.server);
+        let runtime = app.state.runtime();
+        let directory = runtime.config.recordings.directory(&runtime.config.server);
         std::fs::create_dir_all(&directory).unwrap();
         let mut done = db::Recording {
             id: "done".into(),

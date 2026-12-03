@@ -312,7 +312,7 @@ pub struct Display {
     zstd: bool,
     /// Where the images of a frame are encoded side by side, or `None` to
     /// encode them one after another on the session's thread.
-    pool: Option<&'static rayon::ThreadPool>,
+    pool: Option<Arc<rayon::ThreadPool>>,
     lossless: bool,
     next_stream: i32,
     last_sync: Option<i64>,
@@ -778,10 +778,18 @@ impl Display {
 
     /// Runs `f` on the encoding pool, or here without one.
     fn on_pool<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
-        match self.pool {
+        match &self.pool {
             Some(pool) => pool.install(f),
             None => f(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_codecs(&self) -> Vec<molcajete_protocol::video::VideoCodec> {
+        self.video_support
+            .as_ref()
+            .map(|v| v.codecs.iter().map(|(c, _)| *c).collect())
+            .unwrap_or_default()
     }
 
     pub fn width(&self) -> u32 {
@@ -1859,7 +1867,7 @@ impl Display {
         let (pixels, width, zstd) = (&self.pixels[..], self.width, self.zstd);
         let encode =
             |&(rect, jpeg): &(Rect, JpegPolicy)| encode_rect(pixels, width, rect, jpeg, zstd);
-        let encoded: Vec<EncodedRect> = match self.pool {
+        let encoded: Vec<EncodedRect> = match &self.pool {
             Some(pool) if jobs.len() > 1 => pool.install(|| jobs.par_iter().map(encode).collect()),
             _ => self.on_pool(|| jobs.iter().map(encode).collect()),
         };

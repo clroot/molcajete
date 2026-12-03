@@ -136,6 +136,8 @@ pub(crate) enum Backend {
     VideoToolbox(VideoCodec),
     #[cfg(feature = "openh264")]
     OpenH264,
+    #[cfg(test)]
+    Fake(VideoCodec),
 }
 
 impl Backend {
@@ -146,6 +148,8 @@ impl Backend {
             Self::VideoToolbox(codec) => *codec,
             #[cfg(feature = "openh264")]
             Self::OpenH264 => VideoCodec::H264,
+            #[cfg(test)]
+            Self::Fake(codec) => *codec,
         }
     }
 
@@ -158,6 +162,8 @@ impl Backend {
             Self::Ffmpeg { .. } => 1,
             #[cfg(feature = "openh264")]
             Self::OpenH264 => 2,
+            #[cfg(test)]
+            Self::Fake(_) => 3,
         }
     }
 
@@ -171,6 +177,8 @@ impl Backend {
             Self::VideoToolbox(_) => "VideoToolbox (hardware)".into(),
             #[cfg(feature = "openh264")]
             Self::OpenH264 => "built-in OpenH264".into(),
+            #[cfg(test)]
+            Self::Fake(codec) => format!("test {codec:?}"),
         }
     }
 
@@ -186,6 +194,8 @@ impl Backend {
             Self::VideoToolbox(_) => Ok(Box::new(videotoolbox::VideoToolboxEncoder::new(config)?)),
             #[cfg(feature = "openh264")]
             Self::OpenH264 => Ok(Box::new(builtin::OpenH264Encoder::new(config)?)),
+            #[cfg(test)]
+            Self::Fake(codec) => Err(VideoError::Unavailable(*codec)),
         }
     }
 }
@@ -202,6 +212,16 @@ pub struct VideoEncoders {
 }
 
 impl VideoEncoders {
+    /// Constructs a synthetic encoder inventory for tests without probing `ffmpeg`.
+    #[cfg(test)]
+    pub(crate) fn for_test(codecs: Vec<VideoCodec>) -> Self {
+        Self {
+            backends: codecs.into_iter().map(Backend::Fake).collect(),
+            ffmpeg: None,
+            ffmpeg_error: None,
+            rejected: Vec::new(),
+        }
+    }
     /// `ffmpeg`: explicit ffmpeg binary, or None to look for `ffmpeg` in PATH
     /// (absence is fine).
     ///

@@ -79,7 +79,7 @@ enum Step {
 
 /// Whether the user must use two-step sign-in.
 pub async fn required(state: &AppState, user: &User) -> Result<bool, DbError> {
-    Ok(state.config.auth.mfa.required || state.db.group_requires_mfa(&user.id).await?)
+    Ok(state.runtime().config.auth.mfa.required || state.db.group_requires_mfa(&user.id).await?)
 }
 
 /// After a correct password: the response asking for a code or a passkey,
@@ -110,7 +110,7 @@ pub async fn after_password(
         .await?;
     let cookie = pending_cookie(&token, PENDING_TTL.as_secs(), secure);
     let rp_id = crate::webauthn::rp_for(state, headers);
-    let passkey = match rp_id {
+    let passkey = match rp_id.as_deref() {
         Some(rp_id) => !state.db.passkeys(&user.id, Some(rp_id)).await?.is_empty(),
         None => false,
     };
@@ -359,7 +359,11 @@ pub struct Setup {
 async fn new_setup(state: &AppState, user: &User) -> ApiResult<Setup> {
     let secret = totp::new_secret();
     state.db.set_pending_totp(&user.id, &secret).await?;
-    let uri = totp::otpauth_uri(&state.config.auth.mfa.issuer, &user.username, &secret);
+    let uri = totp::otpauth_uri(
+        &state.runtime().config.auth.mfa.issuer,
+        &user.username,
+        &secret,
+    );
     let qr_svg = totp::qr_svg(&uri).map_err(|err| {
         warn!(%err, "making the QR code of a TOTP secret");
         ApiError::new(

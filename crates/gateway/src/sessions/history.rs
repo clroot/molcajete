@@ -1,6 +1,7 @@
 //! The connection history: every established session, stored when its
 //! tunnel closes, and deleted after `[history] retention_days`.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use molcajete_protocol::Status;
 use tracing::{error, info, warn};
 
 use super::Registration;
-use crate::config::HistoryConfig;
+use crate::AppState;
 use crate::db::{Database, HistoryEntry, now_millis};
 
 /// Stores the session of `registration`, which closed with `status`.
@@ -46,16 +47,17 @@ const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Deletes sessions that ended more than `[history] retention_days` ago,
 /// now and every hour.
-pub fn start_maintenance(db: Database, config: HistoryConfig) {
-    if config.retention_days == 0 {
-        return;
-    }
+pub fn start_maintenance(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(RETENTION_INTERVAL);
         loop {
             interval.tick().await;
-            let cutoff = now_millis().saturating_sub(config.retention_days as i64 * 86_400_000);
-            match db.delete_history_before(cutoff).await {
+            let retention_days = state.runtime().config.history.retention_days;
+            if retention_days == 0 {
+                continue;
+            }
+            let cutoff = now_millis().saturating_sub(retention_days as i64 * 86_400_000);
+            match state.db.delete_history_before(cutoff).await {
                 Ok(0) => {}
                 Ok(deleted) => info!(deleted, "deleted expired connection history"),
                 Err(err) => warn!(error = %err, "connection history retention failed"),

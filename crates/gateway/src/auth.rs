@@ -175,7 +175,8 @@ pub async fn user_from_headers(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
 ) -> Result<User, ApiError> {
-    if let Some(header_auth) = &state.header_auth
+    let runtime = state.runtime();
+    if let Some(header_auth) = &runtime.header_auth
         && let Some(user) = header_auth.user(state, headers, peer).await
     {
         return user;

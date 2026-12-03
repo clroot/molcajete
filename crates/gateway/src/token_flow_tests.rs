@@ -64,20 +64,9 @@ async fn app(guacd_port: u16) -> App {
     db.set_user_connections(&bob.id, &["granted".into()])
         .await
         .unwrap();
-    let state = Arc::new(AppState {
-        throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, None),
-        ironrdp: Default::default(),
-        plugins: Default::default(),
-        config,
-        db,
-        client_reports: false,
-        tunnels: Default::default(),
-        sessions: Default::default(),
-        oidc: None,
-        ldap: None,
-        header_auth: None,
-        webauthn: None,
-    });
+    let throttle = crate::throttle::LoginThrottle::new(&config.auth.throttle, None);
+    let runtime = crate::Runtime::build(config, false).unwrap();
+    let state = Arc::new(AppState::new(runtime, db, throttle));
     App {
         router: router(state.clone()),
         state,
