@@ -186,12 +186,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [gateway, daemon]
         include:
-          - platform: linux/amd64
+          - target: gateway
+            image: molcajete-gateway
+            platform: linux/amd64
             runner: ubuntu-latest
             arch_slug: amd64
-          - platform: linux/arm64
+          - target: gateway
+            image: molcajete-gateway
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch_slug: arm64
+          - target: daemon
+            image: molcajeted
+            platform: linux/amd64
+            runner: ubuntu-latest
+            arch_slug: amd64
+          - target: daemon
+            image: molcajeted
+            platform: linux/arm64
             runner: ubuntu-24.04-arm
             arch_slug: arm64
     runs-on: ${{ matrix.runner }}
@@ -207,15 +220,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set image name
-        id: img
-        run: |
-          if [ "${{ matrix.target }}" = "gateway" ]; then
-            echo "name=molcajete-gateway" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=molcajeted" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build and push architecture digest
         id: build
         uses: docker/build-push-action@v6
@@ -228,7 +232,7 @@ jobs:
           labels: |
             org.opencontainers.image.version=${{ needs.validate-and-web.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
-          outputs: type=image,name=ghcr.io/molcajete-dev/${{ steps.img.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=ghcr.io/molcajete-dev/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.target }}-${{ matrix.arch_slug }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target }}-${{ matrix.arch_slug }}
 
@@ -266,6 +270,8 @@ jobs:
           pattern: digest-${{ matrix.target }}-*
           path: digests
           merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
 
       - uses: docker/login-action@v3
         with:
@@ -336,10 +342,10 @@ jobs:
           sha256sum molcajete-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
           {
-            echo "sha_linux_x64=$(awk "/molcajete-${TAG}-x86_64-unknown-linux-gnu\.tar\.gz\$/ {print \$1}" SHA256SUMS.txt)"
-            echo "sha_linux_arm64=$(awk "/molcajete-${TAG}-aarch64-unknown-linux-gnu\.tar\.gz\$/ {print \$1}" SHA256SUMS.txt)"
-            echo "sha_macos_arm64=$(awk "/molcajete-${TAG}-aarch64-apple-darwin\.tar\.gz\$/ {print \$1}" SHA256SUMS.txt)"
-            echo "sha_windows_x64=$(awk "/molcajete-${TAG}-x86_64-pc-windows-msvc\.zip\$/ {print \$1}" SHA256SUMS.txt)"
+            echo "sha_linux_x64=$(awk -v f="molcajete-${TAG}-x86_64-unknown-linux-gnu.tar.gz" '$2 == f {print $1}' SHA256SUMS.txt)"
+            echo "sha_linux_arm64=$(awk -v f="molcajete-${TAG}-aarch64-unknown-linux-gnu.tar.gz" '$2 == f {print $1}' SHA256SUMS.txt)"
+            echo "sha_macos_arm64=$(awk -v f="molcajete-${TAG}-aarch64-apple-darwin.tar.gz" '$2 == f {print $1}' SHA256SUMS.txt)"
+            echo "sha_windows_x64=$(awk -v f="molcajete-${TAG}-x86_64-pc-windows-msvc.zip" '$2 == f {print $1}' SHA256SUMS.txt)"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/attest-build-provenance@v2
