@@ -25,6 +25,8 @@ mod resume;
 mod secrets;
 mod sensitive;
 mod sessions;
+#[cfg(feature = "embed-web")]
+mod static_assets;
 mod throttle;
 mod tickets;
 #[cfg(test)]
@@ -58,9 +60,9 @@ use crate::db::{Database, DbError};
 #[derive(clap::Parser, Debug)]
 #[command(version, about)]
 struct Cli {
-    /// Path to the TOML configuration file.
-    #[arg(short, long, env = "MOLCAJETE_CONFIG", default_value = "gateway.toml")]
-    config: PathBuf,
+    /// Path to the TOML configuration file (defaults to `gateway.toml` if present).
+    #[arg(short, long, env = "MOLCAJETE_CONFIG")]
+    config: Option<PathBuf>,
     /// Overrides `server.listen` from the configuration file.
     #[arg(long, env = "MOLCAJETE_LISTEN")]
     listen: Option<SocketAddr>,
@@ -70,6 +72,12 @@ struct Cli {
     /// Overrides `server.data_dir` (where the default SQLite database lives).
     #[arg(long, env = "MOLCAJETE_DATA_DIR")]
     data_dir: Option<PathBuf>,
+    /// Overrides `guacd.host` from the configuration file.
+    #[arg(long, env = "MOLCAJETE_GUACD_HOST")]
+    guacd_host: Option<String>,
+    /// Overrides `guacd.port` from the configuration file.
+    #[arg(long, env = "MOLCAJETE_GUACD_PORT")]
+    guacd_port: Option<u16>,
     /// Overrides `database.url`: `postgres://…`, `mysql://…` or `sqlite://…`.
     #[arg(long, env = "MOLCAJETE_DATABASE_URL", hide_env_values = true)]
     database_url: Option<String>,
@@ -267,9 +275,6 @@ async fn require_session(
 }
 
 fn router(state: Arc<AppState>) -> Router {
-    let static_files =
-        ServeDir::new(&state.config.server.static_dir).append_index_html_on_directories(true);
-
     let api = Router::new()
         .route("/auth/login", post(api::login))
         .route("/auth/login/totp", post(mfa::verify_login))
@@ -410,11 +415,24 @@ fn router(state: Arc<AppState>) -> Router {
             HeaderValue::from_static("no-store"),
         ));
 
-    Router::new()
+    let app = Router::new()
         .nest("/api", api)
         .route("/websocket-tunnel", get(websocket_tunnel))
-        .route("/healthz", get(|| async { "ok" }))
-        .fallback_service(static_files)
+        .route("/healthz", get(|| async { "ok" }));
+    let app = match state.config.server.disk_static_dir() {
+        Some(dir) => {
+            app.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true))
+        }
+        None => {
+            #[cfg(feature = "embed-web")]
+            {
+                app.fallback(static_assets::serve)
+            }
+            #[cfg(not(feature = "embed-web"))]
+            unreachable!("disk_static_dir returns Some when embed-web is disabled")
+        }
+    };
+    app
         // The wasm bundle changes on every build; avoid stale caches.
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
@@ -454,15 +472,26 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     molcajete_telemetry::init_logging(cli.telemetry.log_format, "info,tower_http=warn,pprof=warn");
 
-    let mut config = Config::load(&cli.config)?;
+    let (mut config, loaded_from) =
+        Config::load_optional(cli.config.as_deref(), std::path::Path::new("gateway.toml"))?;
+    match &loaded_from {
+        Some(path) => info!(path = %path.display(), "loaded configuration"),
+        None => info!("no gateway.toml found, using default configuration"),
+    }
     if let Some(listen) = cli.listen {
         config.server.listen = listen;
     }
     if let Some(dir) = cli.static_dir {
-        config.server.static_dir = dir;
+        config.server.static_dir = Some(dir);
     }
     if let Some(dir) = cli.data_dir {
         config.server.data_dir = dir;
+    }
+    if let Some(host) = cli.guacd_host.filter(|h| !h.is_empty()) {
+        config.guacd.host = host;
+    }
+    if let Some(port) = cli.guacd_port {
+        config.guacd.port = port;
     }
     if let Some(url) = cli.database_url.filter(|u| !u.is_empty()) {
         config.database.url = Some(url);
@@ -539,8 +568,12 @@ async fn main() -> anyhow::Result<()> {
 
     molcajete_telemetry::start(&cli.telemetry, "gateway").await?;
     let listen = config.server.listen;
-    if !config.server.static_dir.join("index.html").exists() {
-        warn!(dir = %config.server.static_dir.display(), "static_dir has no index.html");
+    match config.server.disk_static_dir() {
+        Some(dir) if !dir.join("index.html").exists() => {
+            warn!(dir = %dir.display(), "static_dir has no index.html");
+        }
+        Some(_) => {}
+        None => info!("serving embedded web UI"),
     }
 
     let oidc = config.oidc.clone().map(oidc::Oidc::new).transpose()?;

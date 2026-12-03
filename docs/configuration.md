@@ -4,14 +4,16 @@ Authoritative reference for `molcajete-gateway` and `molcajeted` CLI flags, subc
 
 ## Gateway CLI and environment
 
-`molcajete-gateway` reads one TOML configuration file (`--config`, default `gateway.toml`). **Every TOML struct uses `#[serde(deny_unknown_fields)]`**: unknown sections or misspelled keys fail startup immediately.
+`molcajete-gateway` optionally reads a TOML configuration file (`--config`). When `--config` / `MOLCAJETE_CONFIG` is omitted and `gateway.toml` does not exist in the working directory, it starts with built-in defaults; when a path is passed explicitly and missing, startup fails. **Every TOML struct uses `#[serde(deny_unknown_fields)]`**: unknown sections or misspelled keys fail startup immediately.
 
 | Flag | Environment variable | Default | Meaning |
 | --- | --- | --- | --- |
-| `-c`, `--config PATH` | `MOLCAJETE_CONFIG` | `gateway.toml` | Path to the TOML configuration file. |
+| `-c`, `--config PATH` | `MOLCAJETE_CONFIG` | `gateway.toml` (if present) | Path to the TOML configuration file. |
 | `--listen ADDR` | `MOLCAJETE_LISTEN` | | Overrides `[server] listen`. |
-| `--static-dir DIR` | `MOLCAJETE_STATIC_DIR` | | Overrides `[server] static_dir`. |
+| `--static-dir DIR` | `MOLCAJETE_STATIC_DIR` | | Overrides `[server] static_dir` (and takes precedence over the `embed-web` bundle). |
 | `--data-dir DIR` | `MOLCAJETE_DATA_DIR` | | Overrides `[server] data_dir`. |
+| `--guacd-host HOST` | `MOLCAJETE_GUACD_HOST` | | Overrides `[guacd] host`. |
+| `--guacd-port PORT` | `MOLCAJETE_GUACD_PORT` | | Overrides `[guacd] port`. |
 | `--database-url URL` | `MOLCAJETE_DATABASE_URL` | | Overrides `[database] url` when non-empty. |
 | `--client-reports` | `MOLCAJETE_CLIENT_REPORTS` | `false` | Accept browser performance reports at `POST /api/telemetry/client` and expose `clientReports: true` in `/api/settings`. |
 | `--log-format text\|json` | `MOLCAJETE_LOG_FORMAT` | `text` | Log output format (see [Observability](observability.md)). |
@@ -42,7 +44,7 @@ All four subcommands open the database directly using the same configuration, `-
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `listen` | socket addr | `127.0.0.1:8080` | HTTP/WebSocket listen address (`/`, `/api`, `/websocket-tunnel`, `/healthz`). |
-| `static_dir` | path | `web/dist` | Directory containing built UI and wasm assets; warns at startup if `index.html` is absent. |
+| `static_dir` | path | `web/dist` (or embedded) | Directory containing built UI and wasm assets; warns at startup if `index.html` is absent. When built with `--features embed-web` and omitted, serves the bundled UI instead. |
 | `data_dir` | path | `.` | Base directory for default SQLite DB (`molcajete.db`), default recordings directory, and generated `secret.key`. Created if missing. |
 | `binary_tunnel` | bool | `true` | Advertise `molcajete-binary-v1` WebSocket subprotocol. `false` restricts all tunnels to text protocol. |
 | `trusted_proxies` | list of IP/CIDR | `[]` | Reverse proxies trusted to supply `X-Real-IP` and `X-Forwarded-For` when the TCP peer matches. |
