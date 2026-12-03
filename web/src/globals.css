@@ -15,9 +15,17 @@
   }
 
   html,
-  body,
-  #root {
+  body {
     height: 100%;
+  }
+
+  /*
+   * Sized by the dynamic viewport: in a Home Screen web app WebKit counts
+   * the status bar in 100vh and 100lvh, which makes the page scroll.
+   */
+  #root {
+    box-sizing: border-box;
+    height: 100dvh;
   }
 
   html[data-session-view='true'],
@@ -30,16 +38,6 @@
   }
 
   @media (display-mode: standalone) {
-    /*
-     * WebKit replaces the blur under the status bar with a solid fill only
-     * when a full-width fixed element more than 10px tall sits at the top
-     * edge. With the default status-bar style the page starts below the
-     * bar and the safe-area inset is 0, so the strip keeps a minimum height.
-     */
-    :root {
-      --app-top-inset: max(env(safe-area-inset-top, 0px), 12px);
-    }
-
     html,
     body {
       overscroll-behavior-y: none;
