@@ -498,7 +498,14 @@ pub async fn list_connections(
     State(state): State<Arc<AppState>>,
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<impl IntoResponse> {
-    Ok(Json(state.db.connection_summaries(&user).await?))
+    if !state.plugins.is_empty() {
+        state.plugins.ensure_all_fresh().await;
+    }
+    let mut summaries = state.db.connection_summaries(&user).await?;
+    for summary in &mut summaries {
+        summary.plugin_id = state.plugins.plugin_id_for_protocol(&summary.protocol);
+    }
+    Ok(Json(summaries))
 }
 
 /// Stored credentials are never returned, to anyone: the connection names
@@ -517,7 +524,10 @@ pub const PROTOCOLS: &[&str] = &["vnc", "rdp", "ssh", "telnet", "kubernetes"];
 const MAX_HANDSHAKE_TIMEOUT: u64 = 3600;
 
 /// Trims and checks a connection from the browser.
-fn validate_connection(mut c: ConnectionRecord) -> ApiResult<ConnectionRecord> {
+fn validate_connection(
+    mut c: ConnectionRecord,
+    is_known_protocol: impl FnOnce(&str) -> bool,
+) -> ApiResult<ConnectionRecord> {
     c.id = c.id.trim().to_owned();
     c.name = c.name.trim().to_owned();
     c.protocol = c.protocol.trim().to_ascii_lowercase();
@@ -534,7 +544,7 @@ fn validate_connection(mut c: ConnectionRecord) -> ApiResult<ConnectionRecord> {
     if c.name.is_empty() || c.name.chars().count() > 255 {
         return Err(ApiError::bad_request("The name needs 1–255 characters."));
     }
-    if !PROTOCOLS.contains(&c.protocol.as_str()) {
+    if !PROTOCOLS.contains(&c.protocol.as_str()) && !is_known_protocol(&c.protocol) {
         return Err(ApiError::bad_request(format!(
             "Unsupported protocol {:?}.",
             c.protocol
@@ -604,10 +614,15 @@ pub async fn create_connection(
     address: ClientAddress,
     Json(body): Json<ConnectionRecord>,
 ) -> ApiResult<(StatusCode, Json<ConnectionRecord>)> {
-    let c = validate_connection(body)?;
+    let proto_lower = body.protocol.trim().to_ascii_lowercase();
+    if !PROTOCOLS.contains(&proto_lower.as_str()) {
+        state.plugins.ensure_all_fresh().await;
+    }
+    let c = validate_connection(body, |p| state.plugins.has_protocol(p))?;
+    let extra_secrets = state.plugins.secret_parameters_for(&c.protocol);
     let created = state
         .db
-        .create_connection(&c)
+        .create_connection_with_secrets(&c, &extra_secrets)
         .await
         .map_err(|err| match err {
             DbError::Conflict => ApiError::new(
@@ -658,9 +673,19 @@ pub async fn update_connection(
     Json(mut body): Json<ConnectionRecord>,
 ) -> ApiResult<Json<ConnectionRecord>> {
     body.id = id;
-    let c = validate_connection(body)?;
-    let before = state.db.connection(&c.id).await?;
-    let updated = state.db.update_connection(&c).await?;
+    let proto_lower = body.protocol.trim().to_ascii_lowercase();
+    if !PROTOCOLS.contains(&proto_lower.as_str()) {
+        state.plugins.ensure_all_fresh().await;
+    }
+    let before = state.db.connection(&body.id).await?;
+    let c = validate_connection(body, |p| {
+        state.plugins.has_protocol(p) || before.protocol == p
+    })?;
+    let extra_secrets = state.plugins.secret_parameters_for(&c.protocol);
+    let updated = state
+        .db
+        .update_connection_with_secrets(&c, &extra_secrets)
+        .await?;
     // Credentials given a value: the audit log shows they changed.
     let replaced = c
         .parameters
@@ -1806,7 +1831,7 @@ mod tests {
 
     #[test]
     fn validates_connections() {
-        let c = validate_connection(record("desk-1")).unwrap();
+        let c = validate_connection(record("desk-1"), |_| false).unwrap();
         assert_eq!((c.name.as_str(), c.protocol.as_str()), ("Desktop", "vnc"));
         assert_eq!((c.guacd_host, c.guacd_port), (None, None));
         // The timeout applies to the default guacd too.
@@ -1816,7 +1841,7 @@ mod tests {
                 guacd_handshake_timeout: Some(bad),
                 ..record("desk-1")
             };
-            assert!(validate_connection(c).is_err(), "{bad}");
+            assert!(validate_connection(c, |_| false).is_err(), "{bad}");
         }
         assert_eq!(c.parent_id, None);
         assert_eq!(
@@ -1830,11 +1855,12 @@ mod tests {
         assert_eq!(c.clear_secrets, ["password".to_owned()].into());
         let mut unknown = record("x");
         unknown.attributes.insert("hostname".into(), "true".into());
-        assert!(validate_connection(unknown).is_err());
-        assert!(validate_connection(record("has space")).is_err());
-        assert!(validate_connection(record("")).is_err());
+        assert!(validate_connection(unknown, |_| false).is_err());
+        assert!(validate_connection(record("has space"), |_| false).is_err());
+        assert!(validate_connection(record(""), |_| false).is_err());
         let mut bad = record("x");
         bad.protocol = "ftp".into();
-        assert!(validate_connection(bad).is_err());
+        assert!(validate_connection(bad.clone(), |_| false).is_err());
+        assert!(validate_connection(bad, |p| p == "ftp").is_ok());
     }
 }

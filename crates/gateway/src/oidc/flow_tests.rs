@@ -59,6 +59,7 @@ async fn sso(extra: &str) -> Sso {
     let state = Arc::new(AppState {
         throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, None),
         ironrdp: Default::default(),
+        plugins: Default::default(),
         config,
         db,
         client_reports: false,
@@ -651,6 +652,7 @@ async fn unreachable_provider_is_reported() {
     let state = Arc::new(AppState {
         throttle: crate::throttle::LoginThrottle::new(&sso.state.config.auth.throttle, None),
         ironrdp: Default::default(),
+        plugins: Default::default(),
         config: sso.state.config.clone(),
         db: sso.state.db.clone(),
         client_reports: false,

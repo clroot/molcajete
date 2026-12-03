@@ -19,6 +19,7 @@ mod ironrdp;
 mod ldap;
 mod mfa;
 mod oidc;
+mod plugins;
 mod proxy;
 mod recording;
 mod resume;
@@ -46,7 +47,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, RawQuery, Request, State, Web
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use clap::Parser as _;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -81,6 +82,9 @@ struct Cli {
     /// Overrides `database.url`: `postgres://…`, `mysql://…` or `sqlite://…`.
     #[arg(long, env = "MOLCAJETE_DATABASE_URL", hide_env_values = true)]
     database_url: Option<String>,
+    /// External protocol plugins (`id=url`, comma-separated or repeated).
+    #[arg(long = "plugin", env = "MOLCAJETE_PLUGINS", value_delimiter = ',')]
+    plugins: Vec<String>,
     /// Accept performance reports from the browser client
     /// (`POST /api/telemetry/client`), logged and recorded as metrics.
     #[arg(long, env = "MOLCAJETE_CLIENT_REPORTS")]
@@ -142,6 +146,8 @@ pub struct AppState {
     pub throttle: throttle::LoginThrottle,
     /// One-time credentials for IronRDP's web client.
     pub ironrdp: ironrdp::Grants,
+    /// Configured external protocol plugins.
+    pub plugins: Arc<plugins::PluginRegistry>,
 }
 
 impl AppState {
@@ -326,7 +332,25 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/connections/{id}/parent", put(api::move_connection))
         .route("/connections/{id}/tickets", post(tickets::create))
         .route("/connections/{id}/ironrdp", post(ironrdp::create))
+        .route(
+            "/connections/{id}/plugin-session",
+            post(plugins::create_session),
+        )
         .route("/tickets/{ticket}", get(tickets::info))
+        .route(
+            "/tickets/{ticket}/plugin-session",
+            post(plugins::create_ticket_session),
+        )
+        .route(
+            "/plugin-sessions/{id}/heartbeat",
+            post(plugins::heartbeat_session),
+        )
+        .route("/plugin-sessions/{id}", delete(plugins::end_session))
+        .route("/protocols", get(plugins::list_protocols))
+        .route(
+            "/plugins/{plugin_id}/actions/{action_id}",
+            post(plugins::run_action),
+        )
         .route("/tokens", get(tokens::list).post(tokens::create))
         .route("/tokens/{id}", delete(tokens::revoke))
         .route(
@@ -418,6 +442,8 @@ fn router(state: Arc<AppState>) -> Router {
     let app = Router::new()
         .nest("/api", api)
         .route("/websocket-tunnel", get(websocket_tunnel))
+        .route("/plugins/{plugin_id}", any(plugins::proxy_root))
+        .route("/plugins/{plugin_id}/{*rest}", any(plugins::proxy))
         .route("/healthz", get(|| async { "ok" }));
     let app = match state.config.server.disk_static_dir() {
         Some(dir) => {
@@ -495,6 +521,18 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(url) = cli.database_url.filter(|u| !u.is_empty()) {
         config.database.url = Some(url);
+    }
+    if !cli.plugins.is_empty() {
+        for raw in &cli.plugins {
+            for plugin in config::parse_plugins_env(raw)? {
+                if let Some(existing) = config.plugins.iter_mut().find(|p| p.id == plugin.id) {
+                    existing.url = plugin.url;
+                } else {
+                    config.plugins.push(plugin);
+                }
+            }
+        }
+        config.validate()?;
     }
 
     if let Some(Command::SetPassword { username }) = cli.command {
@@ -636,9 +674,13 @@ async fn main() -> anyhow::Result<()> {
     audit::start_maintenance(db.clone(), config.audit.clone());
     sessions::history::start_maintenance(db.clone(), config.history.clone());
 
+    let plugins = plugins::PluginRegistry::load(&config.plugins)?;
+    plugins.refresh_all().await;
+
     let state = Arc::new(AppState {
         throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
         ironrdp: ironrdp::Grants::default(),
+        plugins,
         config,
         db,
         client_reports: cli.client_reports,
@@ -734,6 +776,8 @@ mod tests {
         db.set_user_connections(&bob.id, &["granted".into()])
             .await
             .unwrap();
+        let plugins = crate::plugins::PluginRegistry::load(&config.plugins).unwrap();
+        plugins.refresh_all().await;
         let state = Arc::new(AppState {
             throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
             header_auth: config
@@ -742,6 +786,7 @@ mod tests {
                 .map(|c| crate::header_auth::HeaderAuth::new(c).unwrap()),
             webauthn: crate::webauthn::RelyingParties::new(&config).unwrap(),
             ironrdp: crate::ironrdp::Grants::default(),
+            plugins,
             config,
             db,
             client_reports: false,

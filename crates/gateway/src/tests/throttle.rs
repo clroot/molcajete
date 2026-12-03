@@ -17,6 +17,7 @@ fn replica(app: &TestApp) -> Router {
         header_auth: None,
         webauthn: None,
         ironrdp: crate::ironrdp::Grants::default(),
+        plugins: Default::default(),
         config,
         db,
         client_reports: false,

@@ -14,6 +14,9 @@ pub struct Config {
     pub server: ServerConfig,
     #[serde(default)]
     pub guacd: GuacdConfig,
+    /// `[[plugins]]`: external protocol plugins (separate HTTP/WebSocket services).
+    #[serde(default)]
+    pub plugins: Vec<PluginConfig>,
     #[serde(default)]
     pub database: DatabaseConfig,
     #[serde(default)]
@@ -1012,6 +1015,115 @@ fn default_handshake_timeout() -> u64 {
     15
 }
 
+/// `[[plugins]]`: an external out-of-process protocol plugin.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginConfig {
+    /// Unique identifier for the plugin (also used in `/plugins/<id>/...`).
+    pub id: String,
+    /// Base URL of the plugin's HTTP/WebSocket server (`http://...` or `https://...`).
+    pub url: String,
+    /// Shared secret sent as `Authorization: Bearer <secret>` on internal API requests.
+    #[serde(default)]
+    pub shared_secret: Option<String>,
+    /// Path to a file containing the shared secret.
+    #[serde(default)]
+    pub shared_secret_file: Option<PathBuf>,
+    /// Timeout for manifest and internal API requests, in seconds.
+    #[serde(default = "default_plugin_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+fn default_plugin_timeout_secs() -> u64 {
+    10
+}
+
+impl PluginConfig {
+    /// Returns the plugin base URL without a trailing slash.
+    pub fn normalized_url(&self) -> String {
+        self.url.trim().trim_end_matches('/').to_owned()
+    }
+
+    /// Reads the shared secret from `shared_secret_file` or `shared_secret`.
+    pub fn resolve_secret(&self) -> anyhow::Result<Option<String>> {
+        if let Some(path) = &self.shared_secret_file {
+            let secret = std::fs::read_to_string(path).with_context(|| {
+                format!(
+                    "reading plugins.{}.shared_secret_file {}",
+                    self.id,
+                    path.display()
+                )
+            })?;
+            return Ok(Some(secret.trim().to_owned()).filter(|s| !s.is_empty()));
+        }
+        Ok(self
+            .shared_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned))
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if !is_valid_plugin_id(&self.id) {
+            bail!(
+                "plugin {:?}: id must be 1–64 lowercase ASCII letters, digits, '-' or '_' starting with a letter or digit",
+                self.id
+            );
+        }
+        let parsed = url::Url::parse(self.url.trim())
+            .with_context(|| format!("plugin {:?}: invalid url {:?}", self.id, self.url))?;
+        if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
+            bail!(
+                "plugin {:?}: url must be an http(s) URL with a host",
+                self.id
+            );
+        }
+        if self.shared_secret.is_some() && self.shared_secret_file.is_some() {
+            bail!(
+                "plugin {:?}: set shared_secret or shared_secret_file, not both",
+                self.id
+            );
+        }
+        if self.timeout_secs == 0 {
+            bail!("plugin {:?}: timeout_secs must be at least 1", self.id);
+        }
+        Ok(())
+    }
+}
+
+pub fn is_valid_plugin_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && !bytes[0].is_ascii_uppercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
+
+/// Parses comma-separated `id=url` plugin definitions (as in `MOLCAJETE_PLUGINS`).
+pub fn parse_plugins_env(raw: &str) -> anyhow::Result<Vec<PluginConfig>> {
+    let mut out = Vec::new();
+    for item in raw.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let Some((id, url)) = item.split_once('=') else {
+            bail!("invalid plugin specification {item:?}: expected id=url");
+        };
+        out.push(PluginConfig {
+            id: id.trim().to_owned(),
+            url: url.trim().to_owned(),
+            shared_secret: None,
+            shared_secret_file: None,
+            timeout_secs: default_plugin_timeout_secs(),
+        });
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserConfig {
@@ -1078,7 +1190,7 @@ impl Config {
         Ok(config)
     }
 
-    fn validate(&self) -> anyhow::Result<()> {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
         let mut seen = std::collections::HashSet::new();
         for c in &self.connections {
             if !seen.insert(c.id.as_str()) {
@@ -1090,6 +1202,13 @@ impl Config {
                     "connection {:?}: guacd handshake_timeout needs 1–3600 seconds",
                     c.id
                 );
+            }
+        }
+        let mut seen_plugins = std::collections::HashSet::new();
+        for plugin in &self.plugins {
+            plugin.validate()?;
+            if !seen_plugins.insert(plugin.id.as_str()) {
+                bail!("duplicate plugin id {:?}", plugin.id);
             }
         }
         if self.secrets.key.is_some() && self.secrets.key_file.is_some() {
@@ -1419,5 +1538,52 @@ mod tests {
         let invalid = dir.path().join("invalid.toml");
         std::fs::write(&invalid, "unknown_key = true\n").unwrap();
         assert!(Config::load_optional(None, &invalid).is_err());
+    }
+
+    #[test]
+    fn validates_plugins_and_parses_env() {
+        let parse = |toml: &str| -> anyhow::Result<Config> {
+            let config: Config = toml::from_str(toml)?;
+            config.validate()?;
+            Ok(config)
+        };
+        let ok = parse(
+            r#"
+            [[plugins]]
+            id = "sunshine"
+            url = "http://molcajete-sunshine:4830/"
+            shared_secret = "dev-secret"
+            timeout_secs = 15
+            "#,
+        )
+        .unwrap();
+        assert_eq!(ok.plugins.len(), 1);
+        assert_eq!(
+            ok.plugins[0].normalized_url(),
+            "http://molcajete-sunshine:4830"
+        );
+        assert_eq!(
+            ok.plugins[0].resolve_secret().unwrap().as_deref(),
+            Some("dev-secret")
+        );
+
+        for bad in [
+            "[[plugins]]\nid = \"Bad\"\nurl = \"http://localhost:4830\"",
+            "[[plugins]]\nid = \"-bad\"\nurl = \"http://localhost:4830\"",
+            "[[plugins]]\nid = \"sunshine\"\nurl = \"ftp://localhost:4830\"",
+            "[[plugins]]\nid = \"sunshine\"\nurl = \"http://localhost:4830\"\nshared_secret = \"a\"\nshared_secret_file = \"/b\"",
+            "[[plugins]]\nid = \"sunshine\"\nurl = \"http://localhost:4830\"\ntimeout_secs = 0",
+            "[[plugins]]\nid = \"sunshine\"\nurl = \"http://a:1\"\n[[plugins]]\nid = \"sunshine\"\nurl = \"http://b:2\"",
+        ] {
+            assert!(parse(bad).is_err(), "expected error for:\n{bad}");
+        }
+
+        let parsed =
+            parse_plugins_env("sunshine=http://sunshine:4830, , other=https://127.0.0.1:9000/")
+                .unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "sunshine");
+        assert_eq!(parsed[1].id, "other");
+        assert!(parse_plugins_env("missing-equals").is_err());
     }
 }

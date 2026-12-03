@@ -67,6 +67,7 @@ async fn app(guacd_port: u16) -> App {
     let state = Arc::new(AppState {
         throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, None),
         ironrdp: Default::default(),
+        plugins: Default::default(),
         config,
         db,
         client_reports: false,
