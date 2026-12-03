@@ -98,7 +98,7 @@ Press **Ctrl+Alt+Shift** (or tap the menu button) to open the session menu:
   - **Terminal key bar** (shown automatically on touch devices): `Esc`, `Tab`, `Ctrl`, arrows (auto-repeat on hold), `Alt`, paste, `|` `/` `-` `~`, `Home`, `End`, `PgUp`, `PgDn`, keyboard toggle, and session menu button.
   - **Desktop key bar** (configured per connection with *Show key bar by default* or toggled in the menu): `Cmd`, `Ctrl`, `Alt`, `Shift`, `Esc`, `Tab`, arrows, `Home`, `End`, `PgUp`, `PgDn`, `Del`, keyboard toggle, and session menu button.
   - Tapping a modifier (`Ctrl`, `Alt`, `Shift`, `Cmd`) once holds it for the next key press (`once`); tapping again locks it (`locked`); tapping a third time releases it (`off`).
-- **Standalone web app (iPadOS / mobile)**: adding molcajete to the Home Screen launches it in `standalone` display mode with safe-area padding, a solid strip under the status bar instead of the system blur, and without Safari's tab bar so shortcuts like `Cmd+T` and `Cmd+N` reach the remote session.
+- **Standalone web app (iPadOS / mobile)**: adding molcajete to the Home Screen launches it in `standalone` display mode below an opaque status bar in the page's colour, with the pages and remote sessions filling the rest of the screen, and without Safari's tab bar so shortcuts like `Cmd+T` and `Cmd+N` reach the remote session. iPadOS keeps the status-bar setting an app had when it was added to the Home Screen; if a gap or a blur shows under the status bar, remove the app and add it again.
 
 ### Audio autoplay
 
