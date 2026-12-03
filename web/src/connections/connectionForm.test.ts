@@ -2,12 +2,15 @@ import {describe, expect, test} from 'bun:test';
 import {
   changeProtocol,
   clearSecret,
+  countJumpHops,
+  countVisualEffects,
   keepSecret,
   otherStoredSecrets,
   secretState,
   emptyConnectionForm,
   extraParameter,
   slugify,
+  tabBadgeCounts,
   toConnection,
   toConnectionForm,
 } from './connectionForm';
@@ -292,5 +295,78 @@ describe('jump hosts', () => {
     expect(requiredLabel('jump-host-password')).toBe('Jump host password');
     expect(requiredLabel('jump-host-2-password')).toBe('Jump host 2 password');
     expect(requiredLabel('password')).toBe('password');
+  });
+});
+
+describe('tabs and badges', () => {
+  test('validation failures point to the tab holding the invalid field', () => {
+    const form = toConnectionForm(rdp);
+    expect(toConnection({...form, name: ' '})).toMatchObject({ok: false, tab: 'connection'});
+    expect(toConnection({...form, guacdPort: 'abc'})).toMatchObject({ok: false, tab: 'advanced'});
+    expect(toConnection({...form, guacdHandshakeTimeout: '0'})).toMatchObject({
+      ok: false,
+      tab: 'advanced',
+    });
+  });
+
+  test('counts jump hops across newlines and commas', () => {
+    expect(countJumpHops(undefined)).toBe(0);
+    expect(countJumpHops('  ')).toBe(0);
+    expect(countJumpHops('admin@b1:22')).toBe(1);
+    expect(countJumpHops('admin@b1:22\nops@b2, dev@b3 , ')).toBe(3);
+  });
+
+  test('counts enabled visual effects for RDP only', () => {
+    const freshRdp = changeProtocol({...emptyConnectionForm(), name: 'Office'}, 'rdp', true);
+    expect(countVisualEffects(freshRdp)).toBe(0);
+    expect(
+      countVisualEffects({
+        ...freshRdp,
+        fields: {...freshRdp.fields, 'enable-wallpaper': 'true', 'enable-theming': 'true'},
+      }),
+    ).toBe(2);
+    expect(
+      countVisualEffects({
+        ...emptyConnectionForm(),
+        protocol: 'ssh',
+        fields: {'enable-wallpaper': 'true'},
+      }),
+    ).toBe(0);
+  });
+
+  test('computes non-default tab badge counts', () => {
+    const freshRdp = changeProtocol({...emptyConnectionForm(), name: 'Office'}, 'rdp', true);
+    expect(tabBadgeCounts(freshRdp)).toEqual({display: 0, features: 0, advanced: 0});
+
+    const configured = {
+      ...freshRdp,
+      desktopKeyBar: true,
+      guacdHost: '10.0.0.5',
+      guacdHandshakeTimeout: '30',
+      storedSecrets: ['password', 'sftp-password'],
+      extras: [extraParameter('color-depth', '24')],
+      rdpClient: {client: 'ironrdp' as const, canSwitch: true},
+      fields: {
+        ...freshRdp.fields,
+        dpi: '144',
+        'server-layout': 'ko-kr-qwerty',
+        'enable-wallpaper': 'true',
+        'read-only': 'true',
+        'enable-drive': 'true',
+        'jump-hosts': 'jump@bastion',
+      },
+    };
+    expect(tabBadgeCounts(configured)).toEqual({
+      display: 5, // wallpaper + dpi + server-layout + desktopKeyBar + read-only
+      features: 2, // enable-drive + ironrdp
+      advanced: 5, // jump-hosts + guacdHost + timeout + sftp-password + color-depth
+    });
+
+    // Turning on recording disables IronRDP, so it no longer counts toward features.
+    const recorded = {
+      ...configured,
+      recording: {...configured.recording, record: true},
+    };
+    expect(tabBadgeCounts(recorded).features).toBe(2); // enable-drive + recording
   });
 });
