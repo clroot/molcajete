@@ -46,6 +46,12 @@ cargo run -p molcajete-gateway -- --config gateway.toml
 
 Set `MOLCAJETE_GATEWAY` when running `bun run dev` if the gateway is not on `http://127.0.0.1:8080`.
 
+#### Localization (i18n)
+
+- Translation catalogs live in `web/src/i18n/locales/en/` and `web/src/i18n/locales/ko/`, split by area (`common`, `auth`, `connections`, `admin`, `session`). TypeScript (`satisfies Record<MessageKey, string>`) and `web/src/i18n/i18n.test.ts` verify key and `{placeholder}` parity across locales.
+- `I18nProvider` (`web/src/i18n/I18nProvider.tsx`) syncs the active locale (`localStorage` key `molcajete.locale`, defaulting to `navigator.languages` / `navigator.language`) with `<html lang>` and `@astryxdesign/core/i18n`'s `InternationalizationProvider` (loading `@astryxdesign/core/locales/ko-KR.generated.js` for Korean).
+- To add a new locale: create `web/src/i18n/locales/<tag>/`, register it in `SUPPORTED_LOCALES` and `CATALOGS` in `web/src/i18n/index.ts`, load Astryx's matching `@astryxdesign/core/locales/<tag>.generated.js` catalog in `web/src/i18n/I18nProvider.tsx`, add it to `web/src/i18n/i18n.test.ts`, and run `(cd web && bun run check)`.
+
 ## Checks and CI
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:

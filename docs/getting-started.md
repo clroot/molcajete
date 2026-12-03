@@ -35,6 +35,7 @@ Open `http://127.0.0.1:8080` and sign in as `admin` / `change-me`.
 
 - By default the gateway stores users, groups, and connections in SQLite at `./molcajete.db`.
 - `[[users]]` and `[[connections]]` in `gateway.toml` are imported once when that username or connection id does not exist yet; subsequent edits happen in the web UI.
+- The web UI follows your browser language (English or Korean) and can be switched at any time on the sign-in page or from the sidebar **Account** menu.
 
 ### Run `molcajeted` alongside stock `guacd`
 
