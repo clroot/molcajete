@@ -15,14 +15,14 @@ import {terminalKeys} from './terminal';
 const styles = stylex.create({
   topLeft: {
     position: 'fixed',
-    top: 'calc(env(safe-area-inset-top, 0px) + 8px)',
+    top: 'calc(var(--app-top-inset) + 8px)',
     left: 8,
     pointerEvents: 'none',
     whiteSpace: 'pre',
   },
   topCenter: {
     position: 'fixed',
-    top: 'calc(env(safe-area-inset-top, 0px) + 8px)',
+    top: 'calc(var(--app-top-inset) + 8px)',
     left: '50%',
     transform: 'translateX(-50%)',
     pointerEvents: 'none',
@@ -36,7 +36,7 @@ const styles = stylex.create({
   },
   topRight: {
     position: 'fixed',
-    top: 'calc(env(safe-area-inset-top, 0px) + 8px)',
+    top: 'calc(var(--app-top-inset) + 8px)',
     right: 8,
     pointerEvents: 'none',
   },

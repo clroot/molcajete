@@ -30,7 +30,7 @@ const styles = stylex.create({
   frame: {
     position: 'fixed',
     inset: 0,
-    paddingTop: 'env(safe-area-inset-top, 0px)',
+    paddingTop: 'var(--app-top-inset)',
     backgroundColor: 'black',
     touchAction: 'none',
     overscrollBehavior: 'none',
