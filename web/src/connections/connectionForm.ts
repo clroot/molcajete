@@ -1,6 +1,7 @@
 // The connection form's state and its conversion from/to the API shape.
 // Kept free of React so the rules can be tested directly.
 import {ATTRIBUTES, type Connection} from '../api';
+import {translate, type TranslateFn} from '../i18n';
 import {isTerminal} from '../session/terminal';
 import {protocolInfo} from './protocols';
 import {JUMP_HOST_PARAMETERS} from './jumpHosts';
@@ -254,11 +255,11 @@ export function isHandshakeTimeoutValid(form: ConnectionForm) {
 
 export type FormResult = {ok: true; connection: Connection} | {ok: false; reason: string};
 
-export function toConnection(form: ConnectionForm): FormResult {
-  if (!form.name.trim()) return {ok: false, reason: 'Give the connection a name.'};
-  if (!isGuacdPortValid(form)) return {ok: false, reason: 'The guacd port must be a number.'};
+export function toConnection(form: ConnectionForm, t: TranslateFn = translate): FormResult {
+  if (!form.name.trim()) return {ok: false, reason: t('connections.form.validation.missingName')};
+  if (!isGuacdPortValid(form)) return {ok: false, reason: t('connections.form.validation.invalidPort')};
   if (!isHandshakeTimeoutValid(form)) {
-    return {ok: false, reason: 'The handshake timeout must be 1 to 3600 seconds.'};
+    return {ok: false, reason: t('connections.form.validation.invalidTimeout')};
   }
   const guacdHost = form.guacdHost.trim();
   const guacdPort = form.guacdPort.trim();

@@ -2,8 +2,9 @@ import {VStack} from '@astryxdesign/core/Stack';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Text} from '@astryxdesign/core/Text';
+import {useT} from '../i18n';
 import ParameterInput, {type StoredSecret} from './ParameterInput';
-import {JUMP_HOST_FIELDS} from './jumpHosts';
+import {getJumpHostFields} from './jumpHosts';
 
 type Props = {
   fields: Record<string, string>;
@@ -13,15 +14,15 @@ type Props = {
 
 /** The *SSH jump hosts* section, collapsed unless a jump host is set. */
 export default function JumpHostSettings({fields, onChange, storedSecret}: Props) {
+  const t = useT();
   const isInUse = Boolean(fields['jump-hosts']);
   return (
-    <Collapsible defaultIsOpen={isInUse} trigger={<Heading level={3}>SSH jump hosts</Heading>}>
+    <Collapsible
+      defaultIsOpen={isInUse}
+      trigger={<Heading level={3}>{t('connections.jumpHosts.heading')}</Heading>}>
       <VStack gap={4} paddingBlockStart={3}>
-        <Text color="secondary">
-          Reach a server that only a bastion can reach. Missing passwords are asked for when the session
-          starts.
-        </Text>
-        {JUMP_HOST_FIELDS.map(field => (
+        <Text color="secondary">{t('connections.jumpHosts.description')}</Text>
+        {getJumpHostFields(t).map(field => (
           <ParameterInput
             key={field.name}
             field={field}

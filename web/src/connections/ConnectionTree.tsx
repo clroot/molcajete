@@ -4,6 +4,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {VStack} from '@astryxdesign/core/Stack';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import type {ConnectionSummary, Folder} from '../api';
+import {useT} from '../i18n';
 import {rowLabel} from './columns';
 import {buildTree, filterTree, folderRowIds, type TreeRow} from './tree';
 
@@ -21,6 +22,7 @@ type Props = {
  * them opened; clearing it returns to the folders the user had open.
  */
 export default function ConnectionTree({folders, connections, columns, emptyState}: Props) {
+  const t = useT();
   const tree = useMemo(() => buildTree(folders, connections), [folders, connections]);
   const [query, setQuery] = useState('');
   const shown = useMemo(() => filterTree(tree, query), [tree, query]);
@@ -53,9 +55,9 @@ export default function ConnectionTree({folders, connections, columns, emptyStat
     <VStack gap={3}>
       <TextInput
         type="search"
-        label="Search connections"
+        label={t('connections.tree.searchLabel')}
         isLabelHidden
-        placeholder="Search by name, host or folder"
+        placeholder={t('connections.tree.searchPlaceholder')}
         startIcon="search"
         value={query}
         onChange={setQuery}
@@ -69,8 +71,8 @@ export default function ConnectionTree({folders, connections, columns, emptyStat
         plugins={{tree: treePlugin}}
         emptyState={
           <EmptyState
-            title="Nothing matches"
-            description={`No folder or connection matches “${query.trim()}”.`}
+            title={t('connections.tree.nothingMatchesTitle')}
+            description={t('connections.tree.nothingMatchesDescription', {query: query.trim()})}
           />
         }
       />

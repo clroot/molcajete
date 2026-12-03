@@ -1,4 +1,5 @@
 import {TextInput} from '@astryxdesign/core/TextInput';
+import {useT} from '../i18n';
 import {isPasskeyNameTooLong, MAX_PASSKEY_NAME} from './mfa';
 
 type Props = {
@@ -11,16 +12,17 @@ type Props = {
 
 /** The name of a new passkey, to tell it from others later. */
 export default function PasskeyNameField({value, onChange, isDisabled, hasAutoFocus, size}: Props) {
+  const t = useT();
   return (
     <TextInput
-      label="Name"
-      description="To recognize it later, for example the device or key it is on."
+      label={t('common.name')}
+      description={t('auth.passkey.nameDescription')}
       value={value}
       onChange={onChange}
       autoComplete="off"
       status={
         isPasskeyNameTooLong(value)
-          ? {type: 'error', message: `Use at most ${MAX_PASSKEY_NAME} characters.`}
+          ? {type: 'error', message: t('auth.passkey.nameTooLong', {max: MAX_PASSKEY_NAME})}
           : undefined
       }
       isDisabled={isDisabled}

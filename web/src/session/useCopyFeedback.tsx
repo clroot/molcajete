@@ -2,6 +2,8 @@ import {useCallback, useEffect, useRef} from 'react';
 import {useToast} from '@astryxdesign/core/Toast';
 import {Kbd} from '@astryxdesign/core/Kbd';
 import {Button} from '@astryxdesign/core/Button';
+import {translate} from '../i18n';
+import {formatParts} from '../i18n/formatParts';
 import type {SessionEvent} from './client';
 import {terminalKeys} from './terminal';
 
@@ -27,18 +29,15 @@ export function useCopyFeedback(isTerminal: boolean, hasKeyboard = true) {
       const {showToast, isTerminal} = latest.current;
       if (!isTerminal) return;
       if (copied) {
-        showToast({body: 'Copied to the clipboard.', uniqueID: TOAST_ID, autoHideDuration: 2000});
+        showToast({body: translate('session.copy.copiedToast'), uniqueID: TOAST_ID, autoHideDuration: 2000});
         return;
       }
       showToast({
-        body: fromSelection ? (
-          <>
-            The browser did not allow copying the selection. Press <Kbd keys={terminalKeys.copy} /> to copy
-            it.
-          </>
-        ) : (
-          'The browser did not allow copying the selection.'
-        ),
+        body: fromSelection
+          ? formatParts(translate('session.copy.blockedWithShortcut'), {
+              key: <Kbd keys={terminalKeys.copy} />,
+            })
+          : translate('session.copy.blocked'),
         type: 'error',
         uniqueID: TOAST_ID,
         isAutoHide: true,
@@ -48,10 +47,10 @@ export function useCopyFeedback(isTerminal: boolean, hasKeyboard = true) {
     // A tap on the toast is the gesture the browser asks for.
     const offerCopy = (text: string) => {
       const dismiss = latest.current.showToast({
-        body: 'The browser did not copy the selection by itself.',
+        body: translate('session.copy.offerCopy'),
         endContent: (
           <Button
-            label="Copy"
+            label={translate('session.copy.button')}
             variant="ghost"
             onClick={() => {
               dismiss();

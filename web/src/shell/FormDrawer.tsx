@@ -5,6 +5,7 @@ import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
 import {Button} from '@astryxdesign/core/Button';
 import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
 import {HStack} from '@astryxdesign/core/Stack';
+import {useT} from '../i18n';
 
 type FormDrawerProps = {
   isOpen: boolean;
@@ -55,9 +56,10 @@ type FormActionsProps = {
 };
 
 export function FormActions({formId, submitLabel, isSaving, onCancel}: FormActionsProps) {
+  const t = useT();
   return (
     <HStack gap={2} hAlign="end">
-      <Button label="Cancel" variant="secondary" onClick={onCancel} />
+      <Button label={t('common.cancel')} variant="secondary" onClick={onCancel} />
       <Button label={submitLabel} variant="primary" type="submit" form={formId} isLoading={isSaving} />
     </HStack>
   );

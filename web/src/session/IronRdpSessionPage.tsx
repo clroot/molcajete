@@ -12,6 +12,8 @@ import {Button} from '@astryxdesign/core/Button';
 import {Kbd} from '@astryxdesign/core/Kbd';
 import {Text} from '@astryxdesign/core/Text';
 import {api} from '../api';
+import {translate, useT} from '../i18n';
+import {formatParts} from '../i18n/formatParts';
 import StatusOverlay from './StatusOverlay';
 import SessionMenuButton from './SessionMenuButton';
 import {useMenuShortcut} from './useMenuShortcut';
@@ -88,6 +90,7 @@ export default function IronRdpSessionPage({
   onSwitchClient,
 }: Props) {
   useSessionSurface();
+  const t = useT();
   const [rdp, setRdp] = useState<RdpModule | null>(null);
   const [ui, setUi] = useState<UserInteraction | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>({kind: 'connecting'});
@@ -106,7 +109,7 @@ export default function IronRdpSessionPage({
         isCurrent &&
         setStatus({
           kind: 'failed',
-          title: 'The client could not start',
+          title: translate('session.ironrdp.startFailedTitle'),
           detail: describeIronRdpError(err).detail,
         }),
     );
@@ -132,8 +135,8 @@ export default function IronRdpSessionPage({
       () =>
         setStatus({
           kind: 'failed',
-          title: 'The client could not start',
-          detail: "IronRDP's client did not get ready. Reload the page, or reconnect with molcajete.",
+          title: translate('session.ironrdp.startFailedTitle'),
+          detail: translate('session.ironrdp.readyTimeout'),
         }),
       READY_TIMEOUT_MS,
     );
@@ -233,15 +236,18 @@ export default function IronRdpSessionPage({
         />
       )}
       {isConnected && <SessionMenuButton onOpen={() => setIsMenuOpen(true)} />}
-      <Drawer isOpen={isMenuOpen} onOpenChange={setIsMenuOpen} label="Session menu" width={360}>
+      <Drawer isOpen={isMenuOpen} onOpenChange={setIsMenuOpen} label={t('session.menu.label')} width={360}>
         <Layout
           header={
             <DrawerHeader
               title={connectionName}
               subtitle={
                 <HStack gap={1} vAlign="center">
-                  <Kbd keys="ctrl+alt+shift" />
-                  <Text color="secondary">to close</Text>
+                  <Text color="secondary">
+                    {formatParts(t('session.menu.shortcutToClose'), {
+                      key: <Kbd keys="ctrl+alt+shift" />,
+                    })}
+                  </Text>
                 </HStack>
               }
               onOpenChange={setIsMenuOpen}
@@ -250,12 +256,13 @@ export default function IronRdpSessionPage({
           content={
             <LayoutContent>
               <VStack gap={4}>
-                <Text color="secondary">
-                  This session runs IronRDP in the browser. Recording, sharing, the file panel and the
-                  performance stats come with molcajete&apos;s client.
-                </Text>
+                <Text color="secondary">{t('session.ironrdp.menuDescription')}</Text>
                 {onSwitchClient && (
-                  <Button label="Reconnect with molcajete" variant="secondary" onClick={onSwitchClient} />
+                  <Button
+                    label={t('session.ironrdp.reconnectWithMolcajete')}
+                    variant="secondary"
+                    onClick={onSwitchClient}
+                  />
                 )}
               </VStack>
             </LayoutContent>
@@ -264,12 +271,12 @@ export default function IronRdpSessionPage({
             <LayoutFooter>
               <HStack gap={2} hAlign="between">
                 <Button
-                  label="Ctrl+Alt+Del"
+                  label={t('session.menu.ctrlAltDel')}
                   variant="secondary"
                   onClick={() => ui?.ctrlAltDel()}
                   isDisabled={!isConnected}
                 />
-                <Button label="Disconnect" variant="destructive" onClick={onLeave} />
+                <Button label={t('session.menu.disconnect')} variant="destructive" onClick={onLeave} />
               </HStack>
             </LayoutFooter>
           }

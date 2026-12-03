@@ -1,6 +1,7 @@
 // Thin client for the gateway's JSON API (crates/gateway/src/api.rs).
 import type {Ceremony} from './auth/passkey';
 import type {AssertionJson, CreationOptionsJson, RegistrationJson, RequestOptionsJson} from './auth/webauthn';
+import {translate} from './i18n';
 
 /** Fixed roles, from least to most: see `Role` in crates/gateway/src/db/users.rs. */
 export type Role = 'user' | 'connection_manager' | 'admin';
@@ -372,7 +373,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
-    let message = `Request failed (HTTP ${response.status}).`;
+    let message = translate('api.requestFailed', {status: response.status});
     try {
       const data = await response.json();
       if (typeof data?.error === 'string') message = data.error;

@@ -13,6 +13,8 @@ import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
 import {href, navigate} from '../route';
 import {sessionsApi} from '../activity/api';
+import {translate, useT, type MessageKey} from '../i18n';
+import {formatParts} from '../i18n/formatParts';
 import type {SessionEvent} from './client';
 import {useSessionEvents} from './useSessionEvents';
 import {useSessionSurface} from './useSessionSurface';
@@ -42,16 +44,22 @@ export type JoinTarget = {kind: 'link' | 'watch'; id: string};
 type Joined = {connectionName: string; owner: string; readOnly: boolean};
 
 /** Statuses the gateway closes a joined tunnel with, as this page explains them. */
-const ENDED: Record<number, {title: string; detail: string}> = {
+const ENDED: Record<number, {title: MessageKey; detail: MessageKey}> = {
   // RESOURCE_NOT_FOUND
   0x0204: {
-    title: 'This session is not available',
-    detail: 'The link has expired or was revoked, or the session has ended.',
+    title: 'session.joined.notAvailableTitle',
+    detail: 'session.joined.notAvailableDetail',
   },
   // CLIENT_FORBIDDEN
-  0x0303: {title: 'Access removed', detail: 'The link was revoked, or sharing is turned off.'},
+  0x0303: {
+    title: 'session.events.accessRemovedTitle',
+    detail: 'session.joined.accessRemovedDetail',
+  },
   // SESSION_CLOSED
-  0x020b: {title: 'Ended by an administrator', detail: 'An administrator ended this session.'},
+  0x020b: {
+    title: 'session.events.endedByAdminTitle',
+    detail: 'session.events.endedByAdminDetail',
+  },
 };
 
 const leave = () => navigate(href.connections);
@@ -118,7 +126,7 @@ function useRecordingNotice(isRecorded: boolean) {
   const wasRecorded = useRef(false);
   useEffect(() => {
     if (isRecorded && !wasRecorded.current) {
-      showToast({body: 'This session is being recorded.', autoHideDuration: 6000});
+      showToast({body: translate('session.joined.recordedToast'), autoHideDuration: 6000});
     }
     wasRecorded.current = isRecorded;
   }, [isRecorded, showToast]);
@@ -126,6 +134,7 @@ function useRecordingNotice(isRecorded: boolean) {
 
 export default function JoinedSessionPage({kind, id}: JoinTarget) {
   useSessionSurface();
+  const t = useT();
   const displayRef = useRef<HTMLDivElement>(null);
   const [session, dispatch] = useSessionEvents();
   const joined = useJoined({kind, id});
@@ -137,7 +146,7 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
       if (event.type === 'error' && event.detail.message.startsWith('tunnel closed')) {
         const ended = event.detail.code === undefined ? undefined : ENDED[event.detail.code];
         if (ended) {
-          dispatch({type: 'failed', ...ended});
+          dispatch({type: 'failed', title: translate(ended.title), detail: translate(ended.detail)});
           return;
         }
       }
@@ -146,7 +155,8 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
     [dispatch],
   );
   const onStartFailed = useCallback(
-    (detail: string) => dispatch({type: 'failed', title: 'The client could not start', detail}),
+    (detail: string) =>
+      dispatch({type: 'failed', title: translate('session.ironrdp.startFailedTitle'), detail}),
     [dispatch],
   );
   const tunnelParameters = useCallback(
@@ -183,13 +193,20 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
   // The owner leaving closes the tunnel normally.
   const status =
     session.status.kind === 'disconnected'
-      ? {kind: 'failed' as const, title: 'The session has ended', detail: 'Its owner disconnected.'}
+      ? {
+          kind: 'failed' as const,
+          title: t('session.joined.endedTitle'),
+          detail: t('session.joined.endedDetail'),
+        }
       : session.status;
-  const connectionName = joined?.connectionName ?? 'Shared session';
+  const fallbackName = t('session.joined.fallbackName');
+  const connectionName = joined?.connectionName ?? fallbackName;
   const canControl = joined !== null && !joined.readOnly;
   const subtitle = joined
-    ? `${joined.owner}'s session · ${joined.readOnly ? 'watching' : 'you can control it'}`
-    : 'Shared session';
+    ? joined.readOnly
+      ? t('session.joined.subtitleWatching', {owner: joined.owner})
+      : t('session.joined.subtitleControlling', {owner: joined.owner})
+    : fallbackName;
 
   return (
     <>
@@ -210,7 +227,7 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
       <CornerBadges>{isRecorded && <RecordingBadge />}</CornerBadges>
       {isConnected && <SessionMenuButton onOpen={() => setMenuOpen(true)} />}
 
-      <Drawer isOpen={isMenuOpen} onOpenChange={setMenuOpen} label="Session menu" width={360}>
+      <Drawer isOpen={isMenuOpen} onOpenChange={setMenuOpen} label={t('session.menu.label')} width={360}>
         <Layout
           header={
             <DrawerHeader
@@ -219,8 +236,11 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
                 <VStack gap={1}>
                   <Text color="secondary">{subtitle}</Text>
                   <HStack gap={1} vAlign="center">
-                    <Kbd keys="ctrl+alt+shift" />
-                    <Text color="secondary">to close</Text>
+                    <Text color="secondary">
+                      {formatParts(t('session.menu.shortcutToClose'), {
+                        key: <Kbd keys="ctrl+alt+shift" />,
+                      })}
+                    </Text>
                   </HStack>
                 </VStack>
               }
@@ -232,8 +252,8 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
               <VStack gap={5}>
                 {canControl && (
                   <TextArea
-                    label="Clipboard"
-                    description="Text here is sent to the remote clipboard."
+                    label={t('session.menu.clipboard')}
+                    description={t('session.joined.clipboardDescription')}
                     value={session.clipboard}
                     onChange={text => {
                       dispatch({type: 'clipboard', detail: text});
@@ -244,8 +264,8 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
                   />
                 )}
                 <Selector
-                  label="Fit"
-                  description="How the picture is shown when its size differs from this window. The owner's window decides the size."
+                  label={t('session.menu.fit')}
+                  description={t('session.joined.fitDescription')}
                   value={scaleMode}
                   onChange={value => {
                     const mode = (value ?? 'fit') as ScaleMode;
@@ -253,8 +273,8 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
                     client()?.set_scale_mode(mode);
                   }}
                   options={[
-                    {value: 'fit', label: 'Fit to window'},
-                    {value: 'native', label: 'Native (1:1)'},
+                    {value: 'fit', label: t('session.menu.fitWindow')},
+                    {value: 'native', label: t('session.menu.fitNative')},
                   ]}
                 />
                 {session.videoMode !== null && (
@@ -271,7 +291,7 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
           footer={
             <LayoutFooter>
               <HStack gap={2} hAlign="end">
-                <Button label="Leave" variant="destructive" onClick={leave} />
+                <Button label={t('session.joined.leave')} variant="destructive" onClick={leave} />
               </HStack>
             </LayoutFooter>
           }

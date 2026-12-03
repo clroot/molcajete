@@ -6,6 +6,7 @@ import {Switch} from '@astryxdesign/core/Switch';
 import {HStack} from '@astryxdesign/core/Stack';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {ArrowUturnLeftIcon, TrashIcon} from '@heroicons/react/24/outline';
+import {useI18n} from '../i18n';
 import type {ParameterField} from './protocols';
 import type {SecretState} from './connectionForm';
 import {scaleOptionsWith} from '../session/displayScale';
@@ -28,15 +29,16 @@ type Props = {
   secret?: StoredSecret;
 };
 
-const SECRET_PLACEHOLDER: Record<StoredSecret['state'], string> = {
-  stored: 'Saved — type to replace',
-  cleared: 'Removed when you save',
-};
-
 /** The input for one guacd parameter, chosen by the field's kind. */
 export default function ParameterInput({field, value, onChange, secret}: Props) {
+  const {t} = useI18n();
   const common = {label: field.label, description: field.description};
-  const placeholder = secret ? SECRET_PLACEHOLDER[secret.state] : field.placeholder;
+  const secretPlaceholder = secret
+    ? secret.state === 'stored'
+      ? t('connections.secret.storedPlaceholder')
+      : t('connections.secret.clearedPlaceholder')
+    : undefined;
+  const placeholder = secretPlaceholder ?? field.placeholder;
   const width = secret ? '100%' : undefined;
   switch (field.kind) {
     case 'switch':
@@ -53,7 +55,7 @@ export default function ParameterInput({field, value, onChange, secret}: Props) 
           {...common}
           value={value || null}
           hasClear
-          placeholder={field.placeholder ?? 'Default'}
+          placeholder={field.placeholder ?? t('connections.param.defaultPlaceholder')}
           onChange={v => onChange(v ?? '')}
           options={field.name === 'dpi' ? scaleOptionsWith(value) : (field.options ?? [])}
         />
@@ -105,22 +107,26 @@ function WithSecretAction({
   secret?: StoredSecret;
   children: ReactNode;
 }) {
+  const {locale, t} = useI18n();
   if (!secret) return children;
+  const displayLabel = locale === 'en' ? label.toLowerCase() : label;
+  const clearText = t('connections.secret.clear', {label: displayLabel});
+  const keepText = t('connections.secret.keep', {label: displayLabel});
   return (
     <HStack gap={2} vAlign="end">
       {children}
       {secret.state === 'stored' ? (
         <IconButton
-          label={`Clear the saved ${label.toLowerCase()}`}
-          tooltip={`Clear the saved ${label.toLowerCase()}`}
+          label={clearText}
+          tooltip={clearText}
           variant="ghost"
           icon={<TrashIcon width={16} height={16} />}
           onClick={secret.onClear}
         />
       ) : (
         <IconButton
-          label={`Keep the saved ${label.toLowerCase()}`}
-          tooltip={`Keep the saved ${label.toLowerCase()}`}
+          label={keepText}
+          tooltip={keepText}
           variant="ghost"
           icon={<ArrowUturnLeftIcon width={16} height={16} />}
           onClick={secret.onKeep}

@@ -1,5 +1,6 @@
 // Two-step sign-in: what the screens show of a secret, a QR code and recovery codes.
 import {ApiError, type LoginResult, type MfaStep, type TotpStatus, type User} from '../api';
+import {translate, type TranslateFn} from '../i18n';
 
 /** Few enough recovery codes left to suggest making new ones. */
 export const FEW_RECOVERY_CODES = 3;
@@ -20,14 +21,8 @@ export function qrImageSrc(svg: string): string {
 }
 
 /** The text file of recovery codes, one per line. */
-export function recoveryCodesText(codes: string[], account: string): string {
-  return [
-    `molcajete recovery codes for ${account}`,
-    'Each code signs you in once, when you cannot use your passkey or authenticator app.',
-    '',
-    ...codes,
-    '',
-  ].join('\n');
+export function recoveryCodesText(codes: string[], account: string, t: TranslateFn = translate): string {
+  return [t('auth.recovery.fileTitle', {account}), t('auth.recovery.fileNote'), '', ...codes, ''].join('\n');
 }
 
 /** The user has a second step: an authenticator app, or a passkey or security key. */
@@ -53,6 +48,10 @@ export const MAX_PASSKEY_NAME = 64;
 
 /** The name the gateway gives a passkey added without one. */
 export const DEFAULT_PASSKEY_NAME = 'Passkey';
+
+export function defaultPasskeyName(t: TranslateFn = translate): string {
+  return t('auth.passkey.defaultName');
+}
 
 export function isPasskeyNameTooLong(name: string): boolean {
   return [...name.trim()].length > MAX_PASSKEY_NAME;

@@ -14,6 +14,7 @@ import {ArrowDownTrayIcon, ClipboardDocumentListIcon} from '@heroicons/react/24/
 import {api, auditCsvUrl, type AuditEntry, type AuditFilter} from '../api';
 import {useApiData} from '../useApiData';
 import {useSettled} from '../useSettled';
+import {useT} from '../i18n';
 import PageFrame from '../shell/PageFrame';
 import AsyncContent from '../shell/AsyncContent';
 import {actionGroups, changeRows, localDayStart, type ChangeRow} from './format';
@@ -21,6 +22,7 @@ import {actionGroups, changeRows, localDayStart, type ChangeRow} from './format'
 const PAGE_SIZE = 50;
 /** Who changed what, signed in or opened a recording; for administrators. */
 export default function AuditPage() {
+  const t = useT();
   const [actor, setActor] = useState('');
   const [target, setTarget] = useState('');
   const [action, setAction] = useState<string | null>(null);
@@ -59,13 +61,13 @@ export default function AuditPage() {
             title: group.prefix,
             options: [
               ...(group.actions.length > 1
-                ? [{value: group.prefix, label: `Any ${group.prefix} action`}]
+                ? [{value: group.prefix, label: t('audit.page.anyPrefixAction', {prefix: group.prefix})}]
                 : []),
               ...group.actions.map(name => ({value: name, label: name})),
             ],
           }))
         : [],
-    [actions],
+    [actions, t],
   );
 
   const expansion = useTableRowExpansion<AuditEntry>({
@@ -79,35 +81,37 @@ export default function AuditPage() {
     getRowKey: entry => entry.id,
     getRowLabel: entry => entry.action,
     getIsItemExpandable: entry => entry.changes !== null,
-    renderExpanded: entry => <Changes rows={changeRows(entry.changes)} />,
+    renderExpanded: entry => <Changes rows={changeRows(entry.changes, t)} />,
   });
 
   const columns: TableColumn<AuditEntry>[] = [
     {
       key: 'occurredAt',
-      header: 'Time',
+      header: t('audit.page.colTime'),
       width: pixel(190),
       renderCell: e => <Timestamp value={e.occurredAt} format="date_time" color="primary" type="body" />,
     },
     {
       key: 'action',
-      header: 'Action',
+      header: t('audit.page.colAction'),
       width: pixel(190),
       renderCell: e => <Code>{e.action}</Code>,
     },
     {
       key: 'actorName',
-      header: 'By',
+      header: t('audit.page.colBy'),
       renderCell: e => (
         <VStack gap={0.5}>
-          <Text color={e.actorName ? 'primary' : 'secondary'}>{e.actorName ?? 'Gateway'}</Text>
+          <Text color={e.actorName ? 'primary' : 'secondary'}>
+            {e.actorName ?? t('audit.page.gatewayActor')}
+          </Text>
           {e.sourceAddress && <Text color="secondary">{e.sourceAddress}</Text>}
         </VStack>
       ),
     },
     {
       key: 'targetName',
-      header: 'Target',
+      header: t('audit.page.colTarget'),
       renderCell: e =>
         e.targetType ? (
           <VStack gap={0.5}>
@@ -120,11 +124,11 @@ export default function AuditPage() {
 
   return (
     <PageFrame
-      title="Audit log"
-      description="Changes to users, groups, connections and folders, sign-ins, recordings opened, and API tokens and session links."
+      title={t('audit.page.title')}
+      description={t('audit.page.description')}
       action={
         <Button
-          label="Export CSV"
+          label={t('activity.history.exportCsv')}
           icon={<ArrowDownTrayIcon width={16} height={16} />}
           onClick={() => location.assign(auditCsvUrl(filter))}
         />
@@ -132,16 +136,16 @@ export default function AuditPage() {
       <VStack gap={4}>
         <HStack gap={3} wrap="wrap" vAlign="end">
           <TextInput
-            label="By"
-            placeholder="Username"
+            label={t('audit.page.colBy')}
+            placeholder={t('common.username')}
             value={actor}
             onChange={setActor}
             hasClear
             width={200}
           />
           <Selector
-            label="Action"
-            placeholder="All actions"
+            label={t('audit.page.colAction')}
+            placeholder={t('audit.page.allActions')}
             options={actionOptions}
             value={action}
             onChange={setAction}
@@ -151,17 +155,22 @@ export default function AuditPage() {
             width={240}
           />
           <TextInput
-            label="Target"
-            placeholder="Name or id"
+            label={t('audit.page.colTarget')}
+            placeholder={t('activity.history.filterConnectionPlaceholder')}
             value={target}
             onChange={setTarget}
             hasClear
             width={200}
           />
-          <DateRangeInput label="Dates" value={dates} onChange={setDates} placeholder="Any time" />
+          <DateRangeInput
+            label={t('audit.page.filterDatesLabel')}
+            value={dates}
+            onChange={setDates}
+            placeholder={t('activity.history.anyTime')}
+          />
         </HStack>
 
-        <AsyncContent data={entries} errorTitle="Could not load the audit log">
+        <AsyncContent data={entries} errorTitle={t('audit.page.loadError')}>
           {result => (
             <VStack gap={3}>
               <Table
@@ -174,8 +183,8 @@ export default function AuditPage() {
                 emptyState={
                   <EmptyState
                     icon={<ClipboardDocumentListIcon width={32} height={32} />}
-                    title="No entries"
-                    description="Nothing matches these filters."
+                    title={t('audit.page.emptyTitle')}
+                    description={t('activity.history.emptyDescription')}
                   />
                 }
               />
@@ -187,7 +196,7 @@ export default function AuditPage() {
                     hasMore={result.hasMore}
                     pageSize={PAGE_SIZE}
                     variant="compact"
-                    label="Audit log pages"
+                    label={t('audit.page.paginationLabel')}
                   />
                 </HStack>
               )}
@@ -201,10 +210,16 @@ export default function AuditPage() {
 
 /** What changed in one entry, field by field. */
 function Changes({rows}: {rows: ChangeRow[]}) {
+  const t = useT();
   const columns: TableColumn<ChangeRow>[] = [
-    {key: 'field', header: 'Field', width: pixel(220), renderCell: r => <Code>{r.field}</Code>},
-    {key: 'before', header: 'Before', renderCell: r => <Text>{r.before}</Text>},
-    {key: 'after', header: 'After', renderCell: r => <Text>{r.after}</Text>},
+    {
+      key: 'field',
+      header: t('audit.changes.field'),
+      width: pixel(220),
+      renderCell: r => <Code>{r.field}</Code>,
+    },
+    {key: 'before', header: t('audit.changes.before'), renderCell: r => <Text>{r.before}</Text>},
+    {key: 'after', header: t('audit.changes.after'), renderCell: r => <Text>{r.after}</Text>},
   ];
   return <Table data={rows} columns={columns} idKey="field" density="compact" />;
 }

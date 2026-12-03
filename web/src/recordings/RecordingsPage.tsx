@@ -13,6 +13,7 @@ import {FilmIcon} from '@heroicons/react/24/outline';
 import {api, recordingFileUrl, type Recording} from '../api';
 import {useApiData} from '../useApiData';
 import {href, navigate} from '../route';
+import {useT} from '../i18n';
 import PageFrame from '../shell/PageFrame';
 import AsyncContent from '../shell/AsyncContent';
 import ConfirmDeleteDialog from '../shell/ConfirmDeleteDialog';
@@ -24,6 +25,7 @@ import {formatClock, formatSize} from './format';
  * delete them; for other users, those they recorded from the session menu.
  */
 export default function RecordingsPage({isAdmin}: {isAdmin: boolean}) {
+  const t = useT();
   const recordings = useApiData(api.recordings);
   const [deleting, setDeleting] = useState<Recording | null>(null);
   const showToast = useToast();
@@ -31,7 +33,7 @@ export default function RecordingsPage({isAdmin}: {isAdmin: boolean}) {
   const columns: TableColumn<Recording>[] = [
     {
       key: 'startedAt',
-      header: 'Session',
+      header: t('recordings.page.colSession'),
       renderCell: r => (
         <VStack gap={0.5}>
           <Link href={href.playback(r.id)} weight="medium">
@@ -43,25 +45,25 @@ export default function RecordingsPage({isAdmin}: {isAdmin: boolean}) {
     },
     {
       key: 'username',
-      header: 'User',
+      header: t('activity.active.colUser'),
       width: pixel(160),
       renderCell: r => <Text>{r.username}</Text>,
     },
     {
       key: 'protocol',
-      header: 'Protocol',
+      header: t('connections.columns.protocol'),
       width: pixel(110),
       renderCell: r => <Badge label={protocolLabel(r.protocol)} />,
     },
     {
       key: 'endedAt',
-      header: 'Length',
+      header: t('recordings.page.colLength'),
       width: pixel(150),
       renderCell: r =>
         r.endedAt === null ? (
           <HStack gap={2} vAlign="center">
-            <StatusDot variant="accent" label="Recording" />
-            <Text>Recording</Text>
+            <StatusDot variant="accent" label={t('activity.active.recording')} />
+            <Text>{t('activity.active.recording')}</Text>
           </HStack>
         ) : (
           <Text>{formatClock(r.endedAt - r.startedAt)}</Text>
@@ -69,38 +71,43 @@ export default function RecordingsPage({isAdmin}: {isAdmin: boolean}) {
     },
     {
       key: 'sizeBytes',
-      header: 'Size',
+      header: t('recordings.page.colSize'),
       align: 'end',
       width: pixel(100),
       renderCell: r => <Text>{formatSize(r.sizeBytes)}</Text>,
     },
     {
       key: 'includeKeys',
-      header: 'Contents',
+      header: t('recordings.page.colContents'),
       width: pixel(130),
       renderCell: r =>
         r.includeKeys ? (
           <HStack gap={2} vAlign="center">
-            <StatusDot variant="warning" label="Includes key presses" />
-            <Text>Key presses</Text>
+            <StatusDot variant="warning" label={t('recordings.page.includesKeysLabel')} />
+            <Text>{t('recordings.page.keyPresses')}</Text>
           </HStack>
         ) : null,
     },
     {
       key: 'actions',
-      header: 'Actions',
+      header: t('common.actions'),
       align: 'end',
       width: pixel(80),
       renderCell: r => (
         <HStack hAlign="end">
           <MoreMenu
             size="sm"
-            label={`Options for the recording of ${r.connectionName}`}
+            label={t('recordings.page.menuLabel', {name: r.connectionName})}
             items={[
-              {label: 'Play', onClick: () => navigate(href.playback(r.id))},
-              {label: 'Download', onClick: () => location.assign(recordingFileUrl(r.id, true))},
+              {label: t('recordings.page.play'), onClick: () => navigate(href.playback(r.id))},
+              {
+                label: t('common.download'),
+                onClick: () => location.assign(recordingFileUrl(r.id, true)),
+              },
               // A session still being recorded cannot be deleted.
-              ...(r.endedAt === null || !isAdmin ? [] : [{label: 'Delete', onClick: () => setDeleting(r)}]),
+              ...(r.endedAt === null || !isAdmin
+                ? []
+                : [{label: t('common.delete'), onClick: () => setDeleting(r)}]),
             ]}
           />
         </HStack>
@@ -110,13 +117,9 @@ export default function RecordingsPage({isAdmin}: {isAdmin: boolean}) {
 
   return (
     <PageFrame
-      title="Recordings"
-      description={
-        isAdmin
-          ? 'Sessions recorded by Record sessions, and recordings users started from the session menu.'
-          : 'What you recorded from the session menu.'
-      }>
-      <AsyncContent data={recordings} errorTitle="Could not load recordings">
+      title={t('recordings.page.title')}
+      description={isAdmin ? t('recordings.page.adminDescription') : t('recordings.page.userDescription')}>
+      <AsyncContent data={recordings} errorTitle={t('recordings.page.loadError')}>
         {list => (
           <Table
             data={list}
@@ -126,11 +129,11 @@ export default function RecordingsPage({isAdmin}: {isAdmin: boolean}) {
             emptyState={
               <EmptyState
                 icon={<FilmIcon width={32} height={32} />}
-                title="No recordings yet"
+                title={t('recordings.page.emptyTitle')}
                 description={
                   isAdmin
-                    ? "Turn on Record sessions in a connection's settings to record its sessions, or let users record from the session menu."
-                    : 'Start recording from the session menu (Ctrl+Alt+Shift) of a connection that allows it.'
+                    ? t('recordings.page.adminEmptyDescription')
+                    : t('recordings.page.userEmptyDescription')
                 }
               />
             }
@@ -140,12 +143,12 @@ export default function RecordingsPage({isAdmin}: {isAdmin: boolean}) {
 
       <ConfirmDeleteDialog
         target={deleting}
-        title={r => `Delete the recording of ${r.connectionName}?`}
-        description="The file is removed from the gateway and cannot be played or downloaded again."
+        title={r => t('recordings.page.deleteTitle', {name: r.connectionName})}
+        description={t('recordings.page.deleteDescription')}
         onDelete={r => api.deleteRecording(r.id)}
         onClose={deleted => {
           if (deleted) {
-            showToast({body: 'Deleted the recording.'});
+            showToast({body: t('recordings.page.deletedToast')});
             recordings.reload();
           }
           setDeleting(null);

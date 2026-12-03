@@ -1,6 +1,7 @@
 import {useState} from 'react';
 import {Selector} from '@astryxdesign/core/Selector';
 import {api, type Folder} from '../api';
+import {useT} from '../i18n';
 import FormDialog from '../shell/FormDialog';
 import {folderAndDescendants, folderOptions} from './tree';
 
@@ -18,11 +19,15 @@ type Props = {
 
 /** Mount it with a `key` per target, while open. */
 export default function MoveDialog({target, folders, onClose, onMoved}: Props) {
+  const t = useT();
   const [destination, setDestination] = useState(target.parentId ?? TOP_LEVEL);
 
   // A folder cannot go into itself or a folder inside it.
   const excluded = target.kind === 'folder' ? folderAndDescendants(folders, target.id) : new Set<string>();
-  const options = [{value: TOP_LEVEL, label: 'Top level'}, ...folderOptions(folders, excluded)];
+  const options = [
+    {value: TOP_LEVEL, label: t('connections.form.topLevel')},
+    ...folderOptions(folders, excluded),
+  ];
 
   const move = async () => {
     const parentId = destination === TOP_LEVEL ? null : destination;
@@ -34,19 +39,19 @@ export default function MoveDialog({target, folders, onClose, onMoved}: Props) {
   return (
     <FormDialog
       isOpen
-      title={`Move ${target.name}`}
-      subtitle={target.kind === 'folder' ? 'Everything in the folder moves with it.' : undefined}
-      submitLabel="Move"
+      title={t('connections.moveDialog.title', {name: target.name})}
+      subtitle={target.kind === 'folder' ? t('connections.moveDialog.folderSubtitle') : undefined}
+      submitLabel={t('connections.moveDialog.submit')}
       onClose={onClose}
       onSubmit={move}>
       <Selector
-        label="Move to"
-        description="Users and groups granted the new folder can open it; grants on the folders it leaves stop applying."
+        label={t('connections.moveDialog.label')}
+        description={t('connections.moveDialog.description')}
         value={destination}
         onChange={value => setDestination(value ?? TOP_LEVEL)}
         options={options}
         hasSearch
-        searchPlaceholder="Search folders"
+        searchPlaceholder={t('access.searchFolders')}
       />
     </FormDialog>
   );

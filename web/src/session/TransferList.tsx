@@ -7,6 +7,7 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {ArrowDownTrayIcon, ArrowUpTrayIcon, XMarkIcon} from '@heroicons/react/24/outline';
+import {useT} from '../i18n';
 import type {Transfer} from './client';
 import {transferStatus} from './files';
 
@@ -26,45 +27,46 @@ type Props = {
 
 /** Uploads and downloads with their progress; active ones can be cancelled. */
 export default function TransferList({transfers, onCancel}: Props) {
+  const t = useT();
   return (
     <List density="compact" edge="flush">
-      {transfers.map(t => (
+      {transfers.map(item => (
         <ListItem
-          key={t.id}
-          itemKey={t.id}
+          key={item.id}
+          itemKey={item.id}
           startContent={
             <Icon
-              icon={t.direction === 'upload' ? ArrowUpTrayIcon : ArrowDownTrayIcon}
+              icon={item.direction === 'upload' ? ArrowUpTrayIcon : ArrowDownTrayIcon}
               color="secondary"
               size="sm"
             />
           }
-          label={t.name}
+          label={item.name}
           description={
             <VStack gap={1}>
               <Text type="supporting" color="secondary">
-                {transferStatus(t)}
+                {transferStatus(item, t)}
               </Text>
-              {t.state === 'active' && (
+              {item.state === 'active' && (
                 <ProgressBar
-                  label={`${t.name} progress`}
+                  label={t('session.files.transferProgress', {name: item.name})}
                   isLabelHidden
-                  value={t.bytes}
-                  max={t.total ?? 1}
-                  isIndeterminate={t.total === null}
+                  value={item.bytes}
+                  max={item.total ?? 1}
+                  isIndeterminate={item.total === null}
                 />
               )}
             </VStack>
           }
           endContent={
-            t.state === 'active' && (
+            item.state === 'active' && (
               <IconButton
-                label={`Cancel ${t.name}`}
-                tooltip="Cancel"
+                label={t('session.files.cancelTransfer', {name: item.name})}
+                tooltip={t('common.cancel')}
                 variant="ghost"
                 size="sm"
                 icon={<XMarkIcon width={16} height={16} />}
-                onClick={() => onCancel(t.id)}
+                onClick={() => onCancel(item.id)}
               />
             )
           }

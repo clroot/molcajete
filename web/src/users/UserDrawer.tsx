@@ -4,6 +4,7 @@ import {FormDrawer, FormDrawerLayout} from '../shell/FormDrawer';
 import AsyncContent from '../shell/AsyncContent';
 import type {DrawerState} from '../shell/drawerState';
 import {useApiData} from '../useApiData';
+import {useT} from '../i18n';
 import UserFormView, {type UserFormValues} from './UserFormView';
 
 type Props = {
@@ -30,9 +31,14 @@ type Loaded = {values: UserFormValues; choices: Choices; totpEnabled: boolean; h
 
 /** Creates a user, or edits one; the form mounts once its data has loaded. */
 export default function UserDrawer({state, currentUserId, onClose, onSaved, onTwoStepChange}: Props) {
+  const t = useT();
   const userId = state.mode === 'edit' ? state.id : null;
   return (
-    <FormDrawer isOpen={state.mode !== 'closed'} title="User" width={480} onClose={onClose}>
+    <FormDrawer
+      isOpen={state.mode !== 'closed'}
+      title={t('users.drawer.label')}
+      width={480}
+      onClose={onClose}>
       {state.mode !== 'closed' && (
         <LoadedUserForm
           key={userId ?? 'new'}
@@ -57,6 +63,7 @@ type LoadedUserFormProps = {
 };
 
 function LoadedUserForm({userId, isSelf, onClose, onSaved, onTwoStepChange}: LoadedUserFormProps) {
+  const t = useT();
   const load = useCallback(async (): Promise<Loaded> => {
     const [user, connections, folders, groups] = await Promise.all([
       userId === null ? null : api.user(userId),
@@ -82,12 +89,12 @@ function LoadedUserForm({userId, isSelf, onClose, onSaved, onTwoStepChange}: Loa
     };
   }, [userId]);
   const data = useApiData(load);
-  const title = userId === null ? 'New user' : 'Edit user';
+  const title = userId === null ? t('users.drawer.newTitle') : t('users.drawer.editTitle');
 
   if (data.status !== 'ready') {
     return (
       <FormDrawerLayout title={title} onClose={onClose}>
-        <AsyncContent data={data} errorTitle="Could not load the user">
+        <AsyncContent data={data} errorTitle={t('users.drawer.loadError')}>
           {() => null}
         </AsyncContent>
       </FormDrawerLayout>

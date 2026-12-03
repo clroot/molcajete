@@ -7,7 +7,8 @@ import {Button} from '@astryxdesign/core/Button';
 import {Banner} from '@astryxdesign/core/Banner';
 import {useToast} from '@astryxdesign/core/Toast';
 import {api, errorMessage} from '../api';
-import {MIN_PASSWORD_LENGTH, PASSWORD_RULE} from './password';
+import {useT} from '../i18n';
+import {MIN_PASSWORD_LENGTH, passwordRule} from './password';
 
 type Props = {
   isOpen: boolean;
@@ -17,6 +18,7 @@ type Props = {
 };
 
 export default function ChangePasswordDialog({isOpen, onOpenChange, onChanged}: Props) {
+  const t = useT();
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -46,7 +48,7 @@ export default function ChangePasswordDialog({isOpen, onOpenChange, onChanged}: 
       await api.changePassword(current, next);
       close(false);
       // Changing the password ends every session, this one included.
-      showToast({body: 'Password changed. Sign in with the new password.'});
+      showToast({body: t('auth.password.changedToast')});
       onChanged();
     } catch (err) {
       setError(errorMessage(err));
@@ -60,13 +62,13 @@ export default function ChangePasswordDialog({isOpen, onOpenChange, onChanged}: 
       <form onSubmit={submit}>
         <Layout
           height="auto"
-          header={<DialogHeader title="Change password" onOpenChange={close} />}
+          header={<DialogHeader title={t('auth.password.changeTitle')} onOpenChange={close} />}
           content={
             <LayoutContent>
               <VStack gap={4}>
                 {error && <Banner status="error" title={error} />}
                 <TextInput
-                  label="Current password"
+                  label={t('auth.password.current')}
                   type="password"
                   value={current}
                   onChange={setCurrent}
@@ -74,21 +76,21 @@ export default function ChangePasswordDialog({isOpen, onOpenChange, onChanged}: 
                   isRequired
                 />
                 <TextInput
-                  label="New password"
+                  label={t('auth.password.new')}
                   type="password"
                   value={next}
                   onChange={setNext}
                   autoComplete="new-password"
-                  description={`${PASSWORD_RULE} You will be signed out everywhere.`}
+                  description={t('auth.password.newDescription', {rule: passwordRule(t)})}
                   isRequired
                 />
                 <TextInput
-                  label="Confirm new password"
+                  label={t('auth.password.confirm')}
                   type="password"
                   value={confirm}
                   onChange={setConfirm}
                   autoComplete="new-password"
-                  status={mismatch ? {type: 'error', message: 'The passwords do not match.'} : undefined}
+                  status={mismatch ? {type: 'error', message: t('auth.password.mismatch')} : undefined}
                   isRequired
                 />
               </VStack>
@@ -97,9 +99,9 @@ export default function ChangePasswordDialog({isOpen, onOpenChange, onChanged}: 
           footer={
             <LayoutFooter>
               <HStack gap={2} hAlign="end">
-                <Button label="Cancel" variant="secondary" onClick={() => close(false)} />
+                <Button label={t('common.cancel')} variant="secondary" onClick={() => close(false)} />
                 <Button
-                  label="Change password"
+                  label={t('auth.password.changeTitle')}
                   variant="primary"
                   type="submit"
                   isLoading={isSaving}

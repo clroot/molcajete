@@ -10,11 +10,13 @@ import {Button} from '@astryxdesign/core/Button';
 import {Kbd} from '@astryxdesign/core/Kbd';
 import {Text} from '@astryxdesign/core/Text';
 import {Heading} from '@astryxdesign/core/Heading';
-import {AUTOMATIC_SCALE_LABEL, scaleOptionsWith} from './displayScale';
+import {FolderIcon} from '@heroicons/react/24/outline';
+import {useT} from '../i18n';
+import {formatParts} from '../i18n/formatParts';
+import {automaticScaleLabel, scaleOptionsWith} from './displayScale';
 import {TEXT_SIZE, clampTextSize, type RemoteScale} from './displaySettings';
 import {terminalKeys} from './terminal';
 import type {Restrictions} from './useConnection';
-import {FolderIcon} from '@heroicons/react/24/outline';
 
 export type ScaleMode = 'fit' | 'native';
 
@@ -26,10 +28,8 @@ export type RemoteDisplay = {
   canChange: boolean;
 };
 
-const CANNOT_CHANGE = 'This server cannot change its display while connected.';
-
 // macOS has no 한/영 key and switches input sources with Caps Lock.
-const toggleKey = /mac/i.test(navigator.platform) ? 'Caps Lock' : 'the 한/영 key or right Alt';
+const isMacPlatform = /mac/i.test(navigator.platform);
 
 type Props = {
   isOpen: boolean;
@@ -75,34 +75,29 @@ type Props = {
   onOpenFiles: (() => void) | null;
 };
 
-const CLIPBOARD_HELP = {
-  both: 'Text here is sent to the remote clipboard; copies on the remote side show up here.',
-  copyOnly: 'Copies on the remote side show up here. Pasting into the remote side is turned off.',
-  pasteOnly: 'Text here is sent to the remote clipboard. Copying from the remote side is turned off.',
-};
-
 /**
  * The clipboard text and, in terminals, the copy and paste shortcuts, as far
  * as the connection allows them.
  */
 function Clipboard({restrictions, isTerminal, hasKeyboard, keyBar, clipboard, onClipboardChange}: Props) {
+  const t = useT();
   const canCopy = !restrictions.disableCopy;
   // A read-only connection takes nothing from the browser, the clipboard
   // included.
   const canPaste = !restrictions.disablePaste && !restrictions.readOnly;
   if (!canCopy && !canPaste) {
-    return <Text color="secondary">Copying and pasting are turned off for this connection.</Text>;
+    return <Text color="secondary">{t('session.menu.clipboardDisabled')}</Text>;
   }
   return (
     <>
       <TextArea
-        label="Clipboard"
+        label={t('session.menu.clipboard')}
         description={
           canCopy && canPaste
-            ? CLIPBOARD_HELP.both
+            ? t('session.menu.clipboardBoth')
             : canCopy
-              ? CLIPBOARD_HELP.copyOnly
-              : CLIPBOARD_HELP.pasteOnly
+              ? t('session.menu.clipboardCopyOnly')
+              : t('session.menu.clipboardPasteOnly')
         }
         value={clipboard}
         onChange={onClipboardChange}
@@ -112,22 +107,27 @@ function Clipboard({restrictions, isTerminal, hasKeyboard, keyBar, clipboard, on
       />
       {isTerminal && !hasKeyboard && keyBar && canPaste && (
         <Text type="supporting" color="secondary">
-          Paste, in the bar under the terminal, pastes from this device, or this text where the browser does
-          not share its clipboard.
+          {t('session.menu.touchPasteHint')}
         </Text>
       )}
       {isTerminal && hasKeyboard && (canCopy || canPaste) && (
         <VStack gap={2}>
           {canCopy && (
             <HStack gap={2} vAlign="center">
-              <Kbd keys={terminalKeys.copy} />
-              <Text color="secondary">copies the selected text</Text>
+              <Text color="secondary">
+                {formatParts(t('session.menu.terminalCopyShortcut'), {
+                  key: <Kbd keys={terminalKeys.copy} />,
+                })}
+              </Text>
             </HStack>
           )}
           {canPaste && (
             <HStack gap={2} vAlign="center">
-              <Kbd keys={terminalKeys.paste} />
-              <Text color="secondary">pastes from this computer</Text>
+              <Text color="secondary">
+                {formatParts(t('session.menu.terminalPasteShortcut'), {
+                  key: <Kbd keys={terminalKeys.paste} />,
+                })}
+              </Text>
             </HStack>
           )}
         </VStack>
@@ -140,10 +140,11 @@ type FullScreenVideoSwitchProps = {value: boolean; onChange: (isFullScreen: bool
 
 /** Streams the whole screen as video instead of only the parts that move a lot. */
 export function FullScreenVideoSwitch({value, onChange}: FullScreenVideoSwitchProps) {
+  const t = useT();
   return (
     <Switch
-      label="Stream the whole screen as video"
-      description="Smoother for games, 3D and full-screen video. Text looks blurry while the screen moves and sharp again once it stops."
+      label={t('session.menu.fullScreenVideo')}
+      description={t('session.menu.fullScreenVideoDescription')}
       value={value}
       onChange={onChange}
     />
@@ -152,12 +153,14 @@ export function FullScreenVideoSwitch({value, onChange}: FullScreenVideoSwitchPr
 
 /** The Ctrl+Alt+Shift menu: files, clipboard, display, input, stats, recording, sharing and keys. */
 export default function SessionMenu(props: Props) {
+  const t = useT();
   const {isOpen, onOpenChange, connectionName, remoteDisplay} = props;
   const isDisplayFixed = remoteDisplay !== null && !remoteDisplay.canChange;
+  const cannotChange = t('session.menu.cannotChangeDisplay');
   const scaleValue =
     remoteDisplay === null || remoteDisplay.scale === 'auto' ? 'auto' : String(remoteDisplay.scale);
   return (
-    <Drawer isOpen={isOpen} onOpenChange={onOpenChange} label="Session menu" width={360}>
+    <Drawer isOpen={isOpen} onOpenChange={onOpenChange} label={t('session.menu.label')} width={360}>
       <Layout
         header={
           <DrawerHeader
@@ -165,8 +168,11 @@ export default function SessionMenu(props: Props) {
             subtitle={
               props.hasKeyboard ? (
                 <HStack gap={1} vAlign="center">
-                  <Kbd keys="ctrl+alt+shift" />
-                  <Text color="secondary">to close</Text>
+                  <Text color="secondary">
+                    {formatParts(t('session.menu.shortcutToClose'), {
+                      key: <Kbd keys="ctrl+alt+shift" />,
+                    })}
+                  </Text>
                 </HStack>
               ) : undefined
             }
@@ -178,7 +184,7 @@ export default function SessionMenu(props: Props) {
             <VStack gap={5}>
               {props.onOpenFiles && (
                 <Button
-                  label="Files"
+                  label={t('session.menu.files')}
                   icon={<FolderIcon width={16} height={16} />}
                   onClick={props.onOpenFiles}
                 />
@@ -186,23 +192,23 @@ export default function SessionMenu(props: Props) {
               <Clipboard {...props} />
               {props.textSize !== null && (
                 <VStack gap={4}>
-                  <Heading level={3}>Terminal</Heading>
+                  <Heading level={3}>{t('session.menu.terminalHeading')}</Heading>
                   <Slider
-                    label="Text size"
-                    description="Kept for this connection in this browser. On a touch screen, pinching the terminal changes it too."
+                    label={t('session.menu.textSize')}
+                    description={t('session.menu.textSizeDescription')}
                     value={clampTextSize(props.textSize)}
                     onChange={(size: number | [number, number]) => props.onTextSizeChange(size as number)}
                     min={TEXT_SIZE.min}
                     max={TEXT_SIZE.max}
                     step={1}
                     valueDisplay="text"
-                    formatValue={size => `${size} pt`}
+                    formatValue={size => t('session.menu.textSizeUnit', {size})}
                     marks={[6, 9, 12, 15, 18].map(value => ({value}))}
                   />
                   {props.keyBar !== null && (
                     <Switch
-                      label="Show terminal keys"
-                      description="Esc, Tab, Ctrl, Alt and the arrow keys in a bar under the terminal, for typing on an on-screen keyboard."
+                      label={t('session.menu.showTerminalKeys')}
+                      description={t('session.menu.showTerminalKeysDescription')}
                       value={props.keyBar}
                       onChange={props.onKeyBarChange}
                     />
@@ -212,41 +218,41 @@ export default function SessionMenu(props: Props) {
               {/* A terminal follows the window, so there is nothing to fit. */}
               {!props.isTerminal && (
                 <VStack gap={4}>
-                  <Heading level={3}>Display</Heading>
+                  <Heading level={3}>{t('session.menu.displayHeading')}</Heading>
                   {remoteDisplay && (
                     <>
                       <Selector
-                        label="Remote scale"
-                        description="Text and apps on the remote desktop. Some apps only adjust after they restart or after you sign out."
+                        label={t('session.menu.remoteScale')}
+                        description={t('session.menu.remoteScaleDescription')}
                         value={scaleValue}
                         onChange={value => {
                           if (value) props.onRemoteScaleChange(value === 'auto' ? 'auto' : Number(value));
                         }}
                         options={[
-                          {value: 'auto', label: AUTOMATIC_SCALE_LABEL},
+                          {value: 'auto', label: automaticScaleLabel(t)},
                           ...scaleOptionsWith(scaleValue),
                         ]}
                         isDisabled={isDisplayFixed}
-                        disabledMessage={CANNOT_CHANGE}
+                        disabledMessage={cannotChange}
                       />
                       <Switch
-                        label="Resize to window"
-                        description="The remote desktop takes the size of this window."
+                        label={t('session.menu.resizeToWindow')}
+                        description={t('session.menu.resizeToWindowDescription')}
                         value={remoteDisplay.resize}
                         onChange={props.onResizeToWindowChange}
                         isDisabled={isDisplayFixed}
-                        disabledMessage={CANNOT_CHANGE}
+                        disabledMessage={cannotChange}
                       />
                     </>
                   )}
                   <Selector
-                    label="Fit"
-                    description="How the picture is shown when its size differs from this window."
+                    label={t('session.menu.fit')}
+                    description={t('session.menu.fitDescription')}
                     value={props.scaleMode}
                     onChange={value => props.onScaleModeChange((value ?? 'fit') as ScaleMode)}
                     options={[
-                      {value: 'fit', label: 'Fit to window'},
-                      {value: 'native', label: 'Native (1:1)'},
+                      {value: 'fit', label: t('session.menu.fitWindow')},
+                      {value: 'native', label: t('session.menu.fitNative')},
                     ]}
                   />
                   {props.fullScreenVideo !== null && (
@@ -259,31 +265,38 @@ export default function SessionMenu(props: Props) {
               )}
               {!props.isTerminal && props.keyBar !== null && (
                 <Switch
-                  label="Show key bar"
-                  description="Esc, Tab, Cmd, Ctrl, Alt, Shift and the arrow keys in a bar under the screen, for this session only."
+                  label={t('session.menu.showKeyBar')}
+                  description={t('session.menu.showKeyBarDescription')}
                   value={props.keyBar}
                   onChange={props.onKeyBarChange}
                 />
               )}
               {props.remoteComposition !== null && (
                 <Switch
-                  label="Compose Korean on the remote computer"
-                  description={`Each key shows up as you press it, and the remote computer turns the keys into Hangul. Switch between Hangul and English with ${toggleKey}.`}
+                  label={t('session.menu.remoteComposition')}
+                  description={
+                    isMacPlatform
+                      ? t('session.menu.remoteCompositionDescMac')
+                      : t('session.menu.remoteCompositionDescOther')
+                  }
                   value={props.remoteComposition}
                   onChange={props.onRemoteCompositionChange}
                 />
               )}
               {props.onSwitchClient && (
                 <VStack gap={2}>
-                  <Button label="Reconnect with IronRDP" variant="secondary" onClick={props.onSwitchClient} />
+                  <Button
+                    label={t('session.menu.reconnectWithIronRdp')}
+                    variant="secondary"
+                    onClick={props.onSwitchClient}
+                  />
                   <Text type="supporting" color="secondary">
-                    Runs RDP in this browser for less delay. Recording, sharing and the file panel are not
-                    available there.
+                    {t('session.menu.reconnectWithIronRdpDescription')}
                   </Text>
                 </VStack>
               )}
               <Switch
-                label="Show performance stats"
+                label={t('session.menu.showStats')}
                 value={props.showStats}
                 onChange={props.onShowStatsChange}
               />
@@ -296,12 +309,16 @@ export default function SessionMenu(props: Props) {
           <LayoutFooter>
             <HStack gap={2} hAlign="between">
               <Button
-                label="Ctrl+Alt+Del"
+                label={t('session.menu.ctrlAltDel')}
                 variant="secondary"
                 onClick={props.onCtrlAltDel}
                 isDisabled={props.restrictions.readOnly}
               />
-              <Button label="Disconnect" variant="destructive" onClick={props.onDisconnect} />
+              <Button
+                label={t('session.menu.disconnect')}
+                variant="destructive"
+                onClick={props.onDisconnect}
+              />
             </HStack>
           </LayoutFooter>
         }

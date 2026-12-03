@@ -20,6 +20,7 @@ import {ArrowDownTrayIcon, ArrowLeftIcon, PauseIcon, PlayIcon} from '@heroicons/
 import {api, recordingFileUrl} from '../api';
 import {useApiData} from '../useApiData';
 import {href, navigate} from '../route';
+import {useT} from '../i18n';
 import {formatClock, formatSize, SPEEDS} from './format';
 import {usePlayer, type PlayerState} from './usePlayer';
 
@@ -32,6 +33,7 @@ const styles = stylex.create({
 const back = () => navigate(href.recordings);
 
 export default function PlaybackPage({recordingId}: {recordingId: string}) {
+  const t = useT();
   const displayRef = useRef<HTMLDivElement>(null);
   const fetchRecording = useCallback(() => api.recording(recordingId), [recordingId]);
   const recording = useApiData(fetchRecording);
@@ -46,7 +48,7 @@ export default function PlaybackPage({recordingId}: {recordingId: string}) {
             <HStack gap={3} vAlign="center" hAlign="between">
               <HStack gap={3} vAlign="center">
                 <IconButton
-                  label="Back to recordings"
+                  label={t('recordings.playback.back')}
                   icon={<ArrowLeftIcon width={16} height={16} />}
                   variant="ghost"
                   onClick={back}
@@ -63,7 +65,7 @@ export default function PlaybackPage({recordingId}: {recordingId: string}) {
                 )}
               </HStack>
               <Button
-                label="Download"
+                label={t('common.download')}
                 icon={<ArrowDownTrayIcon width={16} height={16} />}
                 href={recordingFileUrl(recordingId, true)}
               />
@@ -72,7 +74,12 @@ export default function PlaybackPage({recordingId}: {recordingId: string}) {
         }
         content={
           // The client puts its canvas into the content region.
-          <LayoutContent ref={displayRef} padding={0} isScrollable={false} label="Recorded session" />
+          <LayoutContent
+            ref={displayRef}
+            padding={0}
+            isScrollable={false}
+            label={t('recordings.playback.regionLabel')}
+          />
         }
         footer={
           <LayoutFooter hasDivider padding={3}>
@@ -87,25 +94,31 @@ export default function PlaybackPage({recordingId}: {recordingId: string}) {
 
 /** Covers the display until the recording can be played. */
 function PlayerOverlay({state}: {state: Exclude<PlayerState, {kind: 'ready'}>}) {
+  const t = useT();
   return (
     <Center axis="both" padding={4} xstyle={styles.overlay}>
       <Card padding={6} xstyle={styles.card}>
         {state.kind === 'failed' ? (
-          <Banner status="error" title="The recording cannot be played" description={state.message} />
+          <Banner status="error" title={t('recordings.playback.errorTitle')} description={state.message} />
         ) : (
           <VStack gap={4} hAlign="center">
             {state.kind === 'loading' && state.total > 0 ? (
               <ProgressBar
-                label="Loading the recording"
+                label={t('recordings.playback.loading')}
                 value={state.loaded}
                 max={state.total}
                 hasValueLabel
-                formatValueLabel={(value, max) => `${formatSize(value)} of ${formatSize(max)}`}
+                formatValueLabel={(value, max) =>
+                  t('recordings.playback.progress', {
+                    loaded: formatSize(value),
+                    total: formatSize(max),
+                  })
+                }
               />
             ) : (
               <>
                 <Spinner size="xl" />
-                <Text color="secondary">Loading the recording…</Text>
+                <Text color="secondary">{t('recordings.playback.loadingEllipsis')}</Text>
               </>
             )}
           </VStack>
@@ -124,6 +137,7 @@ type ControlsProps = {
 };
 
 function Controls({state, onPlay, onPause, onSeek, onSpeed}: ControlsProps) {
+  const t = useT();
   // While the thumb is dragged it shows where it is, not where playback is.
   const [dragged, setDragged] = useState<number | null>(null);
   const ready = state.kind === 'ready' ? state : null;
@@ -134,7 +148,7 @@ function Controls({state, onPlay, onPause, onSeek, onSpeed}: ControlsProps) {
   return (
     <VStack gap={2}>
       <Slider
-        label="Position"
+        label={t('recordings.playback.position')}
         isLabelHidden
         value={time}
         min={0}
@@ -152,7 +166,7 @@ function Controls({state, onPlay, onPause, onSeek, onSpeed}: ControlsProps) {
       <HStack gap={4} vAlign="center" hAlign="between">
         <HStack gap={3} vAlign="center">
           <IconButton
-            label={isPlaying ? 'Pause' : 'Play'}
+            label={isPlaying ? t('recordings.playback.pause') : t('recordings.page.play')}
             icon={isPlaying ? <PauseIcon width={16} height={16} /> : <PlayIcon width={16} height={16} />}
             variant="primary"
             isDisabled={!ready}
@@ -164,7 +178,7 @@ function Controls({state, onPlay, onPause, onSeek, onSpeed}: ControlsProps) {
           </Text>
         </HStack>
         <SegmentedControl
-          label="Speed"
+          label={t('recordings.playback.speed')}
           size="sm"
           value={String(ready?.speed ?? 1)}
           isDisabled={!ready}

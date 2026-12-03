@@ -2,6 +2,7 @@ import {useCallback, useState} from 'react';
 import {MultiSelector} from '@astryxdesign/core/MultiSelector';
 import {Text} from '@astryxdesign/core/Text';
 import {api, type Access, type Group, type User} from '../api';
+import {useT} from '../i18n';
 import {useApiData} from '../useApiData';
 import AsyncContent from '../shell/AsyncContent';
 import FormDialog from '../shell/FormDialog';
@@ -19,6 +20,7 @@ type Props = {
 
 /** Who may open a connection, or everything in a folder. Mount it while open. */
 export default function AccessDialog({target, onClose, onSaved}: Props) {
+  const t = useT();
   const load = useCallback(async (): Promise<Loaded> => {
     const [access, users, groups] = await Promise.all([
       target.kind === 'connection' ? api.connectionAccess(target.id) : api.folderAccess(target.id),
@@ -41,42 +43,42 @@ export default function AccessDialog({target, onClose, onSaved}: Props) {
   return (
     <FormDialog
       isOpen
-      title={`Access to ${target.name}`}
+      title={t('connections.accessDialog.title', {name: target.name})}
       subtitle={
         target.kind === 'folder'
-          ? 'Covers every connection in this folder and the folders inside it.'
-          : 'Users and groups that can open this connection.'
+          ? t('connections.accessDialog.folderSubtitle')
+          : t('connections.accessDialog.connectionSubtitle')
       }
-      submitLabel="Save"
+      submitLabel={t('common.save')}
       onClose={onClose}
       onSubmit={save}>
-      <AsyncContent data={data} errorTitle="Could not load access">
+      <AsyncContent data={data} errorTitle={t('connections.accessDialog.loadError')}>
         {({users, groups}) =>
           access && (
             <>
               <MultiSelector
-                label="Users"
+                label={t('connections.accessDialog.users')}
                 value={access.users}
                 onChange={ids => setEdited({...access, users: ids})}
                 options={users.map(u => ({value: u.id, label: u.username}))}
                 triggerDisplay="badges"
-                placeholder="No users"
+                placeholder={t('connections.accessDialog.noUsers')}
                 hasSearch
-                searchPlaceholder="Search users"
+                searchPlaceholder={t('connections.accessDialog.searchUsers')}
               />
               <MultiSelector
-                label="Groups"
+                label={t('connections.accessDialog.groups')}
                 value={access.groups}
                 onChange={ids => setEdited({...access, groups: ids})}
                 options={groups.map(g => ({value: g.id, label: g.name}))}
                 triggerDisplay="badges"
-                placeholder="No groups"
+                placeholder={t('connections.accessDialog.noGroups')}
                 hasSearch
-                searchPlaceholder="Search groups"
-                emptyText="There are no groups yet."
+                searchPlaceholder={t('connections.accessDialog.searchGroups')}
+                emptyText={t('users.form.noGroupsYet')}
               />
               <Text type="supporting" color="secondary">
-                Connection managers and administrators can open every connection.
+                {t('roles.managersAndAdminsAll')}
               </Text>
             </>
           )

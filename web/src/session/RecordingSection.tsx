@@ -6,6 +6,8 @@ import {Text} from '@astryxdesign/core/Text';
 import {Timestamp} from '@astryxdesign/core/Timestamp';
 import {useToast} from '@astryxdesign/core/Toast';
 import {errorMessage} from '../api';
+import {useT} from '../i18n';
+import {formatParts} from '../i18n/formatParts';
 import {sharingApi, type SessionRecording} from './sharing';
 
 type Props = {
@@ -16,6 +18,7 @@ type Props = {
 
 /** Starts and stops recording the session (session menu); nothing when it cannot be recorded. */
 export default function RecordingSection({pageId, recording, onChange}: Props) {
+  const t = useT();
   const showToast = useToast();
   const [isBusy, setIsBusy] = useState(false);
   // A recording that runs can be stopped even if the connection no longer allows starting one.
@@ -37,39 +40,32 @@ export default function RecordingSection({pageId, recording, onChange}: Props) {
 
   return (
     <VStack gap={3}>
-      <Heading level={3}>Recording</Heading>
+      <Heading level={3}>{t('session.recording.heading')}</Heading>
       {recording.always ? (
-        <Text color="secondary">Every session of this connection is recorded from start to end.</Text>
+        <Text color="secondary">{t('session.recording.alwaysDescription')}</Text>
       ) : canStop ? (
         <>
           {recording.startedAt !== null && (
             <Text color="secondary">
-              Recording since{' '}
-              <Timestamp value={recording.startedAt} format="time" type="inherit" color="inherit" />. Others
-              in the session see that it is recorded.
+              {formatParts(t('session.recording.sinceDescription'), {
+                time: <Timestamp value={recording.startedAt} format="time" type="inherit" color="inherit" />,
+              })}
             </Text>
           )}
           <Button
-            label="Stop recording"
+            label={t('session.recording.stop')}
             variant="destructive"
             isLoading={isBusy}
-            onClick={() =>
-              run(
-                () => sharingApi.stopRecording(pageId),
-                'Recording stopped. You can play it under Recordings.',
-              )
-            }
+            onClick={() => run(() => sharingApi.stopRecording(pageId), t('session.recording.stoppedToast'))}
           />
         </>
       ) : (
         <>
-          <Text color="secondary">
-            Records this session until you stop it. You can play and download the recording under Recordings.
-          </Text>
+          <Text color="secondary">{t('session.recording.onDemandDescription')}</Text>
           <Button
-            label="Start recording"
+            label={t('session.recording.start')}
             isLoading={isBusy}
-            onClick={() => run(() => sharingApi.startRecording(pageId), 'Recording started.')}
+            onClick={() => run(() => sharingApi.startRecording(pageId), t('session.recording.startedToast'))}
           />
         </>
       )}

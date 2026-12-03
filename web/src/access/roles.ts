@@ -1,13 +1,21 @@
 import type {Role} from '../api';
+import {translate, type TranslateFn} from '../i18n';
 
-export const ROLES: {value: Role; label: string; description: string}[] = [
-  {value: 'user', label: 'User', description: 'Opens the connections granted to them.'},
-  {
-    value: 'connection_manager',
-    label: 'Connection manager',
-    description: 'Opens every connection, manages connections and folders and who can open them.',
-  },
-  {value: 'admin', label: 'Administrator', description: 'Everything, including users, groups and roles.'},
-];
+export type RoleOption = {value: Role; label: string; description: string};
 
-export const roleLabel = (role: Role) => ROLES.find(r => r.value === role)?.label ?? role;
+export function getRoles(t: TranslateFn = translate): RoleOption[] {
+  return [
+    {value: 'user', label: t('roles.user.label'), description: t('roles.user.description')},
+    {
+      value: 'connection_manager',
+      label: t('roles.connectionManager.label'),
+      description: t('roles.connectionManager.description'),
+    },
+    {value: 'admin', label: t('roles.admin.label'), description: t('roles.admin.description')},
+  ];
+}
+
+export const ROLES: RoleOption[] = getRoles();
+
+export const roleLabel = (role: Role, t: TranslateFn = translate) =>
+  getRoles(t).find(r => r.value === role)?.label ?? role;

@@ -8,8 +8,9 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Text} from '@astryxdesign/core/Text';
 import {api, errorMessage, type GroupDetail, type Role} from '../api';
+import {useT} from '../i18n';
 import {FormActions, FormDrawerLayout} from '../shell/FormDrawer';
-import {ROLES} from '../access/roles';
+import {getRoles} from '../access/roles';
 import GrantFields from '../access/GrantFields';
 import type {GroupChoices} from './GroupDrawer';
 
@@ -39,6 +40,7 @@ type Props = {
 };
 
 export default function GroupFormView({groupId, title, initial, choices, onClose, onSaved}: Props) {
+  const t = useT();
   const isNew = groupId === null;
   const [values, setValues] = useState(initial);
   const [isSaving, setIsSaving] = useState(false);
@@ -48,7 +50,7 @@ export default function GroupFormView({groupId, title, initial, choices, onClose
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!values.name.trim()) {
-      setError('Give the group a name.');
+      setError(t('groups.form.missingName'));
       return;
     }
     setError('');
@@ -69,7 +71,7 @@ export default function GroupFormView({groupId, title, initial, choices, onClose
       footer={
         <FormActions
           formId={FORM_ID}
-          submitLabel={isNew ? 'Create group' : 'Save'}
+          submitLabel={isNew ? t('groups.form.createSubmit') : t('common.save')}
           isSaving={isSaving}
           onCancel={onClose}
         />
@@ -79,7 +81,7 @@ export default function GroupFormView({groupId, title, initial, choices, onClose
           {error && <Banner status="error" title={error} />}
           <VStack gap={4}>
             <TextInput
-              label="Name"
+              label={t('common.name')}
               value={values.name}
               onChange={name => update({name})}
               autoComplete="off"
@@ -87,25 +89,25 @@ export default function GroupFormView({groupId, title, initial, choices, onClose
               isRequired
             />
             <Selector
-              label="Role"
-              description="Members get this role when it is higher than their own."
+              label={t('common.role')}
+              description={t('groups.form.roleDescription')}
               value={values.role}
               onChange={role => role && update({role: role as Role})}
-              options={ROLES}
+              options={getRoles(t)}
             />
             <MultiSelector
-              label="Members"
+              label={t('groups.page.members')}
               value={values.members}
               onChange={members => update({members})}
               options={choices.users.map(u => ({value: u.id, label: u.username}))}
               triggerDisplay="badges"
-              placeholder="No members"
+              placeholder={t('groups.form.noMembers')}
               hasSearch
-              searchPlaceholder="Search users"
+              searchPlaceholder={t('groups.form.searchUsers')}
             />
             <Switch
-              label="Require two-step sign-in"
-              description="Members must enter a code from an authenticator app after their password. Single sign-on is not affected."
+              label={t('groups.form.mfaLabel')}
+              description={t('groups.form.mfaDescription')}
               value={values.mfaRequired}
               onChange={mfaRequired => update({mfaRequired})}
             />
@@ -115,14 +117,14 @@ export default function GroupFormView({groupId, title, initial, choices, onClose
 
           {values.role === 'user' ? (
             <GrantFields
-              subject="the group's members"
+              description={t('groups.form.grantDescription')}
               grants={values}
               folders={choices.folders}
               connections={choices.connections}
               onChange={({connections, folders}) => update({connections, folders})}
             />
           ) : (
-            <Text color="secondary">Connection managers and administrators can open every connection.</Text>
+            <Text color="secondary">{t('roles.managersAndAdminsAll')}</Text>
           )}
         </VStack>
       </form>

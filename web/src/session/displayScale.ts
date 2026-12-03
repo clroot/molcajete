@@ -1,7 +1,12 @@
 // The remote display scale: kept as a DPI (the `dpi` connection parameter,
 // 96 per 100 %) and shown in percent.
+import {translate, type TranslateFn} from '../i18n';
 
 export const AUTOMATIC_SCALE_LABEL = 'Automatic (follow this screen)';
+
+export function automaticScaleLabel(t: TranslateFn = translate): string {
+  return t('session.scale.automatic');
+}
 
 const PERCENTS = [100, 125, 150, 175, 200, 250, 300];
 

@@ -15,6 +15,7 @@ import {
   HandRaisedIcon,
   LinkIcon,
 } from '@heroicons/react/24/outline';
+import {useT} from '../i18n';
 import {terminalKeys} from './terminal';
 
 function Way({lead, children}: {lead: ReactNode; children: ReactNode}) {
@@ -27,47 +28,37 @@ function Way({lead, children}: {lead: ReactNode; children: ReactNode}) {
 }
 
 function MenuWays() {
+  const t = useT();
   return (
     <VStack gap={4}>
-      <Way lead={<Icon icon={Bars3Icon} />}>
-        Click the menu button on the screen. Drag it wherever it is out of your way.
-      </Way>
-      <Way lead={<Kbd keys="ctrl+alt+shift" />}>Or press these three keys together.</Way>
+      <Way lead={<Icon icon={Bars3Icon} />}>{t('session.guide.menuButtonWay')}</Way>
+      <Way lead={<Kbd keys="ctrl+alt+shift" />}>{t('session.guide.menuShortcutWay')}</Way>
     </VStack>
   );
 }
 
 function TerminalWays({hasLinks}: {hasLinks: boolean}) {
+  const t = useT();
   return (
     <VStack gap={4}>
-      <Way lead={<Kbd keys={terminalKeys.copy} />}>
-        Copies the selected text. Selecting text with the mouse copies it too.
-      </Way>
-      <Way lead={<Kbd keys={terminalKeys.paste} />}>Pastes text from this computer.</Way>
-      {hasLinks && (
-        <Way lead={<Kbd keys={terminalKeys.openLink} />}>
-          Hold this key and click a link to open it in a new tab.
-        </Way>
-      )}
+      <Way lead={<Kbd keys={terminalKeys.copy} />}>{t('session.guide.copyWay')}</Way>
+      <Way lead={<Kbd keys={terminalKeys.paste} />}>{t('session.guide.pasteWay')}</Way>
+      {hasLinks && <Way lead={<Kbd keys={terminalKeys.openLink} />}>{t('session.guide.linkWay')}</Way>}
     </VStack>
   );
 }
 
 /** A terminal used by finger: the gestures, and the bar that has the keys and the menu. */
 function TouchWays({hasLinks}: {hasLinks: boolean}) {
+  const t = useT();
   return (
     <VStack gap={4}>
-      <Way lead={<Icon icon={CursorArrowRaysIcon} />}>Tap the terminal to open the keyboard.</Way>
-      <Way lead={<Icon icon={ArrowsUpDownIcon} />}>Drag up or down to scroll through earlier output.</Way>
-      <Way lead={<Icon icon={HandRaisedIcon} />}>
-        Touch and hold, then drag, to select text. Lifting copies it.
-      </Way>
-      <Way lead={<Icon icon={ArrowsPointingOutIcon} />}>Pinch to make the text smaller or larger.</Way>
-      {hasLinks && <Way lead={<Icon icon={LinkIcon} />}>Tap a link, then Open, to open it in a new tab.</Way>}
-      <Way lead={<Icon icon={Bars3Icon} />}>
-        The bar under the terminal has Esc, Tab, Ctrl and the arrow keys. Its last two buttons show or hide
-        the keyboard and open the session menu.
-      </Way>
+      <Way lead={<Icon icon={CursorArrowRaysIcon} />}>{t('session.guide.touchTapWay')}</Way>
+      <Way lead={<Icon icon={ArrowsUpDownIcon} />}>{t('session.guide.touchScrollWay')}</Way>
+      <Way lead={<Icon icon={HandRaisedIcon} />}>{t('session.guide.touchSelectWay')}</Way>
+      <Way lead={<Icon icon={ArrowsPointingOutIcon} />}>{t('session.guide.touchPinchWay')}</Way>
+      {hasLinks && <Way lead={<Icon icon={LinkIcon} />}>{t('session.guide.touchLinkWay')}</Way>}
+      <Way lead={<Icon icon={Bars3Icon} />}>{t('session.guide.touchBarWay')}</Way>
     </VStack>
   );
 }
@@ -83,6 +74,7 @@ type Props = {
 
 /** Shown once in this browser, and once more on the first terminal: the session menu, copy and paste. */
 export default function SessionGuide({terminal, onDismiss}: Props) {
+  const t = useT();
   const isTouch = terminal?.isTouch === true;
   return (
     <Dialog isOpen onOpenChange={isOpen => !isOpen && onDismiss()} width={440}>
@@ -90,15 +82,9 @@ export default function SessionGuide({terminal, onDismiss}: Props) {
         height="auto"
         header={
           isTouch ? (
-            <DialogHeader
-              title="The terminal by touch"
-              subtitle="Typing, scrolling, copying and the session menu."
-            />
+            <DialogHeader title={t('session.guide.touchTitle')} subtitle={t('session.guide.touchSubtitle')} />
           ) : (
-            <DialogHeader
-              title="The session menu"
-              subtitle="Clipboard, display scale, keyboard options and disconnecting."
-            />
+            <DialogHeader title={t('session.guide.menuTitle')} subtitle={t('session.guide.menuSubtitle')} />
           )
         }
         content={
@@ -109,7 +95,7 @@ export default function SessionGuide({terminal, onDismiss}: Props) {
               <VStack gap={5}>
                 <MenuWays />
                 <VStack gap={3}>
-                  <Heading level={3}>Copy and paste</Heading>
+                  <Heading level={3}>{t('session.guide.copyPasteHeading')}</Heading>
                   <TerminalWays hasLinks={terminal.hasLinks} />
                 </VStack>
               </VStack>
@@ -121,7 +107,7 @@ export default function SessionGuide({terminal, onDismiss}: Props) {
         footer={
           <LayoutFooter>
             <HStack hAlign="end">
-              <Button label="Got it" variant="primary" onClick={onDismiss} />
+              <Button label={t('session.guide.gotIt')} variant="primary" onClick={onDismiss} />
             </HStack>
           </LayoutFooter>
         }
