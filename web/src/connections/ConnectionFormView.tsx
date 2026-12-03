@@ -12,13 +12,21 @@ import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {Text} from '@astryxdesign/core/Text';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
-import {api, errorMessage, type Connection, type Folder} from '../api';
-import {useT} from '../i18n';
+import {
+  api,
+  errorMessage,
+  type Connection,
+  type Folder,
+  type PluginFieldOption,
+  type PluginProtocol,
+} from '../api';
+import {useI18n} from '../i18n';
 import {isTerminal} from '../session/terminal';
 import {useApiData} from '../useApiData';
 import {FormActions, FormDrawerLayout} from '../shell/FormDrawer';
-import {getProtocols, protocolInfo, type ParameterField} from './protocols';
+import {getProtocols, protocolInfo, resolveFieldOptions, type ParameterField} from './protocols';
 import {
+  applyPluginParameters,
   changeProtocol,
   clearSecret,
   countVisualEffects,
@@ -37,6 +45,7 @@ import RecordingSettings from './RecordingSettings';
 import RdpClientSettings from './RdpClientSettings';
 import JumpHostSettings from './JumpHostSettings';
 import FileTransferSettings from './FileTransferSettings';
+import PluginSetupActions from './PluginSetupActions';
 import {fileTransferSwitch} from './fileTransfer';
 
 const FORM_ID = 'connection-form';
@@ -45,26 +54,36 @@ type Props = {
   isNew: boolean;
   initial: ConnectionForm;
   folders: Folder[];
+  plugins: readonly PluginProtocol[];
   onClose: () => void;
   onSaved: (connection: Connection) => void;
 };
 
-export default function ConnectionFormView({isNew, initial, folders, onClose, onSaved}: Props) {
-  const t = useT();
+export default function ConnectionFormView({isNew, initial, folders, plugins, onClose, onSaved}: Props) {
+  const {locale, t} = useI18n();
   const [form, setForm] = useState(initial);
   const [activeTab, setActiveTab] = useState<ConnectionTab>('connection');
   const [isIdEdited, setIsIdEdited] = useState(false);
   const [isIdExpanded, setIsIdExpanded] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
+  const [fieldOptionsState, setFieldOptionsState] = useState<{
+    protocol: string;
+    options: Record<string, PluginFieldOption[]>;
+  }>({protocol: initial.protocol, options: {}});
   const gatewaySettings = useApiData(api.settings);
   const isRecordingOffInGateway = gatewaySettings.status === 'ready' && !gatewaySettings.data.recordings;
 
   const update = (patch: Partial<ConnectionForm>) => setForm(f => ({...f, ...patch}));
   // A new connection's id follows its name until the id is edited by hand.
   const changeName = (name: string) => update(isNew && !isIdEdited ? {name, id: slugify(name)} : {name});
-  const protocols = getProtocols(t);
-  const protocol = protocolInfo(form.protocol, t);
+  const protocols = getProtocols(t, plugins, locale);
+  const protocol = protocolInfo(form.protocol, t, plugins, locale);
+  const isPlugin = Boolean(protocol.pluginId);
+  const canRecord = !isPlugin || Boolean(protocol.capabilities?.recording);
+  const hasFeaturesTab = Boolean(fileTransferSwitch(form.protocol)) || canRecord || form.protocol === 'rdp';
+  const currentTab = activeTab === 'features' && !hasFeaturesTab ? 'connection' : activeTab;
+  const activeFieldOptions = fieldOptionsState.protocol === form.protocol ? fieldOptionsState.options : {};
   const connectionFields = protocol.fields.filter(field => !field.section);
   const securityFields = protocol.fields.filter(field => field.section === 'security');
   const displayFields = protocol.fields.filter(field => field.section === 'display');
@@ -85,8 +104,8 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
       ? remainingConnectionFields.filter(field => field.name !== 'username' && field.name !== 'domain')
       : remainingConnectionFields;
 
-  const counts = tabBadgeCounts(form);
-  const visualEffectCount = countVisualEffects(form);
+  const counts = tabBadgeCounts(form, plugins);
+  const visualEffectCount = countVisualEffects(form, plugins);
   const countBadge = (count: number) =>
     count > 0 ? <Badge variant="neutral" label={String(count)} /> : undefined;
 
@@ -101,20 +120,26 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
       onKeep: () => setForm(f => keepSecret(f, name)),
     };
   };
-  const parameterInput = (field: ParameterField, width?: number | string) => (
-    <ParameterInput
-      key={`${form.protocol}:${field.name}`}
-      field={field}
-      value={form.fields[field.name] ?? ''}
-      onChange={value => update({fields: {...form.fields, [field.name]: value}})}
-      secret={storedSecret(field.name)}
-      width={width}
-    />
-  );
+  const parameterInput = (field: ParameterField, width?: number | string) => {
+    const dynamicOptions = activeFieldOptions[field.name];
+    const resolvedField = dynamicOptions
+      ? {...field, options: resolveFieldOptions(dynamicOptions, locale)}
+      : field;
+    return (
+      <ParameterInput
+        key={`${form.protocol}:${field.name}`}
+        field={resolvedField}
+        value={form.fields[field.name] ?? ''}
+        onChange={value => update({fields: {...form.fields, [field.name]: value}})}
+        secret={storedSecret(field.name)}
+        width={width}
+      />
+    );
+  };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    const result = toConnection(form, t);
+    const result = toConnection(form, t, plugins);
     if (!result.ok) {
       setError(result.reason);
       setActiveTab(result.tab);
@@ -137,7 +162,11 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
       subtitle={isNew ? undefined : form.id}
       onClose={onClose}
       tabs={
-        <TabList value={activeTab} onChange={v => setActiveTab(v as ConnectionTab)} role="tablist" hasDivider>
+        <TabList
+          value={currentTab}
+          onChange={v => setActiveTab(v as ConnectionTab)}
+          role="tablist"
+          hasDivider>
           <Tab
             value="connection"
             label={t('connections.tabs.connection')}
@@ -149,12 +178,14 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
             panelId="connection-panel-display"
             endContent={countBadge(counts.display)}
           />
-          <Tab
-            value="features"
-            label={t('connections.tabs.features')}
-            panelId="connection-panel-features"
-            endContent={countBadge(counts.features)}
-          />
+          {hasFeaturesTab && (
+            <Tab
+              value="features"
+              label={t('connections.tabs.features')}
+              panelId="connection-panel-features"
+              endContent={countBadge(counts.features)}
+            />
+          )}
           <Tab
             value="advanced"
             label={t('connections.tabs.advanced')}
@@ -175,8 +206,8 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
         <VStack gap={5}>
           {error && <Banner status="error" title={error} />}
 
-          <VStack gap={5} id={`connection-panel-${activeTab}`} role="tabpanel">
-            {activeTab === 'connection' && (
+          <VStack gap={5} id={`connection-panel-${currentTab}`} role="tabpanel">
+            {currentTab === 'connection' && (
               <>
                 <VStack gap={4}>
                   <TextInput
@@ -219,7 +250,7 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
                   <Selector
                     label={t('connections.form.protocolLabel')}
                     value={form.protocol}
-                    onChange={value => value && setForm(f => changeProtocol(f, value, isNew))}
+                    onChange={value => value && setForm(f => changeProtocol(f, value, isNew, plugins))}
                     options={protocols.map(p => ({value: p.value, label: p.label}))}
                   />
                   {isNew && folders.length > 0 && (
@@ -257,6 +288,25 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
                     </Grid>
                   )}
                   {afterRdpIdentityFields.map(field => parameterInput(field))}
+                  {protocol.pluginId && protocol.setupActions && protocol.setupActions.length > 0 && (
+                    <PluginSetupActions
+                      pluginId={protocol.pluginId}
+                      protocol={form.protocol}
+                      connectionId={isNew ? undefined : form.id}
+                      actions={protocol.setupActions}
+                      parameters={form.fields}
+                      onApplyParameters={params => setForm(f => applyPluginParameters(f, params))}
+                      onApplyFieldOptions={options =>
+                        setFieldOptionsState(prev => ({
+                          protocol: form.protocol,
+                          options: {
+                            ...(prev.protocol === form.protocol ? prev.options : {}),
+                            ...options,
+                          },
+                        }))
+                      }
+                    />
+                  )}
                 </VStack>
 
                 {securityFields.length > 0 && (
@@ -271,7 +321,7 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
               </>
             )}
 
-            {activeTab === 'display' && (
+            {currentTab === 'display' && (
               <>
                 {(displayFields.length > 0 || visualEffects.length > 0) && (
                   <>
@@ -303,7 +353,7 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
                 <VStack gap={4}>
                   <Heading level={3}>{t('connections.form.clipboardAndInput')}</Heading>
                   {inputFields.map(field => parameterInput(field))}
-                  {!isTerminal(form.protocol) && (
+                  {!isTerminal(form.protocol) && !isPlugin && (
                     <Switch
                       label={t('connections.form.desktopKeyBarLabel')}
                       description={t('connections.form.desktopKeyBarDescription')}
@@ -315,7 +365,7 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
               </>
             )}
 
-            {activeTab === 'features' && (
+            {currentTab === 'features' && (
               <>
                 {fileTransferSwitch(form.protocol) && (
                   <>
@@ -328,11 +378,13 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
                   </>
                 )}
 
-                <RecordingSettings
-                  recording={form.recording}
-                  isOffInGateway={isRecordingOffInGateway}
-                  onChange={recording => update({recording})}
-                />
+                {canRecord && (
+                  <RecordingSettings
+                    recording={form.recording}
+                    isOffInGateway={isRecordingOffInGateway}
+                    onChange={recording => update({recording})}
+                  />
+                )}
 
                 {form.protocol === 'rdp' && (
                   <>
@@ -347,17 +399,27 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
               </>
             )}
 
-            {activeTab === 'advanced' && (
+            {currentTab === 'advanced' && (
               <>
-                <JumpHostSettings
-                  fields={form.fields}
-                  onChange={(name, value) => update({fields: {...form.fields, [name]: value}})}
+                {!isPlugin && (
+                  <>
+                    <JumpHostSettings
+                      fields={form.fields}
+                      onChange={(name, value) => update({fields: {...form.fields, [name]: value}})}
+                      storedSecret={storedSecret}
+                    />
+
+                    <Divider />
+                  </>
+                )}
+
+                <AdvancedSettings
+                  form={form}
+                  onChange={update}
                   storedSecret={storedSecret}
+                  isPlugin={isPlugin}
+                  plugins={plugins}
                 />
-
-                <Divider />
-
-                <AdvancedSettings form={form} onChange={update} storedSecret={storedSecret} />
               </>
             )}
           </VStack>

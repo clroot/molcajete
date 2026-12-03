@@ -7,7 +7,7 @@ import {HStack} from '@astryxdesign/core/Stack';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {ArrowUturnLeftIcon, TrashIcon} from '@heroicons/react/24/outline';
 import {useI18n} from '../i18n';
-import type {ParameterField} from './protocols';
+import {selectOptionsWith, type ParameterField} from './protocols';
 import type {SecretState} from './connectionForm';
 import {scaleOptionsWith} from '../session/displayScale';
 
@@ -58,7 +58,7 @@ export default function ParameterInput({field, value, onChange, secret, width}: 
           hasClear
           placeholder={field.placeholder ?? t('connections.param.defaultPlaceholder')}
           onChange={v => onChange(v ?? '')}
-          options={field.name === 'dpi' ? scaleOptionsWith(value) : (field.options ?? [])}
+          options={field.name === 'dpi' ? scaleOptionsWith(value) : selectOptionsWith(field.options, value)}
         />
       );
     case 'multiline':

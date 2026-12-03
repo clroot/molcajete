@@ -91,6 +91,16 @@ pub async fn create(
     Json(body): Json<CreateRequest>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
     let connection = state.db.connection_for_user(&id, &user).await?;
+    if !state.plugins.is_empty() {
+        state.plugins.ensure_all_fresh().await;
+        if let Some(capabilities) = state.plugins.protocol_capabilities(&connection.protocol)
+            && !capabilities.tickets
+        {
+            return Err(ApiError::bad_request(
+                "One-time session links are not supported by this plugin.",
+            ));
+        }
+    }
     for (name, value) in &body.parameters {
         if !tunnel::valid_override(name, value) {
             return Err(ApiError::bad_request(format!(
@@ -150,6 +160,8 @@ pub struct TicketInfo {
     disable_copy: bool,
     disable_paste: bool,
     desktop_key_bar: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_id: Option<String>,
     expires_at: i64,
 }
 
@@ -197,6 +209,10 @@ pub async fn info(
         Err(err) => return Err(err.into()),
     };
     let (_, connection) = resolve(&state, &found.user_id, &found.connection_id).await?;
+    if !state.plugins.is_empty() {
+        state.plugins.ensure_all_fresh().await;
+    }
+    let plugin_id = state.plugins.plugin_id_for_protocol(&connection.protocol);
     let flag = |name: &str| connection.parameters.get(name).is_some_and(|v| v == "true");
     let desktop_key_bar = connection.flag(attributes::DESKTOP_KEY_BAR);
     let mut display = connection.parameters.clone();
@@ -212,6 +228,7 @@ pub async fn info(
         disable_copy: flag("disable-copy"),
         disable_paste: flag("disable-paste"),
         desktop_key_bar,
+        plugin_id,
         expires_at: found.expires_at,
     }))
 }

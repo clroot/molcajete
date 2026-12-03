@@ -1,6 +1,13 @@
 // Connection form fields per guacd protocol. Parameters not listed here
 // are edited as free key/value pairs.
-import {translate, type TranslateFn} from '../i18n';
+import type {
+  PluginCapabilities,
+  PluginField,
+  PluginFieldOption,
+  PluginProtocol,
+  PluginSetupAction,
+} from '../api';
+import {getLocale, translate, type Locale, type TranslateFn} from '../i18n';
 import {SCALE_OPTIONS, automaticScaleLabel} from '../session/displayScale';
 
 export type FieldKind = 'text' | 'password' | 'number' | 'multiline' | 'switch' | 'select';
@@ -12,6 +19,7 @@ export type ParameterField = {
   description?: string;
   placeholder?: string;
   isRequired?: boolean;
+  isSecret?: boolean;
   options?: {value: string; label: string}[];
   /** The value of a switch that is on; guacd's `true` by default. */
   onValue?: string;
@@ -28,7 +36,42 @@ export type Protocol = {
   value: string;
   label: string;
   fields: ParameterField[];
+  pluginId?: string;
+  pluginName?: string;
+  capabilities?: PluginCapabilities;
+  setupActions?: PluginSetupAction[];
+  secretParameters?: string[];
 };
+
+export function localizedText(
+  fallback: string,
+  localized?: Record<string, string>,
+  locale: Locale = getLocale(),
+): string {
+  return localized?.[locale] ?? localized?.en ?? fallback;
+}
+
+export function resolveFieldOptions(
+  options: PluginFieldOption[] | undefined,
+  locale: Locale = getLocale(),
+): {value: string; label: string}[] | undefined {
+  return options?.map(option => ({
+    value: option.value,
+    label: localizedText(option.label, option.labels, locale),
+  }));
+}
+
+/** Keeps a previously saved select value selectable before dynamic plugin options are fetched. */
+export function selectOptionsWith(
+  options: readonly {value: string; label: string}[] | undefined,
+  value: string,
+): {value: string; label: string}[] {
+  const list = options ? [...options] : [];
+  if (value && !list.some(option => option.value === value)) {
+    list.unshift({value, label: value});
+  }
+  return list;
+}
 
 /** guacd uses the protocol's standard port when none is given. */
 const port = (defaultPort: number, t: TranslateFn): ParameterField => ({
@@ -38,24 +81,8 @@ const port = (defaultPort: number, t: TranslateFn): ParameterField => ({
   placeholder: String(defaultPort),
 });
 
-export function getProtocols(t: TranslateFn = translate): Protocol[] {
-  const hostname: ParameterField = {
-    name: 'hostname',
-    label: t('connections.protocols.hostname'),
-    kind: 'text',
-    placeholder: '192.168.0.10',
-    isRequired: true,
-  };
-  const username: ParameterField = {name: 'username', label: t('common.username'), kind: 'text'};
-  const password: ParameterField = {
-    name: 'password',
-    label: t('common.password'),
-    kind: 'password',
-    description: t('connections.protocols.passwordDescription'),
-  };
-
-  /** What users may do in a session; every protocol has these. */
-  const inputRestrictions: ParameterField[] = [
+export function inputRestrictionFields(t: TranslateFn = translate): ParameterField[] {
+  return [
     {
       name: 'read-only',
       label: t('connections.protocols.readOnly'),
@@ -78,6 +105,90 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
       section: 'input',
     },
   ];
+}
+
+function toParameterField(field: PluginField, locale: Locale): ParameterField {
+  return {
+    name: field.name,
+    label: localizedText(field.label, field.labels, locale),
+    kind: field.kind,
+    description: field.description
+      ? localizedText(field.description, field.descriptions, locale)
+      : field.descriptions
+        ? localizedText('', field.descriptions, locale) || undefined
+        : undefined,
+    placeholder: field.placeholder,
+    isRequired: field.isRequired,
+    isSecret: field.isSecret || field.kind === 'password',
+    options: resolveFieldOptions(field.options, locale),
+    onValue: field.onValue,
+    defaultValue: field.defaultValue,
+    section: field.section,
+  };
+}
+
+export function mergePluginProtocols(
+  builtIn: Protocol[],
+  plugins: readonly PluginProtocol[],
+  locale: Locale = getLocale(),
+  t: TranslateFn = translate,
+): Protocol[] {
+  if (plugins.length === 0) return builtIn;
+  const seen = new Set(builtIn.map(p => p.value));
+  const restrictions = inputRestrictionFields(t);
+  const merged = [...builtIn];
+  for (const plugin of plugins) {
+    if (seen.has(plugin.id)) continue;
+    seen.add(plugin.id);
+    const fields = plugin.fields.map(field => toParameterField(field, locale));
+    const existingNames = new Set(fields.map(f => f.name));
+    for (const restriction of restrictions) {
+      if (!existingNames.has(restriction.name)) {
+        fields.push(restriction);
+      }
+    }
+    const secretParameters = new Set(plugin.secretParameters ?? []);
+    for (const field of fields) {
+      if (field.isSecret || field.kind === 'password') {
+        secretParameters.add(field.name);
+      }
+    }
+    merged.push({
+      value: plugin.id,
+      label: localizedText(plugin.label, plugin.labels, locale),
+      fields,
+      pluginId: plugin.pluginId,
+      pluginName: plugin.pluginName,
+      capabilities: plugin.capabilities,
+      setupActions: plugin.setupActions,
+      secretParameters: [...secretParameters],
+    });
+  }
+  return merged;
+}
+
+export function getProtocols(
+  t: TranslateFn = translate,
+  plugins: readonly PluginProtocol[] = [],
+  locale: Locale = getLocale(),
+): Protocol[] {
+  const hostname: ParameterField = {
+    name: 'hostname',
+    label: t('connections.protocols.hostname'),
+    kind: 'text',
+    placeholder: '192.168.0.10',
+    isRequired: true,
+  };
+  const username: ParameterField = {name: 'username', label: t('common.username'), kind: 'text'};
+  const password: ParameterField = {
+    name: 'password',
+    label: t('common.password'),
+    kind: 'password',
+    description: t('connections.protocols.passwordDescription'),
+  };
+
+  /** What users may do in a session; every protocol has these. */
+  const inputRestrictions = inputRestrictionFields(t);
 
   /**
    * Desktop effects an RDP connection asks the server to turn off unless
@@ -258,19 +369,40 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
     },
   ];
 
-  return protocols.map(protocol => ({
+  const builtIn = protocols.map(protocol => ({
     ...protocol,
     fields: [...protocol.fields, ...inputRestrictions],
   }));
+  return mergePluginProtocols(builtIn, plugins, locale, t);
 }
 
 export const PROTOCOLS: Protocol[] = getProtocols();
 
-export function protocolInfo(value: string, t: TranslateFn = translate): Protocol {
-  const protocols = getProtocols(t);
-  return protocols.find(p => p.value === value) ?? protocols[0];
+export function protocolInfo(
+  value: string,
+  t: TranslateFn = translate,
+  plugins: readonly PluginProtocol[] = [],
+  locale: Locale = getLocale(),
+): Protocol {
+  const protocols = getProtocols(t, plugins, locale);
+  return (
+    protocols.find(p => p.value === value) ??
+    (value
+      ? {
+          value,
+          label: value.toUpperCase(),
+          fields: inputRestrictionFields(t),
+        }
+      : protocols[0])
+  );
 }
 
-export function protocolLabel(value: string): string {
+export function protocolLabel(
+  value: string,
+  plugins: readonly PluginProtocol[] = [],
+  locale: Locale = getLocale(),
+): string {
+  const plugin = plugins.find(p => p.id === value);
+  if (plugin) return localizedText(plugin.label, plugin.labels, locale);
   return PROTOCOLS.find(p => p.value === value)?.label ?? value.toUpperCase();
 }

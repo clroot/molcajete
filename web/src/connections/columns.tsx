@@ -7,8 +7,8 @@ import {Link} from '@astryxdesign/core/Link';
 import {Text} from '@astryxdesign/core/Text';
 import {proportional, type TableColumn} from '@astryxdesign/core/Table';
 import {FolderIcon} from '@heroicons/react/24/outline';
-import type {ConnectionSummary} from '../api';
-import type {TranslateFn} from '../i18n';
+import type {ConnectionSummary, PluginProtocol} from '../api';
+import {getLocale, type Locale, type TranslateFn} from '../i18n';
 import {href} from '../route';
 import {unlockAudio} from '../session/audio';
 import {protocolLabel} from './protocols';
@@ -28,7 +28,11 @@ function connectionCell(render: (c: ConnectionSummary) => ReactNode) {
 
 export const rowLabel = (row: TreeRow) => (row.kind === 'folder' ? row.folder.name : row.connection.name);
 
-export function createConnectionColumns(t: TranslateFn): {
+export function createConnectionColumns(
+  t: TranslateFn,
+  plugins: readonly PluginProtocol[] = [],
+  locale: Locale = getLocale(),
+): {
   nameColumn: Column;
   protocolColumn: Column;
   targetColumn: Column;
@@ -60,7 +64,7 @@ export function createConnectionColumns(t: TranslateFn): {
     protocolColumn: {
       key: 'protocol',
       header: t('connections.columns.protocol'),
-      renderCell: connectionCell(c => <Badge label={protocolLabel(c.protocol)} />),
+      renderCell: connectionCell(c => <Badge label={protocolLabel(c.protocol, plugins, locale)} />),
     },
     targetColumn: {
       key: 'hostname',
@@ -77,14 +81,20 @@ export function createConnectionColumns(t: TranslateFn): {
     viaColumn: {
       key: 'guacdHost',
       header: t('connections.columns.via'),
-      renderCell: connectionCell(c => (
-        <Text color="secondary">
-          {/* Without a port the gateway uses its own [guacd] port. */}
-          {c.guacdHost
-            ? [c.guacdHost, c.guacdPort].filter(Boolean).join(':')
-            : t('connections.columns.defaultGuacd')}
-        </Text>
-      )),
+      renderCell: connectionCell(c => {
+        if (c.pluginId) {
+          const pluginName = plugins.find(p => p.pluginId === c.pluginId)?.pluginName ?? c.pluginId;
+          return <Text color="secondary">{pluginName}</Text>;
+        }
+        return (
+          <Text color="secondary">
+            {/* Without a port the gateway uses its own [guacd] port. */}
+            {c.guacdHost
+              ? [c.guacdHost, c.guacdPort].filter(Boolean).join(':')
+              : t('connections.columns.defaultGuacd')}
+          </Text>
+        );
+      }),
     },
   };
 }

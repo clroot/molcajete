@@ -125,6 +125,7 @@ Start at [docs/README.md](docs/README.md) or jump straight to a topic:
 - [Deployment](docs/deployment.md): Docker, Kubernetes, macOS (VideoToolbox), Windows, reverse proxies, secret rotation, migrations, and mixed versions.
 - [Observability](docs/observability.md): logs, Prometheus metrics, `pprof` profiling, browser reports, PromQL/LogQL queries, and Grafana stack.
 - [Protocol Extensions](docs/protocol.md): Guacamole extensions, binary records, video framing, `zimage`, and EGFX H.264 passthrough.
+- [External Protocol Plugins](docs/plugins.md): out-of-process protocol plugins, configuration, manifest schema, and iframe bridge.
 - [Architecture](docs/architecture.md): crate internals, design decisions, benchmarks, known issues, and roadmap.
 - [Development](docs/development.md): builds, UI checks, Rust tests, headless Chromium suites, benchmarks, and fuzzing.
 

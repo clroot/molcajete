@@ -52,6 +52,10 @@ pub struct ConnectionRecord {
     /// are never sent to guacd.
     #[serde(default)]
     pub attributes: BTreeMap<String, String>,
+    /// Owning external plugin ID when `protocol` is provided by a plugin.
+    /// Populated by the API layer and ignored when saving.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
 }
 
 /// Names of connection attributes. The flags among them are `"true"` when
@@ -129,6 +133,9 @@ pub struct ConnectionSummary {
     /// The [`attributes::DESKTOP_KEY_BAR`] flag, so desktop sessions show
     /// the bottom key bar by default.
     pub desktop_key_bar: bool,
+    /// Owning external plugin ID when `protocol` is provided by a plugin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
 }
 
 /// A boolean guacd parameter: on only when `"true"`, as guacd reads it.
@@ -237,6 +244,7 @@ impl Database {
                     ironrdp_default: flag(row, "ironrdp_default")?,
                     ironrdp_switch: flag(row, "ironrdp_switch")?,
                     desktop_key_bar: flag(row, "desktop_key_bar")?,
+                    plugin_id: None,
                 })
             })
             .collect::<Result<_, sqlx::Error>>()
@@ -296,6 +304,7 @@ impl Database {
                 .iter()
                 .map(|r| Ok((r.try_get("attribute_name")?, r.try_get("attribute_value")?)))
                 .collect::<Result<_, sqlx::Error>>()?,
+            plugin_id: None,
         })
     }
 
@@ -358,6 +367,17 @@ impl Database {
 
     /// Fails with [`DbError::Invalid`] when `c.parent_id` does not exist.
     pub async fn create_connection(&self, c: &ConnectionRecord) -> DbResult<ConnectionRecord> {
+        self.create_connection_with_secrets(c, &BTreeSet::new())
+            .await
+    }
+
+    /// Like [`Database::create_connection`], sealing `extra_secrets` in
+    /// addition to built-in sensitive parameter names.
+    pub async fn create_connection_with_secrets(
+        &self,
+        c: &ConnectionRecord,
+        extra_secrets: &BTreeSet<String>,
+    ) -> DbResult<ConnectionRecord> {
         if let Some(parent) = &c.parent_id {
             self.require_folder(parent).await?;
         }
@@ -382,7 +402,7 @@ impl Database {
         .execute(&mut *tx)
         .await
         .map_err(DbError::from_sqlx)?;
-        self.insert_parameters(&mut tx, &c.id, &c.parameters)
+        self.insert_parameters(&mut tx, &c.id, &c.parameters, extra_secrets)
             .await?;
         self.insert_attributes(&mut tx, &c.id, &c.attributes)
             .await?;
@@ -393,6 +413,17 @@ impl Database {
     /// Replaces the connection's fields and parameters. The id and the
     /// folder do not change.
     pub async fn update_connection(&self, c: &ConnectionRecord) -> DbResult<ConnectionRecord> {
+        self.update_connection_with_secrets(c, &BTreeSet::new())
+            .await
+    }
+
+    /// Like [`Database::update_connection`], sealing `extra_secrets` in
+    /// addition to built-in sensitive parameter names.
+    pub async fn update_connection_with_secrets(
+        &self,
+        c: &ConnectionRecord,
+        extra_secrets: &BTreeSet<String>,
+    ) -> DbResult<ConnectionRecord> {
         let mut tx = self.pool.begin().await?;
         let result = query!(
             self,
@@ -426,7 +457,7 @@ impl Database {
         for r in &stored {
             let name: String = r.try_get("parameter_name")?;
             let value: String = r.try_get("parameter_value")?;
-            if is_secret_row(&name, &value)
+            if (is_secret_row(&name, &value) || extra_secrets.contains(&name))
                 && !c.parameters.contains_key(&name)
                 && !c.clear_secrets.contains(&name)
             {
@@ -443,7 +474,7 @@ impl Database {
         for (name, value) in &kept {
             self.insert_parameter(&mut tx, &c.id, name, value).await?;
         }
-        self.insert_parameters(&mut tx, &c.id, &c.parameters)
+        self.insert_parameters(&mut tx, &c.id, &c.parameters, extra_secrets)
             .await?;
         query!(
             self,
@@ -464,9 +495,10 @@ impl Database {
         tx: &mut sqlx::Transaction<'_, sqlx::Any>,
         id: &str,
         parameters: &BTreeMap<String, String>,
+        extra_secrets: &BTreeSet<String>,
     ) -> DbResult<()> {
         for (name, value) in parameters {
-            if secrets::is_sensitive(name) {
+            if secrets::is_sensitive(name) || extra_secrets.contains(name) {
                 let sealed = self.secrets()?.seal(id, name, value);
                 self.insert_parameter(tx, id, name, &sealed).await?;
             } else {
@@ -685,6 +717,7 @@ mod tests {
             clear_secrets: BTreeSet::new(),
             parent_id: None,
             attributes: BTreeMap::from([(attributes::RECORD.into(), "true".into())]),
+            plugin_id: None,
         }
     }
 
