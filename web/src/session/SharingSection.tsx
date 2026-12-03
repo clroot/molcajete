@@ -1,6 +1,8 @@
 import {useState} from 'react';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
+import {Grid} from '@astryxdesign/core/Grid';
 import {List, ListItem} from '@astryxdesign/core/List';
+import {Badge} from '@astryxdesign/core/Badge';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Button} from '@astryxdesign/core/Button';
 import {IconButton} from '@astryxdesign/core/IconButton';
@@ -101,7 +103,12 @@ export default function SharingSection({pageId, shared, onChange}: Props) {
         <List
           density="compact"
           edge="flush"
-          header={<Text weight="medium">{t('session.sharing.connectedList')}</Text>}
+          header={
+            <HStack gap={2} vAlign="center">
+              <Text weight="medium">{t('session.sharing.connectedList')}</Text>
+              <Badge variant="neutral" label={String(shared.participants.length)} />
+            </HStack>
+          }
           hasDividers>
           {shared.participants.map(p => (
             <ListItem
@@ -120,7 +127,12 @@ export default function SharingSection({pageId, shared, onChange}: Props) {
             <List
               density="compact"
               edge="flush"
-              header={<Text weight="medium">{t('session.sharing.linksList')}</Text>}
+              header={
+                <HStack gap={2} vAlign="center">
+                  <Text weight="medium">{t('session.sharing.linksList')}</Text>
+                  <Badge variant="neutral" label={String(shared.links.length)} />
+                </HStack>
+              }
               hasDividers>
               {shared.links.map(link => {
                 const token = tokens[link.id];
@@ -168,25 +180,29 @@ export default function SharingSection({pageId, shared, onChange}: Props) {
               })}
             </List>
           )}
-          <Selector
-            label={t('session.sharing.peopleWithLink')}
-            value={access}
-            onChange={value => setAccess(value === 'control' ? 'control' : 'view')}
-            options={[
-              {value: 'view', label: t('session.sharing.canWatch')},
-              {value: 'control', label: t('session.sharing.canWatchAndControl')},
-            ]}
-          />
-          <Selector
-            label={t('session.sharing.expiresAfter')}
-            description={t('session.sharing.expiresDescription')}
-            value={String(minutes)}
-            onChange={value => value && setMinutes(Number(value))}
-            options={(durations.length > 0
-              ? durations
-              : [{value: minutes, label: t('session.sharing.durationMinutes', {minutes})}]
-            ).map(d => ({value: String(d.value), label: d.label}))}
-          />
+          <Grid columns={2} gap={3}>
+            <Selector
+              label={t('session.sharing.peopleWithLink')}
+              value={access}
+              onChange={value => setAccess(value === 'control' ? 'control' : 'view')}
+              options={[
+                {value: 'view', label: t('session.sharing.canWatch')},
+                {value: 'control', label: t('session.sharing.canWatchAndControl')},
+              ]}
+            />
+            <Selector
+              label={t('session.sharing.expiresAfter')}
+              value={String(minutes)}
+              onChange={value => value && setMinutes(Number(value))}
+              options={(durations.length > 0
+                ? durations
+                : [{value: minutes, label: t('session.sharing.durationMinutes', {minutes})}]
+              ).map(d => ({value: String(d.value), label: d.label}))}
+            />
+          </Grid>
+          <Text type="supporting" color="secondary">
+            {t('session.sharing.expiresDescription')}
+          </Text>
           <Button label={t('session.sharing.createAndCopy')} variant="secondary" clickAction={create} />
         </VStack>
       )}

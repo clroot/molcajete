@@ -48,8 +48,13 @@ export const enSession = {
 
   'session.menu.label': 'Session menu',
   'session.menu.shortcutToClose': '{key} to close',
+  'session.menu.tabControls': 'Tools',
+  'session.menu.tabDisplay': 'Display & input',
+  'session.menu.tabShare': 'Share & record',
   'session.menu.files': 'Files',
   'session.menu.clipboard': 'Clipboard',
+  'session.menu.manualClipboard': 'Manual clipboard',
+  'session.menu.clipboardAttention': 'Clipboard permission needs attention',
   'session.menu.clipboardDisabled': 'Copying and pasting are turned off for this connection.',
   'session.menu.clipboardSync': 'Sync clipboard automatically',
   'session.menu.clipboardSyncBoth': 'Copies between this device and the remote session automatically.',
@@ -98,6 +103,8 @@ export const enSession = {
   'session.menu.showKeyBar': 'Show key bar',
   'session.menu.showKeyBarDescription':
     'Esc, Tab, Cmd, Ctrl, Alt, Shift and the arrow keys in a bar under the screen, for this session only.',
+  'session.menu.inputHeading': 'Input',
+  'session.menu.toolsHeading': 'Session',
   'session.menu.remoteComposition': 'Compose Korean on the remote computer',
   'session.menu.remoteCompositionDescMac':
     'Each key shows up as you press it, and the remote computer turns the keys into Hangul. Switch between Hangul and English with Caps Lock.',

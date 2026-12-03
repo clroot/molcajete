@@ -6,9 +6,9 @@ import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
 import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Selector} from '@astryxdesign/core/Selector';
-import {Switch} from '@astryxdesign/core/Switch';
-import {TextArea} from '@astryxdesign/core/TextArea';
 import {Button} from '@astryxdesign/core/Button';
+import {Divider} from '@astryxdesign/core/Divider';
+import {Heading} from '@astryxdesign/core/Heading';
 import {Kbd} from '@astryxdesign/core/Kbd';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
@@ -25,6 +25,7 @@ import {useClipboardSync} from './useClipboardSync';
 import StatusOverlay from './StatusOverlay';
 import SessionMenuButton from './SessionMenuButton';
 import {FullScreenVideoSwitch, type ScaleMode} from './SessionMenu';
+import ClipboardSection from './ClipboardSection';
 import {CornerBadges, RecordingBadge} from './SessionBadges';
 import {REFRESH_MS, sharingApi} from './sharing';
 
@@ -247,7 +248,7 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
       <CornerBadges>{isRecorded && <RecordingBadge />}</CornerBadges>
       {isConnected && <SessionMenuButton onOpen={() => setMenuOpen(true)} />}
 
-      <Drawer isOpen={isMenuOpen} onOpenChange={setMenuOpen} label={t('session.menu.label')} width={360}>
+      <Drawer isOpen={isMenuOpen} onOpenChange={setMenuOpen} label={t('session.menu.label')} width={420}>
         <Layout
           header={
             <DrawerHeader
@@ -271,74 +272,56 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
             <LayoutContent>
               <VStack gap={5}>
                 {canControl && (
-                  <VStack gap={4}>
-                    <Switch
-                      label={t('session.menu.clipboardSync')}
-                      description={t('session.menu.clipboardSyncPasteOnly')}
-                      value={clipboardSync}
-                      onChange={enabled => {
-                        setClipboardSync(enabled);
-                        if (enabled) requestReadAccess();
-                      }}
-                    />
-                    {clipboardSync && readAccess === 'prompt' && (
-                      <VStack gap={2}>
-                        <Text type="supporting" color="secondary">
-                          {t('session.menu.clipboardPermissionPrompt')}
-                        </Text>
-                        <Button
-                          label={t('session.menu.clipboardAllow')}
-                          variant="secondary"
-                          onClick={requestReadAccess}
-                        />
-                      </VStack>
-                    )}
-                    {clipboardSync && readAccess === 'denied' && (
-                      <Text type="supporting" color="secondary">
-                        {t('session.menu.clipboardPermissionDenied')}
-                      </Text>
-                    )}
-                    {clipboardSync && readAccess === 'unsupported' && (
-                      <Text type="supporting" color="secondary">
-                        {t('session.menu.clipboardAutoPasteUnsupported')}
-                      </Text>
-                    )}
-                    <TextArea
-                      label={t('session.menu.clipboard')}
-                      description={t('session.joined.clipboardDescription')}
-                      value={session.clipboard}
-                      onChange={text => {
+                  <>
+                    <ClipboardSection
+                      canCopy={false}
+                      canPaste
+                      isTerminal={false}
+                      hasKeyboard
+                      keyBar={null}
+                      clipboard={session.clipboard}
+                      onClipboardChange={text => {
                         noteManualSend();
                         dispatch({type: 'clipboard', detail: text});
                         client()?.send_clipboard(text);
                       }}
-                      rows={5}
-                      hasSpellCheck={false}
+                      clipboardSync={clipboardSync}
+                      onClipboardSyncChange={enabled => {
+                        setClipboardSync(enabled);
+                        if (enabled) requestReadAccess();
+                      }}
+                      clipboardReadAccess={readAccess}
+                      onRequestClipboardRead={requestReadAccess}
+                      manualDescription={t('session.joined.clipboardDescription')}
                     />
-                  </VStack>
+                    <Divider />
+                  </>
                 )}
-                <Selector
-                  label={t('session.menu.fit')}
-                  description={t('session.joined.fitDescription')}
-                  value={scaleMode}
-                  onChange={value => {
-                    const mode = (value ?? 'fit') as ScaleMode;
-                    setScaleMode(mode);
-                    client()?.set_scale_mode(mode);
-                  }}
-                  options={[
-                    {value: 'fit', label: t('session.menu.fitWindow')},
-                    {value: 'native', label: t('session.menu.fitNative')},
-                  ]}
-                />
-                {session.videoMode !== null && (
-                  <FullScreenVideoSwitch
-                    value={session.videoMode === 'full-screen'}
-                    onChange={isFullScreen =>
-                      client()?.send_argv('video-mode', isFullScreen ? 'full-screen' : 'auto')
-                    }
+                <VStack gap={4}>
+                  <Heading level={3}>{t('session.menu.displayHeading')}</Heading>
+                  <Selector
+                    label={t('session.menu.fit')}
+                    description={t('session.joined.fitDescription')}
+                    value={scaleMode}
+                    onChange={value => {
+                      const mode = (value ?? 'fit') as ScaleMode;
+                      setScaleMode(mode);
+                      client()?.set_scale_mode(mode);
+                    }}
+                    options={[
+                      {value: 'fit', label: t('session.menu.fitWindow')},
+                      {value: 'native', label: t('session.menu.fitNative')},
+                    ]}
                   />
-                )}
+                  {session.videoMode !== null && (
+                    <FullScreenVideoSwitch
+                      value={session.videoMode === 'full-screen'}
+                      onChange={isFullScreen =>
+                        client()?.send_argv('video-mode', isFullScreen ? 'full-screen' : 'auto')
+                      }
+                    />
+                  )}
+                </VStack>
               </VStack>
             </LayoutContent>
           }

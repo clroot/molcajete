@@ -40,8 +40,6 @@ import {
   UnstableNotice,
   WatchersNotice,
 } from './SessionBadges';
-import SharingSection from './SharingSection';
-import RecordingSection from './RecordingSection';
 import {newPageId, useSharedSession, type Participant} from './sharing';
 import {unlockAudio} from './audio';
 import {hasLinks, isTerminal} from './terminal';
@@ -473,6 +471,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
         isOpen={isMenuOpen}
         onOpenChange={setMenuOpen}
         connectionName={connectionName}
+        pageId={pageId}
         isTerminal={terminal}
         hasKeyboard={!isCoarsePointer}
         restrictions={restrictions}
@@ -533,10 +532,9 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
           client()?.disconnect();
           if (!isTicket) leave();
         }}
-        recording={
-          shared && <RecordingSection pageId={pageId} recording={shared.recording} onChange={reloadShared} />
-        }
-        sharing={shared && <SharingSection pageId={pageId} shared={shared} onChange={reloadShared} />}
+        shared={shared}
+        onSharedChange={reloadShared}
+        activeTransferCount={files.transfers.filter(tr => tr.state === 'active').length}
         onOpenFiles={files.filesystems.length > 0 ? openFiles : null}
       />
 
