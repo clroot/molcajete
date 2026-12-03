@@ -129,6 +129,8 @@ Called best-effort (`5 s` timeout) when:
 - the browser stops sending heartbeats (`45 s` timeout; gateway expects `POST /api/plugin-sessions/{id}/heartbeat` every `15 s`), or
 - an administrator terminates the session (`DELETE /api/sessions/{id}`) or revokes user access.
 
+Heartbeats accept an optional JSON body (`{ "rttMs": 12.5, "bytesToBrowser": 4096, "bytesToHost": 512 }`) to update the active session's live latency and cumulative traffic counters shown to administrators.
+
 ### 3. Setup Action (`POST /internal/actions/{actionId}`)
 
 Triggered by connection managers or administrators from the connection form (`POST /api/plugins/{pluginId}/actions/{actionId}`). If `connectionId` was provided, the gateway injects decrypted stored secrets for that connection before forwarding.
@@ -180,6 +182,7 @@ The Web UI hosts `<iframe src="/plugins/{id}/...">` on the gateway's own origin 
 | --- | --- | --- |
 | `molcajete:plugin:ready` | | Client loaded and ready to receive host context (`molcajete:host:init`). |
 | `molcajete:plugin:status` | `kind`: `"connecting" \| "connected" \| "disconnected" \| "failed"`, optional `title`, `detail` | Controls the host `StatusOverlay`. |
+| `molcajete:plugin:stats` | optional `rttMs`, `bytesToBrowser`, `bytesToHost` | Updates live session RTT and cumulative byte counters sent on subsequent heartbeats. |
 | `molcajete:plugin:open-menu` | | Opens the molcajete session menu drawer (useful when the iframe captures keyboard shortcuts). |
 | `molcajete:plugin:leave` | | Requests clean session disconnect and return to the connections list. |
 
