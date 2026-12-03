@@ -57,16 +57,16 @@ docker compose -f compose.yml logs gateway | grep password
 - **macOS (Apple Silicon, VideoToolbox hardware encoding)**:
   ```sh
   brew install molcajete-dev/tap/molcajete
-  brew services start molcajete   # runs molcajeted on 127.0.0.1:4822
-  molcajete-gateway               # open http://127.0.0.1:8080
+  brew services start molcajete   # reads $(brew --prefix)/etc/molcajete/molcajeted.toml
+  brew install molcajete-dev/tap/molcajete-gateway && brew services start molcajete-gateway
   ```
 - **Windows (x64, NVENC/QSV/AMF hardware encoding)**:
   ```powershell
   scoop bucket add molcajete https://github.com/molcajete-dev/scoop-bucket
   scoop install molcajete
   ```
-  Or download `molcajete-v*-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) (includes `run-molcajeted.ps1`).
-- **Linux (`x86_64` / `aarch64`)**: download the `.tar.gz` archive from [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) (systemd unit files live in `deploy/systemd/`).
+  Scoop persists `molcajeted.toml` and `gateway.toml` across upgrades (`run-molcajeted.ps1` and `run-gateway.ps1` are also included in `molcajete-v*-x86_64-pc-windows-msvc.zip` on [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases)).
+- **Linux (`x86_64` / `aarch64`)**: install via Homebrew on Linux or download the `.tar.gz` archive from [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) (includes `systemd/` units reading `/etc/molcajete/`).
 
 `molcajete-gateway` ships with the web UI embedded and starts with built-in defaults when `gateway.toml` is absent, logging the generated `admin` password on first run.
 
