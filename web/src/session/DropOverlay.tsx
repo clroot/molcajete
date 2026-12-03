@@ -10,7 +10,7 @@ import {useT} from '../i18n';
 const styles = stylex.create({
   overlay: {
     position: 'fixed',
-    top: 'calc(env(safe-area-inset-top, 0px) + 16px)',
+    top: 'calc(var(--app-top-inset) + 16px)',
     right: 16,
     bottom: 16,
     left: 16,

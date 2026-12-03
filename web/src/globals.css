@@ -4,6 +4,11 @@
 @import '@astryxdesign/core/astryx.css';
 
 @layer app {
+  /* The page's top edge that fixed elements and frames keep clear of. */
+  :root {
+    --app-top-inset: env(safe-area-inset-top, 0px);
+  }
+
   html,
   body {
     background-color: light-dark(#f1f1f1, #1b1b1b);
@@ -25,13 +30,23 @@
   }
 
   @media (display-mode: standalone) {
+    /*
+     * WebKit replaces the blur under the status bar with a solid fill only
+     * when a full-width fixed element more than 10px tall sits at the top
+     * edge. With the default status-bar style the page starts below the
+     * bar and the safe-area inset is 0, so the strip keeps a minimum height.
+     */
+    :root {
+      --app-top-inset: max(env(safe-area-inset-top, 0px), 12px);
+    }
+
     html,
     body {
       overscroll-behavior-y: none;
     }
 
     #root {
-      padding-top: env(safe-area-inset-top, 0px);
+      padding-top: var(--app-top-inset);
     }
 
     .standalone-status-bar {
@@ -40,7 +55,7 @@
       top: 0;
       left: 0;
       right: 0;
-      height: env(safe-area-inset-top, 0px);
+      height: var(--app-top-inset);
       background-color: light-dark(#f1f1f1, #1b1b1b);
       pointer-events: none;
       z-index: 2147483647;
