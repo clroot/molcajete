@@ -108,7 +108,48 @@ Prebuilt release archives (`molcajete-v<version>-<target>.tar.gz` / `.zip`, with
 | macOS Apple Silicon | `aarch64-apple-darwin` | `brew install molcajete-dev/tap/molcajete` |
 | Windows x64 | `x86_64-pc-windows-msvc` | `scoop install molcajete` (`molcajete-dev/scoop-bucket`) or `.zip` |
 
-For bare-metal Linux installations using `systemd`, see `deploy/systemd/molcajeted.service` and `deploy/systemd/molcajete-gateway.service`.
+For bare-metal Linux installations using `systemd`, see `deploy/systemd/molcajeted.service` and `deploy/systemd/molcajete-gateway.service` (also included in `systemd/` inside the Unix `.tar.gz` archive).
+
+### Packaged service configuration and reload
+
+Every packaged install keeps configuration in a user-owned location that survives upgrades and is read by the package's service wrapper.
+
+#### Homebrew (`molcajete-dev/tap/molcajete` and `molcajete-gateway`)
+
+| What | Details |
+| --- | --- |
+| Configuration directory | `$(brew --prefix)/etc/molcajete/` (`molcajeted.toml`, `gateway.toml`), seeded on first install if absent and never overwritten on `brew upgrade` |
+| Full examples | `$(brew --prefix)/opt/molcajete/share/molcajete/{molcajeted,gateway}.example.toml` |
+| Data directory | `$(brew --prefix)/var/lib/molcajete/` |
+| Start / enable services | `brew services start molcajete` (daemon) and `brew install molcajete-dev/tap/molcajete-gateway && brew services start molcajete-gateway` (gateway) |
+| Live reload (no restart) | `pkill -HUP -x molcajeted` / `pkill -HUP -x molcajete-gateway` |
+| Full restart | `brew services restart molcajete` / `brew services restart molcajete-gateway` |
+
+#### Linux `systemd` (release `.tar.gz`)
+
+| What | Details |
+| --- | --- |
+| Configuration files | `/etc/molcajete/molcajeted.toml` and `/etc/molcajete/gateway.toml` (working directory `/etc/molcajete`), plus optional `EnvironmentFile`s `/etc/molcajete/molcajeted.env` and `/etc/molcajete/gateway.env` |
+| Data directory | `/var/lib/molcajete/` (`StateDirectory=molcajete`, `ReadWritePaths=/var/lib/molcajete`) |
+| Unit customization | Use drop-ins (`sudo systemctl edit molcajeted` / `sudo systemctl edit molcajete-gateway`) for service limits, extra `ReadWritePaths=`, or `MOLCAJETE_DATA_DIR` overrides |
+| Live reload (no restart) | `sudo systemctl reload molcajeted` / `sudo systemctl reload molcajete-gateway` (calls `kill -HUP $MAINPID`) |
+| Full restart | `sudo systemctl restart molcajeted` / `sudo systemctl restart molcajete-gateway` |
+
+#### Windows (`scoop` and release `.zip`)
+
+| What | Details |
+| --- | --- |
+| Configuration files | Scoop: `$(scoop prefix molcajete)\persist\molcajete\config\{molcajeted,gateway}.toml` (via `persist`). Release `.zip` / service: next to `run-{molcajeted,gateway}.ps1` or `%ProgramData%\molcajete\{molcajeted,gateway}.toml` |
+| Data directory | Scoop: `$(scoop prefix molcajete)\persist\molcajete\data\`. Standalone / service: `[server] data_dir` in `gateway.toml` |
+| Wrapper scripts | `run-molcajeted.ps1` and `run-gateway.ps1` discover the config file automatically and only override keys passed as explicit script parameters |
+| Live reload / restart | Press `Ctrl+Break` in an interactive console to reload runtime settings in place; under WinSW, NSSM, or Task Scheduler, restart the service |
+
+#### Live reload scope (`SIGHUP` / `Ctrl+Break`)
+
+| Binary | Applied in place without dropping sessions | Require restart (logged as warnings if changed) |
+| --- | --- | --- |
+| `molcajeted` | `video`, `ffmpeg`, `image_zstd`, `encode_threads`, `resume_timeout`, `resume_timeout_ssh`, `resume_max_detached` (each applies to new sessions; attached sessions keep running) | `bind_host`, `bind_port`, `log_format`, `telemetry_listen`, `profiling` |
+| `molcajete-gateway` | `[guacd]`, `[sharing]`, `[recordings]`, `[audit]`, `[history]`, `[api_tokens]`, `[telemetry] client_reports`, `[server]` (`binary_tunnel`, `trusted_proxies`, `public_url`), `[auth]` (`session_ttl_hours`, `mfa`, `webauthn`), `[oidc]`, `[ldap]`, `[header_auth]` | `[server]` (`listen`, `static_dir`, `data_dir`), `[database]`, `[secrets]`, `[auth.throttle]`, `[telemetry]` (`log_format`, `telemetry_listen`, `profiling`) |
 
 ### `molcajeted` natively on macOS (VideoToolbox)
 
@@ -126,6 +167,8 @@ brew services start molcajete
 grep '"video encoders"' "$(brew --prefix)/var/log/molcajeted.log" | tail -1
 ```
 
+Edit `$(brew --prefix)/etc/molcajete/molcajeted.toml` to change settings such as `bind_host` (for example to listen on a Tailnet address) or `telemetry_listen`, then run `pkill -HUP -x molcajeted` for hot-reloadable settings or `brew services restart molcajete` after changing `bind_host`/`bind_port`. To run the gateway as a Homebrew service too, install `molcajete-dev/tap/molcajete-gateway` and edit `$(brew --prefix)/etc/molcajete/gateway.toml`.
+
 **From source (with `launchd` plist):**
 
 1. Build and install the binary and Homebrew `ffmpeg` (for software AV1 / fallback):
@@ -134,18 +177,18 @@ grep '"video encoders"' "$(brew --prefix)/var/log/molcajeted.log" | tail -1
    install -m 755 target/profiling/molcajeted ~/.local/bin/molcajeted
    brew install ffmpeg
    ```
-2. Copy `deploy/macos/io.molcajete.molcajeted.plist` to `~/Library/LaunchAgents/`, replace `/Users/USER`, and bootstrap it:
+2. Copy `molcajeted.example.toml` to `~/.config/molcajete/molcajeted.toml` (with `video = ["h265", "h264", "av1"]`), copy `deploy/macos/io.molcajete.molcajeted.plist` to `~/Library/LaunchAgents/`, replace `/Users/USER`, and bootstrap it:
    ```sh
-   mkdir -p ~/Library/Logs/molcajete
+   mkdir -p ~/.config/molcajete ~/Library/Logs/molcajete
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.molcajete.molcajeted.plist
    grep '"video encoders"' ~/Library/Logs/molcajete/molcajeted.log | tail -1
    ```
-   After upgrading the binary: `launchctl kickstart -k gui/$(id -u)/io.molcajete.molcajeted`.
+   Reload runtime settings with `launchctl kill SIGHUP gui/$(id -u)/io.molcajete.molcajeted`, or restart after upgrading the binary with `launchctl kickstart -k gui/$(id -u)/io.molcajete.molcajeted`.
 3. Point the gateway at `host.orb.internal:4822` (if `gateway` runs in a container) or `127.0.0.1:4822` (if `gateway` runs natively on macOS).
 
 macOS notes:
-- The Homebrew service and plist set `MOLCAJETED_VIDEO=h265,h264,av1` so VideoToolbox hardware H.265/H.264 is chosen ahead of software AV1, and set `MOLCAJETED_FFMPEG` to Homebrew's `ffmpeg` because `launchd` omits Homebrew from `PATH`.
-- `molcajeted` binds to `127.0.0.1` (OrbStack forwards `host.orb.internal` to Mac loopback, including telemetry port `9101`).
+- The Homebrew formula's default `molcajeted.toml` sets `video = ["h265", "h264", "av1"]` so VideoToolbox hardware H.265/H.264 is chosen ahead of software AV1, and both the Homebrew service and `launchd` plist add Homebrew's `bin` directory to `PATH` so `ffmpeg` is found without overriding `ffmpeg` in `molcajeted.toml`.
+- `molcajeted` binds to `127.0.0.1` by default (OrbStack forwards `host.orb.internal` to Mac loopback, including telemetry port `9101`).
 - Remote targets are resolved from the Mac (use LAN/Tailnet addresses rather than cluster DNS; `host.orb.internal:5900` reaches macOS Screen Sharing).
 - `launchd` does not rotate `StandardOutPath`; truncate or configure `/etc/newsyslog.d/` periodically.
 
@@ -159,7 +202,8 @@ Running `molcajeted` natively on Windows gives `ffmpeg` access to GPU hardware e
    scoop install molcajete
    scoop install ffmpeg
    ```
-   Or extract `molcajete-v<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) (includes `run-molcajeted.ps1` and `molcajete-gateway.exe` with the embedded web UI).
+   Scoop seeds `molcajeted.toml` (defaulting to `video = ["h265", "h264", "av1"]`) and `gateway.toml` under its persisted `config\` directory.
+   Or extract `molcajete-v<version>-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) (includes `run-molcajeted.ps1`, `run-gateway.ps1`, and example configs).
    To build from source instead:
    ```sh
    cargo build --release -p molcajete-gateway --features embed-web
@@ -168,8 +212,8 @@ Running `molcajeted` natively on Windows gives `ffmpeg` access to GPU hardware e
    rustup target add x86_64-pc-windows-gnu
    cargo build --release --target x86_64-pc-windows-gnu -p molcajete-gateway -p molcajete-daemon
    ```
-2. Put a hardware-enabled `ffmpeg` in `PATH` or set `MOLCAJETED_FFMPEG` (or use `deploy/windows/run-molcajeted.ps1`).
-3. Run under a service wrapper (WinSW, NSSM) or Task Scheduler; both binaries exit cleanly on `Ctrl+C`.
+2. Edit `molcajeted.toml` / `gateway.toml` (under Scoop's persisted `config\` directory, next to the scripts, or under `%ProgramData%\molcajete\`) and start via `run-molcajeted.ps1` / `run-gateway.ps1`, or ensure a hardware-enabled `ffmpeg` is in `PATH`.
+3. Run under a service wrapper (WinSW, NSSM) or Task Scheduler pointing at `--config C:\ProgramData\molcajete\molcajeted.toml` (and `gateway.toml`). Both binaries exit cleanly on `Ctrl+C` and reload runtime settings on `Ctrl+Break` in a console.
 
 Windows differences:
 - **Drive folders** (`drive-path`) must reside on a local drive letter (`C:\ProgramData\molcajete\drives\<connection>`); UNC network shares (`\\server\share`) are rejected, symlinks/junctions are blocked, and `create-drive-path` inherits parent ACLs (restrict the parent directory ACL to the service user).

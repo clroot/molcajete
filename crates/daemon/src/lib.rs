@@ -8,6 +8,7 @@
 // switching every one to `as_chunks::<4>()` would only be churn.
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
+pub mod config;
 mod display;
 mod files;
 #[doc(hidden)]
@@ -33,7 +34,7 @@ use tracing::{Instrument as _, info, info_span, warn};
 
 pub use display::{set_encode_threads, set_zstd_images};
 pub use resume::{Config as ResumeConfig, configure as configure_resume};
-pub use session::init_video;
+pub use session::{clear_video, init_video, video_allows_h264};
 pub use video::{VideoCodec, VideoEncoders};
 
 use crate::handshake::ClientInfo;

@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use molcajete_protocol::resume::{HANDSHAKE_ARG, TIMEOUT_ARG};
@@ -46,7 +46,7 @@ const MAX_GRACE: Duration = Duration::from_secs(24 * 3600);
 /// was closed.
 const TAKEOVER_WRITE: Duration = Duration::from_secs(1);
 
-/// The grace periods and the limit, set once at startup.
+/// The grace periods and the limit for detached sessions.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     /// RDP and VNC.
@@ -66,16 +66,16 @@ impl Default for Config {
     }
 }
 
-static CONFIG: OnceLock<Config> = OnceLock::new();
+static CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(|| RwLock::new(Config::default()));
 
-/// Sets the grace periods (call once at startup; the defaults apply
-/// otherwise).
+/// Sets the grace periods and detached session limit; applies to sessions
+/// created or detaching afterwards.
 pub fn configure(config: Config) {
-    let _ = CONFIG.set(config);
+    *CONFIG.write().unwrap_or_else(|e| e.into_inner()) = config;
 }
 
 fn config() -> Config {
-    CONFIG.get().copied().unwrap_or_default()
+    *CONFIG.read().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The key and grace period of a session whose handshake asked for it, or

@@ -141,7 +141,7 @@ pub async fn authenticate(
     let client = proxy::resolve(
         request.headers(),
         peer,
-        &state.config.server.trusted_proxies,
+        &state.runtime().config.server.trusted_proxies,
     );
     let address = client.display;
     if !allows(&found.allowed_ips, client.ip) {
@@ -306,7 +306,7 @@ pub async fn create(
         return Err(ApiError::bad_request("The name needs 1–255 characters."));
     }
     let now = now_millis();
-    let max_days = state.config.api_tokens.max_lifetime_days.max(1);
+    let max_days = state.runtime().config.api_tokens.max_lifetime_days.max(1);
     let latest = now.saturating_add((max_days as i64).saturating_mul(86_400_000));
     if body.expires_at <= now {
         return Err(ApiError::bad_request("The expiry must be in the future."));

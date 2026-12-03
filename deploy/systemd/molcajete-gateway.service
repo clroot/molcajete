@@ -4,11 +4,18 @@
 #   sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin molcajete || true
 #   sudo install -d -o molcajete -g molcajete /var/lib/molcajete /etc/molcajete
 #   sudo install -m 755 molcajete-gateway /usr/local/bin/molcajete-gateway
+#   sudo install -m 644 -o root -g molcajete gateway.example.toml /etc/molcajete/gateway.toml
 #   sudo install -m 644 deploy/systemd/molcajete-gateway.service /etc/systemd/system/molcajete-gateway.service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now molcajete-gateway
 #
-# Check the initial admin password (when gateway.toml is not provided):
+# Configure /etc/molcajete/gateway.toml (or /etc/molcajete/gateway.env for
+# environment overrides; use `sudo systemctl edit molcajete-gateway` to add
+# ReadWritePaths= if moving data_dir or recordings.directory outside
+# /var/lib/molcajete). Reload runtime settings without restarting:
+#   sudo systemctl reload molcajete-gateway
+#
+# Check the initial admin password (when [[users]] is omitted):
 #   sudo journalctl -u molcajete-gateway | grep password
 
 [Unit]
@@ -22,10 +29,10 @@ Type=simple
 User=molcajete
 Group=molcajete
 WorkingDirectory=/etc/molcajete
-ExecStart=/usr/local/bin/molcajete-gateway
-Environment=MOLCAJETE_LISTEN=127.0.0.1:8080
 Environment=MOLCAJETE_DATA_DIR=/var/lib/molcajete
-Environment=MOLCAJETE_LOG_FORMAT=json
+EnvironmentFile=-/etc/molcajete/gateway.env
+ExecStart=/usr/local/bin/molcajete-gateway
+ExecReload=/bin/kill -HUP $MAINPID
 StateDirectory=molcajete
 ReadWritePaths=/var/lib/molcajete
 Restart=on-failure

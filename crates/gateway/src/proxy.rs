@@ -106,7 +106,7 @@ impl FromRequestParts<Arc<AppState>> for Client {
         Ok(resolve(
             &parts.headers,
             peer,
-            &state.config.server.trusted_proxies,
+            &state.runtime().config.server.trusted_proxies,
         ))
     }
 }

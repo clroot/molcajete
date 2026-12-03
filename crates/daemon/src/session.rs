@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
-use std::sync::OnceLock;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -446,24 +446,37 @@ pub fn send_name(out: &mut Output, name: &str) {
     *out += &InstructionBuilder::new("name").str_arg(name).finish();
 }
 
-/// Video encoders found at startup and the codecs the operator allows.
+/// Video encoders found at startup or reload, and the codecs the operator allows.
 struct VideoSetup {
-    encoders: VideoEncoders,
+    encoders: Arc<VideoEncoders>,
     allowed: Vec<VideoCodec>,
 }
 
-static VIDEO: OnceLock<VideoSetup> = OnceLock::new();
+static VIDEO: RwLock<Option<Arc<VideoSetup>>> = RwLock::new(None);
 
-/// Registers the video encoders of this machine (call once at startup).
+/// Registers the video encoders of this machine (or replaces them on reload).
 pub fn init_video(encoders: VideoEncoders, allowed: Vec<VideoCodec>) {
-    let _ = VIDEO.set(VideoSetup { encoders, allowed });
+    let next = (!allowed.is_empty()).then(|| {
+        Arc::new(VideoSetup {
+            encoders: Arc::new(encoders),
+            allowed,
+        })
+    });
+    *VIDEO.write().unwrap_or_else(|e| e.into_inner()) = next;
+}
+
+/// Disables video mode for new sessions (`--video none`).
+pub fn clear_video() {
+    *VIDEO.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Whether the daemon allows H.264 video (not disabled via `--video none`
 /// and `h264` not omitted from `--video`).
 pub fn video_allows_h264() -> bool {
     VIDEO
-        .get()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
         .is_some_and(|s| s.allowed.contains(&VideoCodec::H264))
 }
 
@@ -479,7 +492,7 @@ pub fn client_supports_egfx_h264(info: &ClientInfo) -> bool {
 /// that the client can decode (from the `video` handshake instruction) and
 /// this server can encode.
 pub fn enable_video(display: &mut Display, info: &ClientInfo) {
-    let Some(setup) = VIDEO.get() else {
+    let Some(setup) = VIDEO.read().unwrap_or_else(|e| e.into_inner()).clone() else {
         return;
     };
     let offered: Vec<VideoCodec> = info
@@ -500,7 +513,7 @@ pub fn enable_video(display: &mut Display, info: &ClientInfo) {
         return;
     }
     info!(codecs = ?codecs.iter().map(|c| c.0).collect::<Vec<_>>(), "video mode available");
-    let encoders = &setup.encoders;
+    let encoders = Arc::clone(&setup.encoders);
     display.enable_video(codecs, Box::new(move |config| encoders.create(config)));
 }
 
@@ -769,5 +782,38 @@ mod tests {
         info.video
             .push(molcajete_protocol::video::MIMETYPE_EGFX_H264.into());
         assert!(client_supports_egfx_h264(&info));
+    }
+
+    #[test]
+    fn video_reload_applies_to_next_display_without_changing_existing_one() {
+        let info = ClientInfo {
+            video: vec!["video/h264".into(), "video/h265".into()],
+            ..Default::default()
+        };
+
+        init_video(
+            VideoEncoders::for_test(vec![VideoCodec::H265, VideoCodec::H264]),
+            vec![VideoCodec::H264],
+        );
+        let mut first = Display::new(ImageFormats::default(), false);
+        enable_video(&mut first, &info);
+        assert_eq!(first.video_codecs(), vec![VideoCodec::H264]);
+        assert!(video_allows_h264());
+
+        init_video(
+            VideoEncoders::for_test(vec![VideoCodec::H265, VideoCodec::H264]),
+            vec![VideoCodec::H265],
+        );
+        let mut second = Display::new(ImageFormats::default(), false);
+        enable_video(&mut second, &info);
+        assert_eq!(first.video_codecs(), vec![VideoCodec::H264]);
+        assert_eq!(second.video_codecs(), vec![VideoCodec::H265]);
+        assert!(!video_allows_h264());
+
+        clear_video();
+        let mut third = Display::new(ImageFormats::default(), false);
+        enable_video(&mut third, &info);
+        assert!(third.video_codecs().is_empty());
+        assert_eq!(first.video_codecs(), vec![VideoCodec::H264]);
     }
 }

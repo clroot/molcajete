@@ -40,6 +40,10 @@ pub struct Config {
     pub api_tokens: ApiTokensConfig,
     #[serde(default)]
     pub sharing: SharingConfig,
+    /// `[telemetry]`: log format, Prometheus metrics listener, pprof, and
+    /// browser performance reports.
+    #[serde(default)]
+    pub telemetry: GatewayTelemetryConfig,
     /// Administrators created in the database on startup when no user with
     /// that name exists yet. Existing users and passwords are left alone.
     #[serde(default)]
@@ -50,7 +54,33 @@ pub struct Config {
     pub connections: Vec<ConnectionConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// `[telemetry]`: logging, metrics listener, CPU profiling, and client
+/// performance reports. CLI flags and `MOLCAJETE_*` environment variables
+/// override these keys.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayTelemetryConfig {
+    #[serde(default)]
+    pub log_format: Option<molcajete_telemetry::LogFormat>,
+    #[serde(default)]
+    pub telemetry_listen: Option<SocketAddr>,
+    #[serde(default)]
+    pub profiling: Option<bool>,
+    #[serde(default)]
+    pub client_reports: Option<bool>,
+}
+
+impl GatewayTelemetryConfig {
+    pub fn telemetry_file(&self) -> molcajete_telemetry::TelemetryFileConfig {
+        molcajete_telemetry::TelemetryFileConfig {
+            log_format: self.log_format,
+            telemetry_listen: self.telemetry_listen,
+            profiling: self.profiling,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DatabaseConfig {
     /// `postgres://…`, `mysql://…` (or `mariadb://…`) or `sqlite://…`.
@@ -144,7 +174,7 @@ fn default_mfa_issuer() -> String {
 /// `[auth.throttle]`: how many failed password sign-ins are let through
 /// before `429 Too Many Requests` (see `throttle.rs`). A limit of 0 turns
 /// it off.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThrottleConfig {
     /// Failed sign-ins from one client address (an IPv6 /64), whatever the
@@ -680,7 +710,7 @@ fn default_audit_retention_days() -> u64 {
 /// wins over `key`; without any, `<server.data_dir>/secret.key` is used and
 /// generated on first start. Keys are base64 of 32 random bytes
 /// (`openssl rand -base64 32`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretsConfig {
     /// File holding the key.
@@ -1110,6 +1140,45 @@ impl Config {
             header_auth.validate()?;
         }
         Ok(())
+    }
+
+    /// Names the settings that changed compared to `next` and require a full
+    /// process restart to take effect.
+    pub fn restart_required_changes(
+        &self,
+        next: &Self,
+        startup_telemetry: &molcajete_telemetry::TelemetryConfig,
+        next_telemetry: &molcajete_telemetry::TelemetryConfig,
+    ) -> Vec<&'static str> {
+        let mut changed = Vec::new();
+        if self.server.listen != next.server.listen {
+            changed.push("server.listen");
+        }
+        if self.server.static_dir != next.server.static_dir {
+            changed.push("server.static_dir");
+        }
+        if self.server.data_dir != next.server.data_dir {
+            changed.push("server.data_dir");
+        }
+        if self.database != next.database {
+            changed.push("database");
+        }
+        if self.secrets != next.secrets {
+            changed.push("secrets");
+        }
+        if self.auth.throttle != next.auth.throttle {
+            changed.push("auth.throttle");
+        }
+        if startup_telemetry.log_format != next_telemetry.log_format {
+            changed.push("telemetry.log_format");
+        }
+        if startup_telemetry.telemetry_listen != next_telemetry.telemetry_listen {
+            changed.push("telemetry.telemetry_listen");
+        }
+        if startup_telemetry.profiling != next_telemetry.profiling {
+            changed.push("telemetry.profiling");
+        }
+        changed
     }
 }
 

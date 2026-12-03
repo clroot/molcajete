@@ -183,21 +183,32 @@ fn found(subject: &str, username: &str, groups: &[&str]) -> Found {
 /// [`app`] with `[ldap]` set from `extra` (keys inside `[ldap]`) and a
 /// directory in memory holding `entries`.
 async fn app_with_directory(extra: &str, entries: Vec<Entry>) -> TestApp {
-    let mut app = app().await;
+    let app = app().await;
     let config = ldap_config(&format!(
         "urls = [\"ldaps://directory.invalid\"]\n\
          user_dn_template = \"uid={{username}},dc=example\"\n{extra}"
     ));
-    // The router holds the only other reference to the state.
-    app.router = Router::new();
-    let state = Arc::get_mut(&mut app.state).expect("no other references");
-    state.ldap = Some(Directory::Fake(Fake {
+    let mut runtime = Runtime::build(app.state.runtime().config.clone(), false).unwrap();
+    runtime.ldap = Some(Directory::Fake(Fake {
         config,
         entries: Mutex::new(entries),
         unavailable: AtomicBool::new(false),
     }));
-    app.router = router(app.state.clone());
+    app.state.swap_runtime(Arc::new(runtime));
     app
+}
+
+struct FakeDirectory(Arc<Runtime>);
+
+impl std::ops::Deref for FakeDirectory {
+    type Target = Fake;
+
+    fn deref(&self) -> &Self::Target {
+        match self.0.ldap.as_ref().unwrap() {
+            Directory::Fake(fake) => fake,
+            Directory::Ldap(_) => unreachable!(),
+        }
+    }
 }
 
 fn entry(username: &str, password: &str, found: Found) -> Entry {
@@ -219,11 +230,8 @@ impl TestApp {
         .await
     }
 
-    fn directory(&self) -> &Fake {
-        match self.state.ldap.as_ref().unwrap() {
-            Directory::Fake(fake) => fake,
-            Directory::Ldap(_) => unreachable!(),
-        }
+    fn directory(&self) -> FakeDirectory {
+        FakeDirectory(self.state.runtime())
     }
 
     async fn audit_actions(&self) -> Vec<(String, Value)> {
@@ -401,7 +409,7 @@ async fn directory_sign_ins_are_refused_and_counted() {
 
 #[tokio::test]
 async fn directory_users_use_two_step_sign_in() {
-    let mut app = app_with_directory(
+    let app = app_with_directory(
         "",
         vec![entry(
             "frank",
@@ -410,14 +418,19 @@ async fn directory_users_use_two_step_sign_in() {
         )],
     )
     .await;
-    app.router = Router::new();
-    Arc::get_mut(&mut app.state)
-        .unwrap()
-        .config
-        .auth
-        .mfa
-        .required = true;
-    app.router = router(app.state.clone());
+    let mut config = app.state.runtime().config.clone();
+    config.auth.mfa.required = true;
+    let mut runtime = Runtime::build(config, false).unwrap();
+    runtime.ldap = Some(Directory::Fake(Fake {
+        config: app.directory().config.clone(),
+        entries: Mutex::new(vec![entry(
+            "frank",
+            "frank-password",
+            found("uuid-f", "frank", &[]),
+        )]),
+        unavailable: AtomicBool::new(false),
+    }));
+    app.state.swap_runtime(Arc::new(runtime));
     let response = app.sign_in("frank", "frank-password").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_json(response).await["mfa"], "enroll");

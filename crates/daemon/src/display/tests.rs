@@ -1007,18 +1007,18 @@ fn windows_moved_on_a_large_screen_are_found_by_sampling() {
 /// sent: the same instructions in the same order as one after another.
 #[test]
 fn images_encoded_side_by_side_are_sent_in_order() {
-    let pool: &'static rayon::ThreadPool = Box::leak(Box::new(
+    let pool = Arc::new(
         rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()
             .expect("pool"),
-    ));
+    );
     let (w, h) = (480u32, 320u32);
     for zstd in [false, true] {
         let (mut serial, mut serial_client, _) = setup_for(w, h, zstd);
         let (mut parallel, mut parallel_client, _) = setup_for(w, h, zstd);
         serial.pool = None;
-        parallel.pool = Some(pool);
+        parallel.pool = Some(Arc::clone(&pool));
         let mut rng = Rng(0x5eed + zstd as u64);
         let mut most_images = 0;
         for _ in 0..30 {
@@ -1304,12 +1304,12 @@ fn oversized_single_rectangles_split_into_strips() {
     assert!(hd_strips.iter().all(|r| r.area() <= MAX_ENCODE_PIXELS));
     assert_eq!(hd_strips.iter().map(|r| r.h).sum::<u32>(), 1080);
 
-    let pool: &'static rayon::ThreadPool = Box::leak(Box::new(
+    let pool = Arc::new(
         rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()
             .expect("pool"),
-    ));
+    );
     let (w, h) = (1920u32, 1080u32);
     let frame = photo_block(w, h, 7);
     let (mut serial, mut serial_client, _) = setup_for(w, h, false);

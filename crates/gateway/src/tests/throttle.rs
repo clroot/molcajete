@@ -10,21 +10,11 @@ const SHARED: &str = "[auth.throttle]\nstore = \"database\"\nusername_failures =
 /// Another gateway on the same database and configuration, as a second
 /// replica or the same one after a restart.
 fn replica(app: &TestApp) -> Router {
-    let config = app.state.config.clone();
+    let config = app.state.runtime().config.clone();
     let db = app.state.db.clone();
-    router(Arc::new(AppState {
-        throttle: crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone())),
-        header_auth: None,
-        webauthn: None,
-        ironrdp: crate::ironrdp::Grants::default(),
-        config,
-        db,
-        client_reports: false,
-        tunnels: Default::default(),
-        sessions: Default::default(),
-        oidc: None,
-        ldap: None,
-    }))
+    let throttle = crate::throttle::LoginThrottle::new(&config.auth.throttle, Some(db.clone()));
+    let runtime = Runtime::build(config, false).unwrap();
+    router(Arc::new(AppState::new(runtime, db, throttle)))
 }
 
 async fn sign_in(router: &Router, username: &str, password: &str) -> StatusCode {

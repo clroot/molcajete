@@ -64,7 +64,8 @@ const SIZE_BUCKETS: &[f64] = &[
     16_777_216.0,
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LogFormat {
     /// Human readable, one line per event.
     #[default]
@@ -74,18 +75,56 @@ pub enum LogFormat {
 }
 
 /// Command line / environment options shared by both binaries.
-#[derive(clap::Args, Debug, Clone)]
+#[derive(clap::Args, Debug, Clone, Default)]
 pub struct TelemetryArgs {
-    /// Log output format. The level filter comes from `RUST_LOG`.
-    #[arg(long, env = "MOLCAJETE_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
-    pub log_format: LogFormat,
+    /// Log output format (default: `text`). The level filter comes from `RUST_LOG`.
+    #[arg(long, env = "MOLCAJETE_LOG_FORMAT", value_enum)]
+    pub log_format: Option<LogFormat>,
     /// Address of the telemetry HTTP listener (`/metrics`, `/healthz` and,
     /// with `--profiling`, `/debug/pprof/*`). Disabled when unset.
     #[arg(long, env = "MOLCAJETE_TELEMETRY_LISTEN")]
     pub telemetry_listen: Option<SocketAddr>,
-    /// Serve CPU profiles on the telemetry listener.
-    #[arg(long, env = "MOLCAJETE_PROFILING")]
+    /// Serve CPU profiles on the telemetry listener (default: `false`).
+    #[arg(
+        long,
+        env = "MOLCAJETE_PROFILING",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    pub profiling: Option<bool>,
+}
+
+/// Telemetry settings from a configuration file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryFileConfig {
+    #[serde(default)]
+    pub log_format: Option<LogFormat>,
+    #[serde(default)]
+    pub telemetry_listen: Option<SocketAddr>,
+    #[serde(default)]
+    pub profiling: Option<bool>,
+}
+
+/// Effective telemetry settings after merging CLI flags, environment, file
+/// values and defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TelemetryConfig {
+    pub log_format: LogFormat,
+    pub telemetry_listen: Option<SocketAddr>,
     pub profiling: bool,
+}
+
+impl TelemetryArgs {
+    /// Resolves effective telemetry settings with `flag > env > file > default`.
+    pub fn resolve(&self, file: &TelemetryFileConfig) -> TelemetryConfig {
+        TelemetryConfig {
+            log_format: self.log_format.or(file.log_format).unwrap_or_default(),
+            telemetry_listen: self.telemetry_listen.or(file.telemetry_listen),
+            profiling: self.profiling.or(file.profiling).unwrap_or(false),
+        }
+    }
 }
 
 /// Installs the global tracing subscriber.
@@ -111,9 +150,9 @@ pub fn init_logging(format: LogFormat, default_filter: &str) {
 /// without a recorder are discarded).
 ///
 /// Returns whether metrics are being collected.
-pub async fn start(args: &TelemetryArgs, service: &'static str) -> anyhow::Result<bool> {
-    let Some(listen) = args.telemetry_listen else {
-        if args.profiling {
+pub async fn start(config: &TelemetryConfig, service: &'static str) -> anyhow::Result<bool> {
+    let Some(listen) = config.telemetry_listen else {
+        if config.profiling {
             tracing::warn!("--profiling has no effect without --telemetry-listen");
         }
         return Ok(false);
@@ -140,14 +179,14 @@ pub async fn start(args: &TelemetryArgs, service: &'static str) -> anyhow::Resul
                 }
             }),
         );
-    if args.profiling {
+    if config.profiling {
         app = profiling::routes(app)?;
     }
 
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("binding telemetry listener {listen}"))?;
-    info!(%listen, profiling = args.profiling, "telemetry listening");
+    info!(%listen, profiling = config.profiling, "telemetry listening");
     tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(error = %err, "telemetry listener failed");
@@ -311,9 +350,58 @@ pub async fn shutdown_signal() {
     }
 }
 
+/// Watches for configuration reload requests (`SIGHUP` on Unix, `Ctrl+Break`
+/// on Windows).
+///
+/// The returned receiver increments its counter on each signal; callers loop on
+/// `reload.changed().await.is_ok()`. Must be called from within a tokio runtime.
+pub fn reload_signal() -> tokio::sync::watch::Receiver<u64> {
+    let (tx, rx) = tokio::sync::watch::channel(0u64);
+    #[cfg(unix)]
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+        Ok(mut sig) => {
+            tokio::spawn(async move {
+                let mut generation = 0u64;
+                while sig.recv().await.is_some() {
+                    generation = generation.wrapping_add(1);
+                    if tx.send(generation).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to install SIGHUP handler; live reload disabled");
+        }
+    }
+    #[cfg(windows)]
+    match tokio::signal::windows::ctrl_break() {
+        Ok(mut sig) => {
+            tokio::spawn(async move {
+                let mut generation = 0u64;
+                while sig.recv().await.is_some() {
+                    generation = generation.wrapping_add(1);
+                    if tx.send(generation).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to install Ctrl+Break handler; live reload disabled");
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    drop(tx);
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser as _;
+    use serde::Deserialize as _;
+    use serde::de::IntoDeserializer;
 
     /// Renders one observation of 3 for each histogram through the exporter.
     fn render(names: &[&'static str]) -> String {
@@ -383,5 +471,93 @@ mod tests {
             !out.contains(&format!("{name}_bucket{{le=\"1024\"}}")),
             "{out}"
         );
+    }
+
+    #[derive(clap::Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        telemetry: TelemetryArgs,
+        #[command(subcommand)]
+        command: Option<TestCommand>,
+    }
+
+    #[derive(clap::Subcommand)]
+    enum TestCommand {
+        Sub { arg: String },
+    }
+
+    #[test]
+    fn telemetry_args_resolve_precedence() {
+        let addr_file: SocketAddr = "127.0.0.1:9100".parse().unwrap();
+        let addr_cli: SocketAddr = "127.0.0.1:9200".parse().unwrap();
+        let file = TelemetryFileConfig {
+            log_format: Some(LogFormat::Json),
+            telemetry_listen: Some(addr_file),
+            profiling: Some(true),
+        };
+
+        let defaults = TelemetryArgs::default().resolve(&TelemetryFileConfig::default());
+        assert_eq!(
+            defaults,
+            TelemetryConfig {
+                log_format: LogFormat::Text,
+                telemetry_listen: None,
+                profiling: false,
+            }
+        );
+
+        let from_file = TelemetryArgs::default().resolve(&file);
+        assert_eq!(
+            from_file,
+            TelemetryConfig {
+                log_format: LogFormat::Json,
+                telemetry_listen: Some(addr_file),
+                profiling: true,
+            }
+        );
+
+        let cli = TelemetryArgs {
+            log_format: Some(LogFormat::Text),
+            telemetry_listen: Some(addr_cli),
+            profiling: Some(false),
+        };
+        assert_eq!(
+            cli.resolve(&file),
+            TelemetryConfig {
+                log_format: LogFormat::Text,
+                telemetry_listen: Some(addr_cli),
+                profiling: false,
+            }
+        );
+    }
+
+    #[test]
+    fn profiling_flag_preserves_subcommands_and_explicit_booleans() {
+        let bare = TestCli::try_parse_from(["bin", "--profiling", "sub", "alice"]).unwrap();
+        assert_eq!(bare.telemetry.profiling, Some(true));
+        assert!(matches!(bare.command, Some(TestCommand::Sub { arg }) if arg == "alice"));
+
+        let explicit_false = TestCli::try_parse_from(["bin", "--profiling=false"]).unwrap();
+        assert_eq!(explicit_false.telemetry.profiling, Some(false));
+
+        let explicit_true = TestCli::try_parse_from(["bin", "--profiling=true"]).unwrap();
+        assert_eq!(explicit_true.telemetry.profiling, Some(true));
+
+        let omitted = TestCli::try_parse_from(["bin", "sub", "alice"]).unwrap();
+        assert_eq!(omitted.telemetry.profiling, None);
+    }
+
+    #[test]
+    fn log_format_deserializes_lowercase() {
+        let text = LogFormat::deserialize(
+            IntoDeserializer::<serde::de::value::Error>::into_deserializer("text"),
+        )
+        .expect("text format");
+        let json = LogFormat::deserialize(
+            IntoDeserializer::<serde::de::value::Error>::into_deserializer("json"),
+        )
+        .expect("json format");
+        assert_eq!(text, LogFormat::Text);
+        assert_eq!(json, LogFormat::Json);
     }
 }
