@@ -52,7 +52,8 @@ pub fn resolve(
     token: Option<&str>,
     shadow: Option<&str>,
 ) -> Result<Join, Status> {
-    let sharing = &state.config.sharing;
+    let runtime = state.runtime();
+    let sharing = &runtime.config.sharing;
     if let Some(token) = token {
         if !sharing.links {
             return Err(Status::CLIENT_FORBIDDEN);
@@ -181,6 +182,7 @@ pub async fn get(
             link,
         })
         .collect();
+    let sharing = state.runtime().config.sharing.clone();
     Ok(Json(json!({
         "id": session.id.to_string(),
         "connectionName": session.connection_name,
@@ -188,8 +190,8 @@ pub async fn get(
         "startedAt": session.started_at,
         "participants": participants,
         "links": links,
-        "sharing": state.config.sharing.links,
-        "maxLinkMinutes": state.config.sharing.max_link_minutes,
+        "sharing": sharing.links,
+        "maxLinkMinutes": sharing.max_link_minutes,
         "recording": super::record::menu_state(&state, &session).await,
     })))
 }
@@ -219,7 +221,8 @@ pub async fn create_link(
     Path(page): Path<String>,
     Json(body): Json<NewLink>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let sharing = &state.config.sharing;
+    let runtime = state.runtime();
+    let sharing = &runtime.config.sharing;
     if !sharing.links {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -297,7 +300,7 @@ pub async fn describe_link(
     CurrentUser(_): CurrentUser,
     Path(token): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    if !state.config.sharing.links {
+    if !state.runtime().config.sharing.links {
         return Err(ApiError::not_found());
     }
     let (link, session) = state

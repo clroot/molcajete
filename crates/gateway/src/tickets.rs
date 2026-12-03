@@ -57,7 +57,7 @@ pub struct Created {
 /// otherwise from the request (proxy headers first). Empty when unknown,
 /// which makes links relative.
 fn public_base(state: &AppState, headers: &HeaderMap) -> String {
-    if let Some(url) = &state.config.server.public_url {
+    if let Some(url) = &state.runtime().config.server.public_url {
         return url.trim_end_matches('/').to_owned();
     }
     let host = ["x-forwarded-host", header::HOST.as_str()]
@@ -100,7 +100,7 @@ pub async fn create(
     }
     let parameters = (!body.parameters.is_empty()).then(|| json!(body.parameters).to_string());
     let ticket = auth::new_token();
-    let ttl_ms = state.config.api_tokens.ticket_ttl_seconds.max(1) as i64 * 1000;
+    let ttl_ms = state.runtime().config.api_tokens.ticket_ttl_seconds.max(1) as i64 * 1000;
     let expires_at = now_millis().saturating_add(ttl_ms);
     state
         .db

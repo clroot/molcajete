@@ -28,13 +28,14 @@
 //! calls, each with its own transaction.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tracing::{error, info, warn};
 
+use crate::AppState;
 use crate::auth::ClientAddress;
-use crate::config::AuditConfig;
 use crate::db::{AuditEntry, Database, User, now_millis};
 use crate::sensitive;
 
@@ -530,16 +531,17 @@ pub fn csv_field(value: &str) -> String {
 const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Deletes entries older than `[audit] retention_days` now and every hour.
-pub fn start_maintenance(db: Database, config: AuditConfig) {
-    if config.retention_days == 0 {
-        return;
-    }
+pub fn start_maintenance(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(RETENTION_INTERVAL);
         loop {
             interval.tick().await;
-            let cutoff = now_millis().saturating_sub(config.retention_days as i64 * 86_400_000);
-            match db.delete_audit_entries_before(cutoff).await {
+            let retention_days = state.runtime().config.audit.retention_days;
+            if retention_days == 0 {
+                continue;
+            }
+            let cutoff = now_millis().saturating_sub(retention_days as i64 * 86_400_000);
+            match state.db.delete_audit_entries_before(cutoff).await {
                 Ok(0) => {}
                 Ok(deleted) => info!(deleted, "deleted expired audit log entries"),
                 Err(err) => warn!(error = %err, "audit log retention failed"),

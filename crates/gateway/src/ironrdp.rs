@@ -135,7 +135,8 @@ pub async fn create(
     Path(id): Path<String>,
 ) -> Result<Json<Issued>, ApiError> {
     let connection = state.db.connection_for_user(&id, &user).await?;
-    if !allowed(&connection, &state.config.recordings) {
+    let runtime = state.runtime();
+    if !allowed(&connection, &runtime.config.recordings) {
         return Err(ApiError::bad_request(
             "This connection does not use IronRDP's client.",
         ));
@@ -163,8 +164,9 @@ pub async fn serve(
         return;
     };
     let user = request.user.clone().unwrap_or_default();
+    let runtime = state.runtime();
     let credential = state.ironrdp.take(token, &user.id, &connection.id);
-    let Some(credential) = credential.filter(|_| allowed(&connection, &state.config.recordings))
+    let Some(credential) = credential.filter(|_| allowed(&connection, &runtime.config.recordings))
     else {
         warn!(connection = %connection.id, "IronRDP tunnel without a valid one-time credential");
         counter!("molcajete_gateway_tunnels_rejected_total", "reason" => "ironrdp_grant")
@@ -179,7 +181,7 @@ pub async fn serve(
         ("protocol", connection.protocol.clone()),
     ];
 
-    let defaults = &state.config.guacd;
+    let defaults = &runtime.config.guacd;
     let guacd_host = connection.guacd_host.as_deref().unwrap_or(&defaults.host);
     let guacd_port = connection.guacd_port.unwrap_or(defaults.port);
     let handshake_timeout = connection

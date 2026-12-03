@@ -478,13 +478,14 @@ fn back_with_error(code: &str, cookies: impl IntoIterator<Item = HeaderValue>) -
 
 /// `GET /api/auth/providers`: how the login page lets people sign in.
 pub async fn providers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
+    let runtime = state.runtime();
     Json(serde_json::json!({
         "passwordLogin": state.password_login(),
         // Users without a password here can sign in through the directory.
-        "ldap": state.ldap.is_some(),
+        "ldap": runtime.ldap.is_some(),
         // Signing in with a passkey alone works at this address.
         "passkeys": crate::webauthn::rp_for(&state, &headers).is_some(),
-        "oidc": state.oidc.as_ref().map(|o| serde_json::json!({
+        "oidc": runtime.oidc.as_ref().map(|o| serde_json::json!({
             "displayName": o.config.display_name,
         })),
     }))
@@ -492,7 +493,8 @@ pub async fn providers(State(state): State<Arc<AppState>>, headers: HeaderMap) -
 
 /// `GET /api/auth/oidc/login`: off to the provider.
 pub async fn login(State(state): State<Arc<AppState>>) -> Response {
-    let Some(oidc) = &state.oidc else {
+    let runtime = state.runtime();
+    let Some(oidc) = &runtime.oidc else {
         return ApiError::not_found().into_response();
     };
     let (url, csrf, pending) = match oidc.begin().await {
@@ -528,7 +530,8 @@ pub async fn callback(
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
-    let Some(oidc) = &state.oidc else {
+    let runtime = state.runtime();
+    let Some(oidc) = &runtime.oidc else {
         return ApiError::not_found().into_response();
     };
     let clear = state_cookie("", 0, oidc.secure_cookies);

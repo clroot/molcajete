@@ -267,7 +267,8 @@ async fn serve_tunnel(
         ("protocol", connection.protocol.clone()),
     ];
 
-    let defaults = &state.config.guacd;
+    let runtime = state.runtime();
+    let defaults = &runtime.config.guacd;
     let guacd_host = connection.guacd_host.as_deref().unwrap_or(&defaults.host);
     let guacd_port = connection.guacd_port.unwrap_or(defaults.port);
     let handshake_timeout = connection
@@ -298,7 +299,7 @@ async fn serve_tunnel(
         )),
         _ => None,
     };
-    let record = recording::wanted(&state.config.recordings, &connection);
+    let record = recording::wanted(&runtime.config.recordings, &connection);
     if record {
         recording::strip_egfx_passthrough(&mut request.info);
         if !connection.flag(attributes::RECORD_MOLCAJETE_FORMATS) {
@@ -341,7 +342,7 @@ async fn serve_tunnel(
 
     // A session that is to be recorded does not start unrecorded.
     let recorder = if record {
-        let directory = state.config.recordings.directory(&state.config.server);
+        let directory = runtime.config.recordings.directory(&runtime.config.server);
         let user = request.user.clone().unwrap_or_default();
         let origin = Origin {
             session: tunnel_id,
@@ -402,7 +403,10 @@ async fn serve_tunnel(
             client: request.info.clone(),
         },
     );
-    let session_id = request.session.as_deref().filter(|_| state.client_reports);
+    let session_id = request
+        .session
+        .as_deref()
+        .filter(|_| runtime.client_reports);
     if let Some(session_id) = session_id {
         state
             .tunnels
@@ -516,13 +520,14 @@ async fn serve_joined(
     )]);
     let (host, port) = (session.guacd.0.as_str(), session.guacd.1);
     let handshake_started = Instant::now();
+    let handshake_timeout = state.runtime().config.guacd.handshake_timeout;
     let guacd = match guacd::connect(
         (host, port),
         &session.guacd_id,
         &parameters,
         &request.info,
         request.binary,
-        Duration::from_secs(state.config.guacd.handshake_timeout),
+        Duration::from_secs(handshake_timeout),
     )
     .await
     {

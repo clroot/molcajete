@@ -28,7 +28,7 @@
 //! daemon sends PNG and JPEG as it would to the stock client.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -37,6 +37,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
+use crate::AppState;
 use crate::config::RecordingsConfig;
 use crate::db::{ConnectionRecord, Database, Recording, attributes, now_millis};
 use crate::guacd::ClientInfo;
@@ -601,22 +602,29 @@ pub async fn finish_interrupted(db: &Database, directory: &Path) -> anyhow::Resu
     Ok(())
 }
 
-/// Prepares the recordings directory and runs retention now and then.
-pub async fn start_maintenance(db: Database, config: RecordingsConfig, directory: PathBuf) {
-    if let Err(err) = tokio::fs::create_dir_all(&directory).await {
-        warn!(error = %err, dir = %directory.display(), "cannot create the recordings directory");
-    }
-    if let Err(err) = finish_interrupted(&db, &directory).await {
-        warn!(error = %err, "cannot complete interrupted recordings");
-    }
-    if config.max_age_days == 0 && config.max_total_size == 0 {
-        return;
+/// Prepares the recordings directory (when enabled) and runs retention now and then.
+pub async fn start_maintenance(state: Arc<AppState>) {
+    let initial = state.runtime();
+    if initial.config.recordings.enabled {
+        let directory = initial.config.recordings.directory(&initial.config.server);
+        if let Err(err) = tokio::fs::create_dir_all(&directory).await {
+            warn!(error = %err, dir = %directory.display(), "cannot create the recordings directory");
+        }
+        if let Err(err) = finish_interrupted(&state.db, &directory).await {
+            warn!(error = %err, "cannot complete interrupted recordings");
+        }
     }
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(RETENTION_INTERVAL);
         loop {
             interval.tick().await;
-            if let Err(err) = enforce_retention(&db, &config, &directory, now_millis()).await {
+            let runtime = state.runtime();
+            let config = &runtime.config.recordings;
+            if !config.enabled || (config.max_age_days == 0 && config.max_total_size == 0) {
+                continue;
+            }
+            let directory = config.directory(&runtime.config.server);
+            if let Err(err) = enforce_retention(&state.db, config, &directory, now_millis()).await {
                 warn!(error = %err, "recording retention failed");
             }
         }

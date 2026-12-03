@@ -107,6 +107,14 @@ port = 4822
 # shadowing = true                              # administrators may watch any session
 # max_link_minutes = 1440                       # the longest a link may last
 
+# Logging, Prometheus metrics listener, CPU profiling, and browser
+# performance reports (docs/observability.md).
+# [telemetry]
+# log_format = "text"                           # "text" or "json"
+# telemetry_listen = "127.0.0.1:9100"           # /metrics, /healthz, /debug/pprof/*
+# profiling = false                             # requires telemetry_listen (Unix)
+# client_reports = false                        # POST /api/telemetry/client
+
 # Created as an administrator on startup if the username does not exist
 # yet; afterwards, manage users (and passwords) in the web UI. Without any
 # user, an "admin" account with a random password is created and logged.
