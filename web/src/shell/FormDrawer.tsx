@@ -4,7 +4,7 @@ import type {ReactNode} from 'react';
 import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
 import {Button} from '@astryxdesign/core/Button';
 import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
-import {HStack} from '@astryxdesign/core/Stack';
+import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {useT} from '../i18n';
 
 type FormDrawerProps = {
@@ -31,16 +31,27 @@ export function FormDrawer({isOpen, title, width, onClose, children}: FormDrawer
 type FormDrawerLayoutProps = {
   title: string;
   subtitle?: string;
+  tabs?: ReactNode;
   onClose: () => void;
   /** Footer actions; omit while there is nothing to submit yet. */
   footer?: ReactNode;
   children: ReactNode;
 };
 
-export function FormDrawerLayout({title, subtitle, onClose, footer, children}: FormDrawerLayoutProps) {
+export function FormDrawerLayout({title, subtitle, tabs, onClose, footer, children}: FormDrawerLayoutProps) {
+  const drawerHeader = <DrawerHeader title={title} subtitle={subtitle} onOpenChange={() => onClose()} />;
   return (
     <Layout
-      header={<DrawerHeader title={title} subtitle={subtitle} onOpenChange={() => onClose()} />}
+      header={
+        tabs ? (
+          <VStack gap={0}>
+            {drawerHeader}
+            <VStack paddingInline={4}>{tabs}</VStack>
+          </VStack>
+        ) : (
+          drawerHeader
+        )
+      }
       content={<LayoutContent>{children}</LayoutContent>}
       footer={footer && <LayoutFooter>{footer}</LayoutFooter>}
     />

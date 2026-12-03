@@ -24,7 +24,7 @@ export default function ConnectionDrawer({state, folders, newConnectionFolder, o
     <FormDrawer
       isOpen={state.mode !== 'closed'}
       title={t('connections.drawer.label')}
-      width={480}
+      width={560}
       onClose={onClose}>
       {state.mode === 'create' && (
         <ConnectionFormView

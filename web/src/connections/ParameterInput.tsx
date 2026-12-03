@@ -27,10 +27,11 @@ type Props = {
   onChange: (value: string) => void;
   /** Set when the field is a stored credential. */
   secret?: StoredSecret;
+  width?: number | string;
 };
 
 /** The input for one guacd parameter, chosen by the field's kind. */
-export default function ParameterInput({field, value, onChange, secret}: Props) {
+export default function ParameterInput({field, value, onChange, secret, width}: Props) {
   const {t} = useI18n();
   const common = {label: field.label, description: field.description};
   const secretPlaceholder = secret
@@ -39,7 +40,7 @@ export default function ParameterInput({field, value, onChange, secret}: Props) 
       : t('connections.secret.clearedPlaceholder')
     : undefined;
   const placeholder = secretPlaceholder ?? field.placeholder;
-  const width = secret ? '100%' : undefined;
+  const resolvedWidth = width ?? (secret ? '100%' : undefined);
   switch (field.kind) {
     case 'switch':
       return (
@@ -70,7 +71,7 @@ export default function ParameterInput({field, value, onChange, secret}: Props) 
             placeholder={placeholder}
             rows={4}
             hasSpellCheck={false}
-            width={width}
+            width={resolvedWidth}
           />
         </WithSecretAction>
       );
@@ -90,7 +91,7 @@ export default function ParameterInput({field, value, onChange, secret}: Props) 
             autoCapitalize="none"
             hasSpellCheck={false}
             isRequired={field.isRequired}
-            width={width}
+            width={resolvedWidth}
           />
         </WithSecretAction>
       );

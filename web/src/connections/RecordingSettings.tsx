@@ -2,21 +2,18 @@ import {VStack} from '@astryxdesign/core/Stack';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Heading} from '@astryxdesign/core/Heading';
-import {api} from '../api';
 import {useT} from '../i18n';
-import {useApiData} from '../useApiData';
 import type {RecordingChoices} from './connectionForm';
 
 type Props = {
   recording: RecordingChoices;
+  isOffInGateway: boolean;
   onChange: (recording: RecordingChoices) => void;
 };
 
 /** *Record sessions*, recording from the session menu, and what a recording holds. */
-export default function RecordingSettings({recording, onChange}: Props) {
+export default function RecordingSettings({recording, isOffInGateway, onChange}: Props) {
   const t = useT();
-  const settings = useApiData(api.settings);
-  const isOffInGateway = settings.status === 'ready' && !settings.data.recordings;
   const update = (patch: Partial<RecordingChoices>) => onChange({...recording, ...patch});
 
   return (

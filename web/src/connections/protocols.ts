@@ -18,10 +18,10 @@ export type ParameterField = {
   /** Set when a new connection takes this protocol. */
   defaultValue?: string;
   /**
-   * Shown under *Visual effects* or *Clipboard and input* instead of with
-   * the protocol's settings.
+   * Where the field is shown in the form; omitted means the primary
+   * Connection tab.
    */
-  section?: 'visual-effects' | 'input';
+  section?: 'security' | 'display' | 'visual-effects' | 'input';
 };
 
 export type Protocol = {
@@ -79,8 +79,6 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
     },
   ];
 
-  const trafficNote = t('connections.protocols.trafficNote');
-
   /**
    * Desktop effects an RDP connection asks the server to turn off unless
    * these are set; on, they store guacd's `true`, off they store nothing.
@@ -119,7 +117,6 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
   ].map(field => ({
     ...field,
     kind: 'switch',
-    description: `${field.description} ${trafficNote}`,
     section: 'visual-effects',
   }));
 
@@ -141,12 +138,13 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
         hostname,
         port(3389, t),
         username,
-        password,
         {name: 'domain', label: t('connections.protocols.rdp.domain'), kind: 'text'},
+        password,
         {
           name: 'security',
           label: t('connections.protocols.rdp.security'),
           kind: 'select',
+          section: 'security',
           options: [
             {value: 'any', label: t('connections.protocols.rdp.security.any')},
             {value: 'nla', label: t('connections.protocols.rdp.security.nla')},
@@ -161,17 +159,7 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
           label: t('connections.protocols.rdp.ignoreCert'),
           kind: 'switch',
           description: t('connections.protocols.rdp.ignoreCertDesc'),
-        },
-        {
-          name: 'server-layout',
-          label: t('connections.protocols.rdp.serverLayout'),
-          kind: 'select',
-          description: t('connections.protocols.rdp.serverLayoutDesc'),
-          options: [
-            {value: 'en-us-qwerty', label: t('connections.protocols.rdp.layout.enUs')},
-            {value: 'ko-kr-qwerty', label: t('connections.protocols.rdp.layout.koKr')},
-            {value: 'failsafe', label: t('connections.protocols.rdp.layout.failsafe')},
-          ],
+          section: 'security',
         },
         {
           name: 'resize-method',
@@ -180,6 +168,7 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
           description: t('connections.protocols.rdp.resizeMethodDesc'),
           onValue: 'display-update',
           defaultValue: 'display-update',
+          section: 'display',
         },
         {
           name: 'dpi',
@@ -188,8 +177,21 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
           description: t('connections.protocols.rdp.dpiDesc'),
           placeholder: automaticScaleLabel(t),
           options: SCALE_OPTIONS,
+          section: 'display',
         },
         ...rdpVisualEffects,
+        {
+          name: 'server-layout',
+          label: t('connections.protocols.rdp.serverLayout'),
+          kind: 'select',
+          description: t('connections.protocols.rdp.serverLayoutDesc'),
+          section: 'input',
+          options: [
+            {value: 'en-us-qwerty', label: t('connections.protocols.rdp.layout.enUs')},
+            {value: 'ko-kr-qwerty', label: t('connections.protocols.rdp.layout.koKr')},
+            {value: 'failsafe', label: t('connections.protocols.rdp.layout.failsafe')},
+          ],
+        },
       ],
     },
     {
@@ -207,7 +209,12 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
           placeholder: '-----BEGIN OPENSSH PRIVATE KEY-----',
         },
         {name: 'passphrase', label: t('connections.protocols.ssh.passphrase'), kind: 'password'},
-        {name: 'font-size', label: t('connections.protocols.ssh.fontSize'), kind: 'number'},
+        {
+          name: 'font-size',
+          label: t('connections.protocols.ssh.fontSize'),
+          kind: 'number',
+          section: 'display',
+        },
       ],
     },
     {
@@ -218,7 +225,12 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
         port(23, t),
         username,
         password,
-        {name: 'font-size', label: t('connections.protocols.ssh.fontSize'), kind: 'number'},
+        {
+          name: 'font-size',
+          label: t('connections.protocols.ssh.fontSize'),
+          kind: 'number',
+          section: 'display',
+        },
       ],
     },
     {
@@ -235,8 +247,13 @@ export function getProtocols(t: TranslateFn = translate): Protocol[] {
         },
         {name: 'pod', label: t('connections.protocols.k8s.pod'), kind: 'text'},
         {name: 'container', label: t('connections.protocols.k8s.container'), kind: 'text'},
-        {name: 'use-ssl', label: t('connections.protocols.k8s.useSsl'), kind: 'switch'},
-        {name: 'ignore-cert', label: t('connections.protocols.rdp.ignoreCert'), kind: 'switch'},
+        {name: 'use-ssl', label: t('connections.protocols.k8s.useSsl'), kind: 'switch', section: 'security'},
+        {
+          name: 'ignore-cert',
+          label: t('connections.protocols.rdp.ignoreCert'),
+          kind: 'switch',
+          section: 'security',
+        },
       ],
     },
   ];

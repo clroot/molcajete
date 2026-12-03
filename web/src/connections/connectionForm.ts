@@ -5,7 +5,11 @@ import {translate, type TranslateFn} from '../i18n';
 import {isTerminal} from '../session/terminal';
 import {protocolInfo} from './protocols';
 import {JUMP_HOST_PARAMETERS} from './jumpHosts';
-import {fileTransferFields} from './fileTransfer';
+import {fileTransferFields, fileTransferSwitch} from './fileTransfer';
+
+export type ConnectionTab = 'connection' | 'display' | 'features' | 'advanced';
+
+export type TabBadgeCounts = {display: number; features: number; advanced: number};
 
 export type ExtraParameter = {key: number; name: string; value: string};
 
@@ -253,13 +257,61 @@ export function isHandshakeTimeoutValid(form: ConnectionForm) {
   return seconds === '' || (/^\d{1,4}$/.test(seconds) && Number(seconds) >= 1 && Number(seconds) <= 3600);
 }
 
-export type FormResult = {ok: true; connection: Connection} | {ok: false; reason: string};
+/** Number of jump hops listed in `jump-hosts` (newline- or comma-separated). */
+export function countJumpHops(raw: string | undefined): number {
+  if (!raw) return 0;
+  return raw
+    .split(/[\n,]/)
+    .map(entry => entry.trim())
+    .filter(Boolean).length;
+}
+
+/** Number of enabled RDP visual effects on the form. */
+export function countVisualEffects(form: ConnectionForm): number {
+  return protocolInfo(form.protocol)
+    .fields.filter(field => field.section === 'visual-effects')
+    .filter(field => form.fields[field.name] === 'true').length;
+}
+
+/** Non-default setting counts shown as badges on secondary tabs. */
+export function tabBadgeCounts(form: ConnectionForm): TabBadgeCounts {
+  const ft = fileTransferSwitch(form.protocol);
+  const display =
+    countVisualEffects(form) +
+    (form.protocol === 'rdp' && Boolean(form.fields['dpi']) ? 1 : 0) +
+    (form.protocol === 'rdp' && Boolean(form.fields['server-layout']) ? 1 : 0) +
+    ((form.protocol === 'ssh' || form.protocol === 'telnet') && Boolean(form.fields['font-size']) ? 1 : 0) +
+    (!isTerminal(form.protocol) && form.desktopKeyBar ? 1 : 0) +
+    (form.fields['read-only'] === 'true' ? 1 : 0) +
+    (form.fields['disable-copy'] === 'true' ? 1 : 0) +
+    (form.fields['disable-paste'] === 'true' ? 1 : 0);
+
+  const features =
+    (ft && form.fields[ft] === 'true' ? 1 : 0) +
+    (form.recording.record || form.recording.onDemand ? 1 : 0) +
+    (offersIronRdp(form) && (form.rdpClient.client === 'ironrdp' || form.rdpClient.canSwitch) ? 1 : 0);
+
+  const advanced =
+    (countJumpHops(form.fields['jump-hosts']) > 0 ? 1 : 0) +
+    (form.guacdHost.trim() !== '' ? 1 : 0) +
+    (form.guacdHandshakeTimeout.trim() !== '' ? 1 : 0) +
+    otherStoredSecrets(form).length +
+    form.extras.filter(e => e.name.trim() !== '' || e.value !== '').length;
+
+  return {display, features, advanced};
+}
+
+export type FormResult = {ok: true; connection: Connection} | {ok: false; reason: string; tab: ConnectionTab};
 
 export function toConnection(form: ConnectionForm, t: TranslateFn = translate): FormResult {
-  if (!form.name.trim()) return {ok: false, reason: t('connections.form.validation.missingName')};
-  if (!isGuacdPortValid(form)) return {ok: false, reason: t('connections.form.validation.invalidPort')};
+  if (!form.name.trim()) {
+    return {ok: false, reason: t('connections.form.validation.missingName'), tab: 'connection'};
+  }
+  if (!isGuacdPortValid(form)) {
+    return {ok: false, reason: t('connections.form.validation.invalidPort'), tab: 'advanced'};
+  }
   if (!isHandshakeTimeoutValid(form)) {
-    return {ok: false, reason: t('connections.form.validation.invalidTimeout')};
+    return {ok: false, reason: t('connections.form.validation.invalidTimeout'), tab: 'advanced'};
   }
   const guacdHost = form.guacdHost.trim();
   const guacdPort = form.guacdPort.trim();
