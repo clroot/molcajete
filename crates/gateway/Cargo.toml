@@ -43,6 +43,12 @@ jsonwebtoken = "9"
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
+rust-embed = { version = "8", optional = true, features = ["debug-embed"] }
+mime_guess = { version = "2", optional = true }
+
+[features]
+# Bundle `web/dist` into the binary for standalone native and container builds.
+embed-web = ["dep:rust-embed", "dep:mime_guess"]
 
 [dev-dependencies]
 tokio-tungstenite = "0.27"

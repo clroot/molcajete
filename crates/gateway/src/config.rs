@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
@@ -889,8 +889,8 @@ pub struct ServerConfig {
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
     /// Directory holding the built web client (`index.html`, wasm package).
-    #[serde(default = "default_static_dir")]
-    pub static_dir: PathBuf,
+    #[serde(default)]
+    pub static_dir: Option<PathBuf>,
     /// Where the default SQLite database lives.
     #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
@@ -912,11 +912,25 @@ pub struct ServerConfig {
     pub public_url: Option<String>,
 }
 
+impl ServerConfig {
+    /// Directory to serve web UI files from on disk, or `None` when the
+    /// embedded bundle (`embed-web` feature) should be used.
+    pub fn disk_static_dir(&self) -> Option<&std::path::Path> {
+        if let Some(dir) = &self.static_dir {
+            Some(dir.as_path())
+        } else if cfg!(feature = "embed-web") {
+            None
+        } else {
+            Some(std::path::Path::new("web/dist"))
+        }
+    }
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             listen: default_listen(),
-            static_dir: default_static_dir(),
+            static_dir: None,
             data_dir: default_data_dir(),
             binary_tunnel: true,
             trusted_proxies: Vec::new(),
@@ -927,10 +941,6 @@ impl Default for ServerConfig {
 
 fn default_listen() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8080))
-}
-
-fn default_static_dir() -> PathBuf {
-    PathBuf::from("web/dist")
 }
 
 fn default_true() -> bool {
@@ -1039,8 +1049,31 @@ impl Config {
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::parse(path, &text)
+    }
+
+    /// Loads `explicit` if given (failing if missing), otherwise loads
+    /// `default_path` when present or falls back to [`Config::default`].
+    pub fn load_optional(
+        explicit: Option<&std::path::Path>,
+        default_path: &std::path::Path,
+    ) -> anyhow::Result<(Self, Option<PathBuf>)> {
+        if let Some(path) = explicit {
+            return Ok((Self::load(path)?, Some(path.to_path_buf())));
+        }
+        match std::fs::read_to_string(default_path) {
+            Ok(text) => Ok((
+                Self::parse(default_path, &text)?,
+                Some(default_path.to_path_buf()),
+            )),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((Self::default(), None)),
+            Err(err) => Err(err).with_context(|| format!("reading {}", default_path.display())),
+        }
+    }
+
+    fn parse(path: &std::path::Path, text: &str) -> anyhow::Result<Self> {
         let config: Config =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+            toml::from_str(text).with_context(|| format!("parsing {}", path.display()))?;
         config.validate()?;
         Ok(config)
     }
@@ -1109,7 +1142,15 @@ mod tests {
         assert_eq!(config.server.listen.port(), 9000);
         assert_eq!(config.guacd.port, 4822);
         assert_eq!(config.connections[0].parameters["hostname"], "10.0.0.5");
-        assert_eq!(config.server.static_dir, PathBuf::from("web/dist"));
+        assert_eq!(config.server.static_dir, None);
+        if cfg!(feature = "embed-web") {
+            assert_eq!(config.server.disk_static_dir(), None);
+        } else {
+            assert_eq!(
+                config.server.disk_static_dir(),
+                Some(std::path::Path::new("web/dist"))
+            );
+        }
         assert_eq!(config.database.url, None);
         assert_eq!(config.auth.session_ttl_hours, 12);
         assert!(config.oidc.is_none());
@@ -1355,5 +1396,28 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("http(s)"), "{err}");
+    }
+
+    #[test]
+    fn load_optional_falls_back_only_when_no_explicit_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.toml");
+        assert!(Config::load_optional(Some(&missing), &missing).is_err());
+
+        let (cfg, source) = Config::load_optional(None, &missing).unwrap();
+        assert!(source.is_none());
+        assert_eq!(cfg.guacd.host, "127.0.0.1");
+        assert_eq!(cfg.guacd.port, 4822);
+
+        let present = dir.path().join("gateway.toml");
+        std::fs::write(&present, "[guacd]\nhost = \"molcajeted\"\nport = 4823\n").unwrap();
+        let (cfg, source) = Config::load_optional(None, &present).unwrap();
+        assert_eq!(source.as_deref(), Some(present.as_path()));
+        assert_eq!(cfg.guacd.host, "molcajeted");
+        assert_eq!(cfg.guacd.port, 4823);
+
+        let invalid = dir.path().join("invalid.toml");
+        std::fs::write(&invalid, "unknown_key = true\n").unwrap();
+        assert!(Config::load_optional(None, &invalid).is_err());
     }
 }
