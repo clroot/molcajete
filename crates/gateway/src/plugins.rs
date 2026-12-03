@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts as _, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -932,23 +932,58 @@ async fn authorize_plugin_session(
     Err(ApiError::not_found())
 }
 
+/// Optional client-reported telemetry sent with a plugin session heartbeat.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatMetrics {
+    #[serde(default)]
+    pub rtt_ms: Option<f64>,
+    #[serde(default)]
+    pub bytes_to_browser: Option<u64>,
+    #[serde(default)]
+    pub bytes_to_guacd: Option<u64>,
+    #[serde(default)]
+    pub bytes_to_host: Option<u64>,
+}
+
 /// `POST /api/plugin-sessions/{id}/heartbeat`
 pub async fn heartbeat_session(
     State(state): State<Arc<AppState>>,
     Peer(peer): Peer,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
+    body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    authorize_plugin_session(&state, &headers, peer, id).await?;
-    let active = state
-        .plugins
-        .sessions
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let Some(handle) = active.get(&id) else {
-        return Err(ApiError::not_found());
+    let metrics: Option<HeartbeatMetrics> = if body.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::from_slice(&body)
+                .map_err(|_| ApiError::bad_request("Invalid heartbeat payload."))?,
+        )
     };
-    handle.heartbeat_tx.send_modify(|n| *n = n.wrapping_add(1));
+    authorize_plugin_session(&state, &headers, peer, id).await?;
+    {
+        let active = state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(handle) = active.get(&id) else {
+            return Err(ApiError::not_found());
+        };
+        handle.heartbeat_tx.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    if let Some(metrics) = metrics {
+        if let Some(rtt_ms) = metrics.rtt_ms {
+            state.sessions.set_rtt(id, rtt_ms);
+        }
+        state.sessions.set_traffic(
+            id,
+            metrics.bytes_to_browser,
+            metrics.bytes_to_host.or(metrics.bytes_to_guacd),
+        );
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

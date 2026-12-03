@@ -52,6 +52,10 @@ pub struct ConnectionRecord {
     /// are never sent to guacd.
     #[serde(default)]
     pub attributes: BTreeMap<String, String>,
+    /// Owning external plugin ID when `protocol` is provided by a plugin.
+    /// Populated by the API layer and ignored when saving.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
 }
 
 /// Names of connection attributes. The flags among them are `"true"` when
@@ -300,6 +304,7 @@ impl Database {
                 .iter()
                 .map(|r| Ok((r.try_get("attribute_name")?, r.try_get("attribute_value")?)))
                 .collect::<Result<_, sqlx::Error>>()?,
+            plugin_id: None,
         })
     }
 
@@ -712,6 +717,7 @@ mod tests {
             clear_secrets: BTreeSet::new(),
             parent_id: None,
             attributes: BTreeMap::from([(attributes::RECORD.into(), "true".into())]),
+            plugin_id: None,
         }
     }
 

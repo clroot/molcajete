@@ -24,6 +24,7 @@ impl ConnectionConfig {
             clear_secrets: Default::default(),
             parent_id: None,
             attributes: self.attributes.clone(),
+            plugin_id: None,
         }
     }
 }

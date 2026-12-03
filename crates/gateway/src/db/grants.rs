@@ -277,6 +277,7 @@ mod tests {
             clear_secrets: Default::default(),
             parent_id: parent.map(str::to_owned),
             attributes: BTreeMap::new(),
+            plugin_id: None,
         })
         .await
         .unwrap();

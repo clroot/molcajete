@@ -270,11 +270,31 @@ async fn seals_plugin_secrets_runs_actions_and_manages_sessions() {
         )
         .await;
     assert_eq!(created["protocol"], "mockproto");
+    assert_eq!(created["pluginId"], "mock");
     assert!(created["parameters"].get("client-key").is_none());
     assert!(created["parameters"].get("pair-secret").is_none());
     let stored = created["storedSecrets"].as_array().unwrap();
     assert!(stored.contains(&json!("client-key")));
     assert!(stored.contains(&json!("pair-secret")));
+
+    let fetched = body_json(app.get("/api/connections/sun-pc", Some(&admin)).await).await;
+    assert_eq!(fetched["pluginId"], "mock");
+
+    let updated = app
+        .call(
+            &admin,
+            Method::PUT,
+            "/api/connections/sun-pc",
+            json!({
+                "id": "sun-pc",
+                "name": "Gaming PC Renamed",
+                "protocol": "mockproto",
+                "parameters": { "hostname": "192.168.1.50" }
+            }),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(updated["pluginId"], "mock");
 
     // Secret must be encrypted in the database, never stored in plaintext.
     let decrypted = app.state.db.connection_secrets("sun-pc").await.unwrap();
@@ -584,12 +604,70 @@ async fn ticket_opens_plugin_session_and_authorizes_scoped_proxy() {
         .await;
     assert_eq!(proxied.status(), StatusCode::OK);
 
-    // Heartbeat works with the scoped session token header.
+    // Heartbeat works with an empty body and updates session stats when metrics are given.
     let hb_req = Request::post(format!("/api/plugin-sessions/{session_id}/heartbeat"))
         .header("x-molcajete-plugin-session", session_token)
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.send(hb_req).await.status(), StatusCode::NO_CONTENT);
+
+    let bad_hb = Request::post(format!("/api/plugin-sessions/{session_id}/heartbeat"))
+        .header("x-molcajete-plugin-session", session_token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{not-json"))
+        .unwrap();
+    assert_eq!(app.send(bad_hb).await.status(), StatusCode::BAD_REQUEST);
+
+    let metrics_hb = Request::post(format!("/api/plugin-sessions/{session_id}/heartbeat"))
+        .header("x-molcajete-plugin-session", session_token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "rttMs": 14.6,
+                "bytesToBrowser": 4096,
+                "bytesToHost": 512
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(app.send(metrics_hb).await.status(), StatusCode::NO_CONTENT);
+
+    let sessions_now = body_json(app.get("/api/sessions", Some(&admin)).await).await;
+    let listed = sessions_now
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == session_id)
+        .unwrap();
+    assert_eq!(listed["rttMs"], 15);
+    assert_eq!(listed["bytesToBrowser"], 4096);
+    assert_eq!(listed["bytesToGuacd"], 512);
+
+    // Lower byte counts in a subsequent heartbeat must not reduce cumulative totals.
+    let lower_hb = Request::post(format!("/api/plugin-sessions/{session_id}/heartbeat"))
+        .header("x-molcajete-plugin-session", session_token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "rttMs": 9.2,
+                "bytesToBrowser": 100,
+                "bytesToHost": 64
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(app.send(lower_hb).await.status(), StatusCode::NO_CONTENT);
+
+    let sessions_after = body_json(app.get("/api/sessions", Some(&admin)).await).await;
+    let listed_after = sessions_after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == session_id)
+        .unwrap();
+    assert_eq!(listed_after["rttMs"], 9);
+    assert_eq!(listed_after["bytesToBrowser"], 4096);
+    assert_eq!(listed_after["bytesToGuacd"], 512);
 
     // End session with scoped header -> subsequent heartbeat returns 404.
     let del_req = Request::delete(format!("/api/plugin-sessions/{session_id}"))

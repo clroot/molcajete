@@ -515,7 +515,12 @@ pub async fn get_connection(
     ConnectionManager(_): ConnectionManager,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ConnectionRecord>> {
-    Ok(Json(state.db.connection(&id).await?))
+    let mut connection = state.db.connection(&id).await?;
+    if !PROTOCOLS.contains(&connection.protocol.as_str()) && !state.plugins.is_empty() {
+        state.plugins.ensure_all_fresh().await;
+    }
+    connection.plugin_id = state.plugins.plugin_id_for_protocol(&connection.protocol);
+    Ok(Json(connection))
 }
 
 pub const PROTOCOLS: &[&str] = &["vnc", "rdp", "ssh", "telnet", "kubernetes"];
@@ -620,7 +625,7 @@ pub async fn create_connection(
     }
     let c = validate_connection(body, |p| state.plugins.has_protocol(p))?;
     let extra_secrets = state.plugins.secret_parameters_for(&c.protocol);
-    let created = state
+    let mut created = state
         .db
         .create_connection_with_secrets(&c, &extra_secrets)
         .await
@@ -640,6 +645,7 @@ pub async fn create_connection(
             &audit_view(&created, &BTreeSet::new()),
         ));
     audit::record(&state.db, entry).await;
+    created.plugin_id = state.plugins.plugin_id_for_protocol(&created.protocol);
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -651,6 +657,7 @@ fn audit_view(c: &ConnectionRecord, replaced: &BTreeSet<String>) -> Value {
     let mut value = json!(c);
     if let Some(map) = value.as_object_mut() {
         map.remove("storedSecrets");
+        map.remove("pluginId");
         if let Some(Value::Object(parameters)) = map.get_mut("parameters") {
             for name in &c.stored_secrets {
                 let mark = if replaced.contains(name) {
@@ -682,7 +689,7 @@ pub async fn update_connection(
         state.plugins.has_protocol(p) || before.protocol == p
     })?;
     let extra_secrets = state.plugins.secret_parameters_for(&c.protocol);
-    let updated = state
+    let mut updated = state
         .db
         .update_connection_with_secrets(&c, &extra_secrets)
         .await?;
@@ -702,6 +709,7 @@ pub async fn update_connection(
             &audit_view(&updated, &replaced),
         ));
     audit::record(&state.db, entry).await;
+    updated.plugin_id = state.plugins.plugin_id_for_protocol(&updated.protocol);
     Ok(Json(updated))
 }
 
@@ -1826,6 +1834,7 @@ mod tests {
                 (attributes::RECORD.into(), "true".into()),
                 (attributes::RECORD_KEYS.into(), "false".into()),
             ]),
+            plugin_id: None,
         }
     }
 

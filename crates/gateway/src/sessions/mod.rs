@@ -509,6 +509,18 @@ impl Registry {
                 .store((rtt_ms.round() as u64).min(NO_RTT - 1), Ordering::Relaxed);
         }
     }
+
+    /// Updates the cumulative byte counters of tunnel `id` monotonically.
+    pub fn set_traffic(&self, id: Uuid, to_browser: Option<u64>, to_guacd: Option<u64>) {
+        if let Some(entry) = self.map().get(&id) {
+            if let Some(bytes) = to_browser {
+                entry.traffic.to_browser.fetch_max(bytes, Ordering::Relaxed);
+            }
+            if let Some(bytes) = to_guacd {
+                entry.traffic.to_guacd.fetch_max(bytes, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 /// A tunnel's place in the [`Registry`]; leaving it removes the session.

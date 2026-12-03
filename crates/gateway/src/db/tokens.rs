@@ -339,6 +339,7 @@ mod tests {
                 clear_secrets: Default::default(),
                 parent_id: None,
                 attributes: Default::default(),
+                plugin_id: None,
             })
             .await
             .unwrap();
