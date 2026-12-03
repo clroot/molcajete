@@ -148,7 +148,7 @@ impl VideoMode {
 pub(super) struct VideoSupport {
     /// Usable codecs, most preferred first, each with the largest frame (in
     /// pixels) its encoder handles in real time.
-    codecs: Vec<(VideoCodec, u64)>,
+    pub(super) codecs: Vec<(VideoCodec, u64)>,
     factory: Mutex<EncoderFactory>,
     failures: u32,
     /// Since when a large area has been busy at [`MOTION_WARM`] without a

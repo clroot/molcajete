@@ -11,27 +11,49 @@
 //! process may use, at most 8 (`--encode-threads`).
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use tracing::{info, warn};
 
 use super::encode::ZstdEncoder;
 
+struct CachedPool {
+    threads: usize,
+    pool: Option<Arc<ThreadPool>>,
+}
+
 /// Threads of the pool as configured (0: the default).
 static THREADS: AtomicUsize = AtomicUsize::new(0);
-/// The pool, built on first use, or `None` when frames are encoded on the
-/// session's own thread (one thread configured).
-static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
+/// The pool, built on first use (or rebuilt when `set_threads` changes the
+/// effective thread count), or `None` when frames encode on the session's
+/// own thread.
+static POOL: RwLock<Option<CachedPool>> = RwLock::new(None);
 
 /// Upper bound of the default number of threads.
 const MAX_DEFAULT_THREADS: usize = 8;
 
+fn effective_threads(configured: usize) -> usize {
+    match configured {
+        0 => default_threads(),
+        n => n,
+    }
+}
+
 /// Sets the number of encoding threads; 1 encodes on the session's own
-/// thread, 0 chooses. Takes effect only before the first frame is encoded.
+/// thread, 0 chooses. Existing displays keep their pool; new displays pick
+/// up the updated pool.
 pub fn set_threads(threads: usize) {
     THREADS.store(threads, Ordering::Relaxed);
+    let target = effective_threads(threads);
+    let mut guard = POOL.write().unwrap_or_else(|e| e.into_inner());
+    if guard
+        .as_ref()
+        .is_some_and(|cached| cached.threads != target)
+    {
+        *guard = None;
+    }
 }
 
 fn default_threads() -> usize {
@@ -41,32 +63,47 @@ fn default_threads() -> usize {
 }
 
 /// The shared pool, if images are encoded on one.
-pub(super) fn shared() -> Option<&'static ThreadPool> {
-    POOL.get_or_init(|| {
-        let threads = match THREADS.load(Ordering::Relaxed) {
-            0 => default_threads(),
-            n => n,
-        };
-        if threads <= 1 {
-            info!("encoding images on the session threads");
-            return None;
+pub(super) fn shared() -> Option<Arc<ThreadPool>> {
+    let target = effective_threads(THREADS.load(Ordering::Relaxed));
+    {
+        let guard = POOL.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref()
+            && cached.threads == target
+        {
+            return cached.pool.clone();
         }
+    }
+    let mut guard = POOL.write().unwrap_or_else(|e| e.into_inner());
+    let target = effective_threads(THREADS.load(Ordering::Relaxed));
+    if let Some(cached) = guard.as_ref()
+        && cached.threads == target
+    {
+        return cached.pool.clone();
+    }
+    let pool = if target <= 1 {
+        info!("encoding images on the session threads");
+        None
+    } else {
         match ThreadPoolBuilder::new()
-            .num_threads(threads)
+            .num_threads(target)
             .thread_name(|i| format!("encode-{i}"))
             .build()
         {
             Ok(pool) => {
-                info!(threads, "encoding images on a shared pool");
-                Some(pool)
+                info!(threads = target, "encoding images on a shared pool");
+                Some(Arc::new(pool))
             }
             Err(err) => {
                 warn!(error = %err, "no encoding pool, encoding images on the session threads");
                 None
             }
         }
-    })
-    .as_ref()
+    };
+    *guard = Some(CachedPool {
+        threads: target,
+        pool: pool.clone(),
+    });
+    pool
 }
 
 thread_local! {

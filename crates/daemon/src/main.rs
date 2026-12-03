@@ -4,108 +4,104 @@
 //! Java web application), performs the handshake and bridges to the remote
 //! desktop protocol selected by the client.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser as _;
-use molcajete_daemon::{VideoCodec, VideoEncoders, handle};
+use molcajete_daemon::config::{DaemonCli, DaemonConfig, FileConfig};
+use molcajete_daemon::{VideoEncoders, handle};
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{error, info, warn};
 
-#[derive(clap::Parser, Debug)]
-#[command(version, about)]
-struct Cli {
-    /// Address to listen on.
-    #[arg(
-        short = 'b',
-        long,
-        env = "MOLCAJETED_BIND_HOST",
-        default_value = "127.0.0.1"
-    )]
-    bind_host: String,
-    /// Port to listen on.
-    #[arg(
-        short = 'l',
-        long,
-        env = "MOLCAJETED_BIND_PORT",
-        default_value_t = 4822
-    )]
-    bind_port: u16,
-    /// ffmpeg binary used for additional video encoders (default: `ffmpeg`
-    /// from PATH, if present).
-    #[arg(long, env = "MOLCAJETED_FFMPEG")]
-    ffmpeg: Option<PathBuf>,
-    /// Video codecs that may be used for busy screen areas, most preferred
-    /// first among those the client supports: any of `av1`, `h265`, `h264`,
-    /// or `none` to always send images.
-    #[arg(
-        long,
-        env = "MOLCAJETED_VIDEO",
-        value_delimiter = ',',
-        default_value = "av1,h265,h264"
-    )]
-    video: Vec<String>,
-    /// Send lossless updates as zstd images to the clients that announce
-    /// the type (molcajete's web client); `false` keeps every client on PNG.
-    #[arg(
-        long,
-        env = "MOLCAJETED_IMAGE_ZSTD",
-        default_value_t = true,
-        action = clap::ArgAction::Set
-    )]
-    image_zstd: bool,
-    /// Threads that encode the images of a frame side by side, shared by
-    /// all sessions: 0 for half the available cores (at most 8), 1 to
-    /// encode on the session's own thread.
-    #[arg(long, env = "MOLCAJETED_ENCODE_THREADS", default_value_t = 0)]
-    encode_threads: usize,
-    /// Seconds an RDP or VNC session is kept after its connection to the
-    /// gateway ended unasked, for the same browser tab to resume it; 0 ends
-    /// it at once. A connection's `resume-timeout` parameter overrides it.
-    #[arg(long, env = "MOLCAJETED_RESUME_TIMEOUT", default_value_t = 120)]
-    resume_timeout: u64,
-    /// The same for SSH sessions.
-    #[arg(long, env = "MOLCAJETED_RESUME_TIMEOUT_SSH", default_value_t = 300)]
-    resume_timeout_ssh: u64,
-    /// Sessions kept without a client at once; a session whose client
-    /// leaves while this many are kept ends at once. A held session keeps
-    /// about the memory it had while attached.
-    #[arg(long, env = "MOLCAJETED_RESUME_MAX_DETACHED", default_value_t = 16)]
-    resume_max_detached: usize,
-    #[command(flatten)]
-    telemetry: molcajete_telemetry::TelemetryArgs,
+const DEFAULT_CONFIG_PATH: &str = "molcajeted.toml";
+
+fn load_config(cli: &DaemonCli) -> anyhow::Result<(DaemonConfig, Option<PathBuf>)> {
+    let (file, loaded_from) =
+        FileConfig::load_optional(cli.config.as_deref(), Path::new(DEFAULT_CONFIG_PATH))?;
+    let config = DaemonConfig::resolve(cli, &file)?;
+    Ok((config, loaded_from))
+}
+
+async fn apply_runtime(config: &DaemonConfig) -> anyhow::Result<()> {
+    molcajete_daemon::set_zstd_images(config.image_zstd);
+    molcajete_daemon::set_encode_threads(config.encode_threads);
+    molcajete_daemon::configure_resume(molcajete_daemon::ResumeConfig {
+        desktop: std::time::Duration::from_secs(config.resume_timeout),
+        ssh: std::time::Duration::from_secs(config.resume_timeout_ssh),
+        max_detached: config.resume_max_detached,
+    });
+    if config.video.is_empty() {
+        molcajete_daemon::clear_video();
+    } else {
+        let ffmpeg = config.ffmpeg.clone();
+        let encoders =
+            tokio::task::spawn_blocking(move || VideoEncoders::detect(ffmpeg.as_deref())).await?;
+        info!(encoders = %encoders.describe(), "video encoders");
+        molcajete_daemon::init_video(encoders, config.video.clone());
+    }
+    Ok(())
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
-    molcajete_telemetry::init_logging(cli.telemetry.log_format, "info,pprof=warn");
-    molcajete_telemetry::start(&cli.telemetry, "molcajeted").await?;
-    molcajete_daemon::set_zstd_images(cli.image_zstd);
-    molcajete_daemon::set_encode_threads(cli.encode_threads);
-    molcajete_daemon::configure_resume(molcajete_daemon::ResumeConfig {
-        desktop: std::time::Duration::from_secs(cli.resume_timeout),
-        ssh: std::time::Duration::from_secs(cli.resume_timeout_ssh),
-        max_detached: cli.resume_max_detached,
-    });
-    let allowed: Vec<_> = cli
-        .video
-        .iter()
-        .filter_map(|name| match name.trim() {
-            "av1" => Some(VideoCodec::Av1),
-            "h265" | "hevc" => Some(VideoCodec::H265),
-            "h264" | "avc" => Some(VideoCodec::H264),
-            _ => None,
-        })
-        .collect();
-    if !allowed.is_empty() {
-        let ffmpeg = cli.ffmpeg.clone();
-        let encoders =
-            tokio::task::spawn_blocking(move || VideoEncoders::detect(ffmpeg.as_deref())).await?;
-        info!(encoders = %encoders.describe(), "video encoders");
-        molcajete_daemon::init_video(encoders, allowed);
+    let cli = DaemonCli::parse();
+    let (startup_config, loaded_from) = load_config(&cli)?;
+
+    molcajete_telemetry::init_logging(startup_config.telemetry.log_format, "info,pprof=warn");
+    match &loaded_from {
+        Some(path) => info!(path = %path.display(), "loaded configuration"),
+        None => info!("no molcajeted.toml found, using default configuration"),
     }
-    let listener = TcpListener::bind((cli.bind_host.as_str(), cli.bind_port)).await?;
-    info!(addr = %listener.local_addr()?, "molcajeted listening");
+    molcajete_telemetry::start(&startup_config.telemetry, "molcajeted").await?;
+    apply_runtime(&startup_config).await?;
+
+    let listener =
+        TcpListener::bind((startup_config.bind_host.as_str(), startup_config.bind_port)).await?;
+    info!(
+        addr = %listener.local_addr()?,
+        video = ?startup_config.video,
+        image_zstd = startup_config.image_zstd,
+        encode_threads = startup_config.encode_threads,
+        resume_timeout = startup_config.resume_timeout,
+        resume_timeout_ssh = startup_config.resume_timeout_ssh,
+        resume_max_detached = startup_config.resume_max_detached,
+        "molcajeted listening"
+    );
+
+    let mut reload = molcajete_telemetry::reload_signal();
+    let reload_cli = cli.clone();
+    let reload_startup = startup_config.clone();
+    let reload_task = tokio::spawn(async move {
+        while reload.changed().await.is_ok() {
+            match load_config(&reload_cli) {
+                Ok((next, _)) => {
+                    let changed = reload_startup.restart_required_changes(&next);
+                    if !changed.is_empty() {
+                        warn!(
+                            settings = ?changed,
+                            "some changed settings require a restart to take effect"
+                        );
+                    }
+                    if let Err(err) = apply_runtime(&next).await {
+                        error!(error = %err, "configuration reload failed; keeping current settings");
+                        continue;
+                    }
+                    info!(
+                        video = ?next.video,
+                        image_zstd = next.image_zstd,
+                        encode_threads = next.encode_threads,
+                        resume_timeout = next.resume_timeout,
+                        resume_timeout_ssh = next.resume_timeout_ssh,
+                        resume_max_detached = next.resume_max_detached,
+                        "reloaded configuration"
+                    );
+                }
+                Err(err) => {
+                    error!(error = %err, "configuration reload failed; keeping current settings");
+                }
+            }
+        }
+    });
+
     let shutdown = molcajete_telemetry::shutdown_signal();
     tokio::pin!(shutdown);
     loop {
@@ -115,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
                 tokio::spawn(handle(stream, peer));
             }
             () = &mut shutdown => {
+                reload_task.abort();
                 info!("shutting down");
                 return Ok(());
             }

@@ -1,0 +1,36 @@
+# Example molcajeted configuration. Copy to molcajeted.toml and adjust.
+# Settings changed here can be reloaded without dropping active sessions
+# by sending SIGHUP (`systemctl reload molcajeted`, or Ctrl+Break on Windows),
+# except bind_host, bind_port, log_format, telemetry_listen, and profiling
+# which require a restart.
+
+# Address and port for incoming Guacamole connections. Keep on loopback or
+# a private network: the Guacamole protocol has no authentication.
+bind_host = "127.0.0.1"
+bind_port = 4822
+
+# Preferred video codecs for busy screen areas ("av1", "h265", "h264", or
+# "none" to send images only). On macOS (VideoToolbox) or Windows (NVENC),
+# prefer hardware codecs ahead of software AV1: ["h265", "h264", "av1"].
+# video = ["av1", "h265", "h264"]
+
+# Explicit path to ffmpeg (defaults to `ffmpeg` in PATH if present).
+# ffmpeg = "/opt/homebrew/bin/ffmpeg"
+
+# Send lossless updates as zstd images to clients that support it.
+# image_zstd = true
+
+# Shared image-encoding thread pool size (0 = half of CPU cores, max 8;
+# 1 = encode on each session's own thread).
+# encode_threads = 0
+
+# Grace period (seconds) to keep detached sessions for browser resume
+# (0 disables). Per-connection `resume-timeout` overrides this.
+# resume_timeout = 120
+# resume_timeout_ssh = 300
+# resume_max_detached = 16
+
+# Log format ("text" or "json"), Prometheus metrics listener, and pprof.
+# log_format = "text"
+# telemetry_listen = "127.0.0.1:9101"
+# profiling = false
