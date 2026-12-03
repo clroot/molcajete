@@ -6,6 +6,7 @@ import {Heading} from '@astryxdesign/core/Heading';
 import {Text} from '@astryxdesign/core/Text';
 import {Button} from '@astryxdesign/core/Button';
 import {Spinner} from '@astryxdesign/core/Spinner';
+import {useT, type TranslateFn} from '../i18n';
 import type {ConnectionStatus} from './useSessionEvents';
 
 const styles = stylex.create({
@@ -24,6 +25,7 @@ type Props = {
 
 /** Covers the display while connecting or reconnecting, after an error or once disconnected. */
 export default function StatusOverlay({status, connectionName, onReconnect, onLeave}: Props) {
+  const t = useT();
   const isConnecting = status.kind === 'connecting' || status.kind === 'reconnecting';
   return (
     <Center axis="both" padding={4} xstyle={styles.scrim}>
@@ -32,7 +34,7 @@ export default function StatusOverlay({status, connectionName, onReconnect, onLe
           {isConnecting && <Spinner size="xl" />}
           <VStack gap={1} hAlign="center">
             <Heading level={1} justify="center">
-              {title(status)}
+              {title(status, t)}
             </Heading>
             <Text color="secondary" justify="center">
               {status.kind === 'failed' ? status.detail : connectionName}
@@ -40,9 +42,11 @@ export default function StatusOverlay({status, connectionName, onReconnect, onLe
           </VStack>
           <HStack gap={2} hAlign="center" wrap="wrap">
             {!isConnecting && onReconnect && (
-              <Button label="Reconnect" variant="primary" onClick={onReconnect} />
+              <Button label={t('session.status.reconnect')} variant="primary" onClick={onReconnect} />
             )}
-            {onLeave && <Button label="Back to connections" variant="secondary" onClick={onLeave} />}
+            {onLeave && (
+              <Button label={t('session.status.backToConnections')} variant="secondary" onClick={onLeave} />
+            )}
           </HStack>
         </VStack>
       </Card>
@@ -50,14 +54,14 @@ export default function StatusOverlay({status, connectionName, onReconnect, onLe
   );
 }
 
-function title(status: Props['status']) {
+function title(status: Props['status'], t: TranslateFn) {
   switch (status.kind) {
     case 'connecting':
-      return 'Connecting…';
+      return t('session.status.connecting');
     case 'reconnecting':
-      return 'Reconnecting…';
+      return t('session.status.reconnecting');
     case 'disconnected':
-      return 'Disconnected';
+      return t('session.status.disconnected');
     case 'failed':
       return status.title;
   }

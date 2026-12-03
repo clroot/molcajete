@@ -12,6 +12,7 @@ import {SignalIcon} from '@heroicons/react/24/outline';
 import {errorMessage, type User} from '../api';
 import {useApiData} from '../useApiData';
 import {href} from '../route';
+import {useT} from '../i18n';
 import PageFrame from '../shell/PageFrame';
 import AsyncContent from '../shell/AsyncContent';
 import {protocolLabel} from '../connections/protocols';
@@ -34,6 +35,7 @@ function useRefresh(reload: () => void) {
 
 /** Who is connected to what right now, for administrators. */
 export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
+  const t = useT();
   const sessions = useApiData(sessionsApi.live);
   const {reload} = sessions;
   useRefresh(reload);
@@ -50,10 +52,15 @@ export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
     try {
       if (ending === 'all') {
         const {ended} = await sessionsApi.endAll();
-        showToast({body: ended === 1 ? 'Ended 1 session.' : `Ended ${ended} sessions.`});
+        showToast({
+          body:
+            ended === 1
+              ? t('activity.active.endedOneToast')
+              : t('activity.active.endedManyToast', {count: ended}),
+        });
       } else {
         await sessionsApi.end(ending.id);
-        showToast({body: `Ended ${ending.username}'s session.`});
+        showToast({body: t('activity.active.endedUserToast', {username: ending.username})});
       }
       setEnding(null);
     } catch (err) {
@@ -66,18 +73,22 @@ export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
 
   const owners = new Map(sessions.status === 'ready' ? sessions.data.map(s => [s.id, s.username]) : []);
   const joinedAs = (s: LiveSession) => {
-    const owner = (s.joinedTo && owners.get(s.joinedTo)) ?? 'another user';
-    if (s.joinKind === 'shadow') return `Watching ${owner}`;
-    return `${s.readOnly ? 'Watching' : 'Controlling'} ${owner} (link)`;
+    const owner = (s.joinedTo && owners.get(s.joinedTo)) ?? t('activity.active.anotherUser');
+    if (s.joinKind === 'shadow') return t('activity.active.watchingShadow', {owner});
+    return s.readOnly
+      ? t('activity.active.watchingLink', {owner})
+      : t('activity.active.controllingLink', {owner});
   };
 
   const columns: TableColumn<LiveSession>[] = [
     {
       key: 'username',
-      header: 'User',
+      header: t('activity.active.colUser'),
       renderCell: s => (
         <VStack gap={0.5}>
-          <Text weight="medium">{s.userId === currentUser.id ? `${s.username} (you)` : s.username}</Text>
+          <Text weight="medium">
+            {s.userId === currentUser.id ? `${s.username}${t('common.youSuffix')}` : s.username}
+          </Text>
           {s.joinKind && <Text color="secondary">{joinedAs(s)}</Text>}
           {s.peer && <Text color="secondary">{s.peer}</Text>}
         </VStack>
@@ -85,7 +96,7 @@ export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
     },
     {
       key: 'connectionName',
-      header: 'Connection',
+      header: t('activity.active.colConnection'),
       renderCell: s => (
         <VStack gap={0.5}>
           <Text>{s.connectionName}</Text>
@@ -95,7 +106,7 @@ export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
     },
     {
       key: 'startedAt',
-      header: 'Started',
+      header: t('activity.active.colStarted'),
       width: pixel(190),
       renderCell: s => (
         <VStack gap={0.5}>
@@ -106,36 +117,36 @@ export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
     },
     {
       key: 'bytesToBrowser',
-      header: 'Traffic',
+      header: t('activity.active.colTraffic'),
       width: pixel(150),
       renderCell: s => (
         <VStack gap={0.5}>
-          <Text>{formatSize(s.bytesToBrowser)} received</Text>
-          <Text color="secondary">{formatSize(s.bytesToGuacd)} sent</Text>
+          <Text>{t('activity.active.received', {size: formatSize(s.bytesToBrowser)})}</Text>
+          <Text color="secondary">{t('activity.active.sent', {size: formatSize(s.bytesToGuacd)})}</Text>
         </VStack>
       ),
     },
     {
       key: 'rttMs',
-      header: 'Round trip',
+      header: t('activity.active.colRoundTrip'),
       align: 'end',
       width: pixel(110),
       renderCell: s => (
         <Text color={s.rttMs === null ? 'secondary' : 'primary'}>
-          {s.rttMs === null ? '—' : `${s.rttMs} ms`}
+          {s.rttMs === null ? t('common.dash') : t('activity.active.rttMs', {ms: s.rttMs})}
         </Text>
       ),
     },
     {
       key: 'recordingIds',
-      header: 'Recording',
+      header: t('activity.active.colRecording'),
       width: pixel(130),
       renderCell: s =>
         s.recording ? (
           <VStack gap={0.5}>
             <HStack gap={2} vAlign="center">
-              <StatusDot variant="error" label="Recording" isPulsing />
-              <Text>Recording</Text>
+              <StatusDot variant="error" label={t('activity.active.recording')} isPulsing />
+              <Text>{t('activity.active.recording')}</Text>
             </HStack>
             <RecordingLinks ids={s.recordingIds} />
           </VStack>
@@ -145,21 +156,26 @@ export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
     },
     {
       key: 'actions',
-      header: 'Actions',
+      header: t('common.actions'),
       align: 'end',
       width: pixel(160),
       renderCell: s => (
         <HStack hAlign="end" gap={2} vAlign="center">
           {s.joinKind === null && s.userId !== currentUser.id && (
             <Button
-              label="Watch"
+              label={t('activity.active.watch')}
               size="sm"
               variant="secondary"
               href={href.watch(s.id)}
-              tooltip="Watch this session without controlling it. The user sees that you are watching."
+              tooltip={t('activity.active.watchTooltip')}
             />
           )}
-          <Button label="End" size="sm" variant="destructive" onClick={() => setEnding(s)} />
+          <Button
+            label={t('activity.active.end')}
+            size="sm"
+            variant="destructive"
+            onClick={() => setEnding(s)}
+          />
         </HStack>
       ),
     },
@@ -167,18 +183,18 @@ export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
 
   return (
     <PageFrame
-      title="Active sessions"
-      description="Who is connected to what right now. The list refreshes every few seconds."
+      title={t('activity.active.title')}
+      description={t('activity.active.description')}
       action={
         <Button
-          label="End all"
+          label={t('activity.active.endAll')}
           variant="destructive"
           isDisabled={others === 0}
-          tooltip={others === 0 ? 'No sessions of other users are open.' : undefined}
+          tooltip={others === 0 ? t('activity.active.noOtherSessionsTooltip') : undefined}
           onClick={() => setEnding('all')}
         />
       }>
-      <AsyncContent data={sessions} errorTitle="Could not load the active sessions">
+      <AsyncContent data={sessions} errorTitle={t('activity.active.loadError')}>
         {list => (
           <Table
             data={list}
@@ -189,8 +205,8 @@ export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
             emptyState={
               <EmptyState
                 icon={<SignalIcon width={32} height={32} />}
-                title="No active sessions"
-                description="Sessions show up here while someone is connected."
+                title={t('activity.active.emptyTitle')}
+                description={t('activity.active.emptyDescription')}
               />
             }
           />
@@ -202,17 +218,18 @@ export default function ActiveSessionsPage({currentUser}: {currentUser: User}) {
         onOpenChange={open => !open && setEnding(null)}
         title={
           ending === 'all'
-            ? 'End every session?'
+            ? t('activity.active.endAllTitle')
             : ending
-              ? `End ${ending.username}'s session on ${ending.connectionName}?`
+              ? t('activity.active.endOneTitle', {
+                  username: ending.username,
+                  connection: ending.connectionName,
+                })
               : ''
         }
         description={
-          ending === 'all'
-            ? 'Everyone else is disconnected and told that an administrator ended the session. Your own sessions stay open.'
-            : 'The user is disconnected and told that an administrator ended the session. They can connect again.'
+          ending === 'all' ? t('activity.active.endAllDescription') : t('activity.active.endOneDescription')
         }
-        actionLabel={ending === 'all' ? 'End all' : 'End session'}
+        actionLabel={ending === 'all' ? t('activity.active.endAll') : t('activity.active.endSessionAction')}
         isActionLoading={isEnding}
         onAction={confirm}
       />

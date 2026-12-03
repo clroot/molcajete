@@ -1,14 +1,19 @@
 import type {ApiToken} from '../api';
+import {translate, type TranslateFn} from '../i18n';
 
 const DAY_MS = 86_400_000;
 
 /** How long a new token stays valid; the gateway caps it (`[api_tokens] max_lifetime_days`). */
-export const LIFETIMES = [
-  {value: '7', label: '7 days'},
-  {value: '30', label: '30 days'},
-  {value: '90', label: '90 days'},
-  {value: '365', label: '1 year'},
-];
+export function getLifetimes(t: TranslateFn = translate) {
+  return [
+    {value: '7', label: t('tokens.lifetime.7d')},
+    {value: '30', label: t('tokens.lifetime.30d')},
+    {value: '90', label: t('tokens.lifetime.90d')},
+    {value: '365', label: t('tokens.lifetime.365d')},
+  ];
+}
+
+export const LIFETIMES = getLifetimes();
 
 /** When a token made at `now` for `days` days expires, in Unix milliseconds. */
 export function expiresAt(days: string, now = Date.now()): number {

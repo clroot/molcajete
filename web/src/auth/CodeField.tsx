@@ -2,6 +2,7 @@ import {useState} from 'react';
 import {VStack} from '@astryxdesign/core/Stack';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Button} from '@astryxdesign/core/Button';
+import {useT} from '../i18n';
 
 type Props = {
   value: string;
@@ -22,10 +23,11 @@ export default function CodeField({
   onChange,
   hasRecoveryCode = false,
   isRecoveryOnly = false,
-  label = 'Code',
+  label,
   hasAutoFocus = false,
   isDisabled = false,
 }: Props) {
+  const t = useT();
   const [isRecovery, setIsRecovery] = useState(isRecoveryOnly);
 
   const toggle = () => {
@@ -38,8 +40,8 @@ export default function CodeField({
       {isRecovery ? (
         <TextInput
           key="recovery"
-          label="Recovery code"
-          description="One of the codes you saved when you set up two-step sign-in."
+          label={t('auth.codeField.recoveryLabel')}
+          description={t('auth.codeField.recoveryDescription')}
           placeholder="xxxxx-xxxxx"
           value={value}
           onChange={onChange}
@@ -54,8 +56,8 @@ export default function CodeField({
       ) : (
         <TextInput
           key="app"
-          label={label}
-          description="The 6-digit code your authenticator app shows."
+          label={label ?? t('auth.codeField.defaultLabel')}
+          description={t('auth.codeField.appDescription')}
           placeholder="123456"
           value={value}
           onChange={onChange}
@@ -68,7 +70,7 @@ export default function CodeField({
       )}
       {hasRecoveryCode && !isRecoveryOnly && (
         <Button
-          label={isRecovery ? 'Use the authenticator app' : 'Use a recovery code'}
+          label={isRecovery ? t('auth.codeField.useApp') : t('auth.codeField.useRecovery')}
           variant="ghost"
           size="sm"
           onClick={toggle}

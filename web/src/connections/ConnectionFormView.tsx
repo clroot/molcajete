@@ -7,9 +7,10 @@ import {Divider} from '@astryxdesign/core/Divider';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Switch} from '@astryxdesign/core/Switch';
 import {api, errorMessage, type Connection, type Folder} from '../api';
+import {useT} from '../i18n';
 import {isTerminal} from '../session/terminal';
 import {FormActions, FormDrawerLayout} from '../shell/FormDrawer';
-import {PROTOCOLS, protocolInfo, type ParameterField} from './protocols';
+import {getProtocols, protocolInfo, type ParameterField} from './protocols';
 import {
   changeProtocol,
   clearSecret,
@@ -39,6 +40,7 @@ type Props = {
 };
 
 export default function ConnectionFormView({isNew, initial, folders, onClose, onSaved}: Props) {
+  const t = useT();
   const [form, setForm] = useState(initial);
   const [isIdEdited, setIsIdEdited] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -47,7 +49,8 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
   const update = (patch: Partial<ConnectionForm>) => setForm(f => ({...f, ...patch}));
   // A new connection's id follows its name until the id is edited by hand.
   const changeName = (name: string) => update(isNew && !isIdEdited ? {name, id: slugify(name)} : {name});
-  const protocol = protocolInfo(form.protocol);
+  const protocols = getProtocols(t);
+  const protocol = protocolInfo(form.protocol, t);
   const visualEffects = protocol.fields.filter(field => field.section === 'visual-effects');
   const storedSecret = (name: string): StoredSecret | undefined => {
     const state = secretState(form, name);
@@ -70,7 +73,7 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    const result = toConnection(form);
+    const result = toConnection(form, t);
     if (!result.ok) {
       setError(result.reason);
       return;
@@ -88,13 +91,13 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
 
   return (
     <FormDrawerLayout
-      title={isNew ? 'New connection' : 'Edit connection'}
+      title={isNew ? t('connections.drawer.newTitle') : t('connections.drawer.editTitle')}
       subtitle={isNew ? undefined : form.id}
       onClose={onClose}
       footer={
         <FormActions
           formId={FORM_ID}
-          submitLabel={isNew ? 'Create connection' : 'Save'}
+          submitLabel={isNew ? t('connections.drawer.createSubmit') : t('common.save')}
           isSaving={isSaving}
           onCancel={onClose}
         />
@@ -104,11 +107,17 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
           {error && <Banner status="error" title={error} />}
 
           <VStack gap={4}>
-            <TextInput label="Name" value={form.name} onChange={changeName} isRequired hasAutoFocus={isNew} />
+            <TextInput
+              label={t('common.name')}
+              value={form.name}
+              onChange={changeName}
+              isRequired
+              hasAutoFocus={isNew}
+            />
             {isNew && (
               <TextInput
-                label="Id"
-                description="Used in the connection's address. Letters, digits, '-', '_' and '.'."
+                label={t('connections.form.idLabel')}
+                description={t('connections.form.idDescription')}
                 value={form.id}
                 onChange={id => {
                   setIsIdEdited(true);
@@ -120,20 +129,20 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
               />
             )}
             <Selector
-              label="Protocol"
+              label={t('connections.form.protocolLabel')}
               value={form.protocol}
               onChange={value => value && setForm(f => changeProtocol(f, value, isNew))}
-              options={PROTOCOLS.map(p => ({value: p.value, label: p.label}))}
+              options={protocols.map(p => ({value: p.value, label: p.label}))}
             />
             {isNew && folders.length > 0 && (
               <Selector
-                label="Folder"
-                description="Users and groups granted the folder can open the connection."
+                label={t('connections.form.folderLabel')}
+                description={t('connections.form.folderDescription')}
                 value={form.parentId}
                 onChange={value => update({parentId: value ?? ''})}
-                options={[{value: '', label: 'Top level'}, ...folderOptions(folders)]}
+                options={[{value: '', label: t('connections.form.topLevel')}, ...folderOptions(folders)]}
                 hasSearch
-                searchPlaceholder="Search folders"
+                searchPlaceholder={t('access.searchFolders')}
               />
             )}
           </VStack>
@@ -141,7 +150,7 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
           <Divider />
 
           <VStack gap={4}>
-            <Heading level={3}>{protocol.label} settings</Heading>
+            <Heading level={3}>{t('connections.form.protocolSettings', {protocol: protocol.label})}</Heading>
             {protocol.fields.filter(field => !field.section).map(parameterInput)}
           </VStack>
 
@@ -150,7 +159,7 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
           {visualEffects.length > 0 && (
             <>
               <VStack gap={4}>
-                <Heading level={3}>Visual effects</Heading>
+                <Heading level={3}>{t('connections.form.visualEffects')}</Heading>
                 {visualEffects.map(parameterInput)}
               </VStack>
               <Divider />
@@ -158,12 +167,12 @@ export default function ConnectionFormView({isNew, initial, folders, onClose, on
           )}
 
           <VStack gap={4}>
-            <Heading level={3}>Clipboard and input</Heading>
+            <Heading level={3}>{t('connections.form.clipboardAndInput')}</Heading>
             {protocol.fields.filter(field => field.section === 'input').map(parameterInput)}
             {!isTerminal(form.protocol) && (
               <Switch
-                label="Show key bar by default"
-                description="Shows Esc, Tab, Cmd, Ctrl, Alt, Shift and the arrow keys in a bar under the remote desktop, so browser-reserved shortcuts such as Cmd+T can be sent to the remote host. Users can still toggle it for their session from the session menu."
+                label={t('connections.form.desktopKeyBarLabel')}
+                description={t('connections.form.desktopKeyBarDescription')}
                 value={form.desktopKeyBar}
                 onChange={desktopKeyBar => update({desktopKeyBar})}
               />

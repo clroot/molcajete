@@ -18,6 +18,7 @@ import {
   ClipboardDocumentIcon,
   LockClosedIcon,
 } from '@heroicons/react/24/outline';
+import {useT} from '../i18n';
 import type {HeldModifiers, Hold} from './client';
 import {KEYSYM, SYMBOLS, nextHold} from './keyBar';
 import {isOpenableLink} from './terminal';
@@ -66,9 +67,10 @@ function ModifierKey({
   hold: Hold;
   onHold: Props['onHold'];
 }) {
+  const t = useT();
   return (
     <ToggleButton
-      label={hold === 'locked' ? `${label}, locked` : label}
+      label={hold === 'locked' ? t('session.keyBar.locked', {label}) : label}
       size="lg"
       isPressed={hold !== 'off'}
       onPressedChange={() => onHold(name, nextHold(hold))}
@@ -143,15 +145,16 @@ export default function SessionKeyBar({
   onToggleKeyboard,
   link,
 }: Props) {
+  const t = useT();
   const key = (label: string, keysym: number) => (
     <Button key={label} label={label} size="lg" variant="ghost" onClick={() => onKey(keysym)} />
   );
   const arrows = (
     <>
-      <ArrowKey label="Left" icon={ArrowLeftIcon} onPress={() => onKey(KEYSYM.left)} />
-      <ArrowKey label="Down" icon={ArrowDownIcon} onPress={() => onKey(KEYSYM.down)} />
-      <ArrowKey label="Up" icon={ArrowUpIcon} onPress={() => onKey(KEYSYM.up)} />
-      <ArrowKey label="Right" icon={ArrowRightIcon} onPress={() => onKey(KEYSYM.right)} />
+      <ArrowKey label={t('session.keyBar.left')} icon={ArrowLeftIcon} onPress={() => onKey(KEYSYM.left)} />
+      <ArrowKey label={t('session.keyBar.down')} icon={ArrowDownIcon} onPress={() => onKey(KEYSYM.down)} />
+      <ArrowKey label={t('session.keyBar.up')} icon={ArrowUpIcon} onPress={() => onKey(KEYSYM.up)} />
+      <ArrowKey label={t('session.keyBar.right')} icon={ArrowRightIcon} onPress={() => onKey(KEYSYM.right)} />
     </>
   );
   return (
@@ -166,7 +169,13 @@ export default function SessionKeyBar({
             <Text type="code" maxLines={1} hasTruncateTooltip={false} xstyle={styles.linkTarget}>
               {link}
             </Text>
-            <Button label="Open" size="sm" href={link} target="_blank" rel="noopener noreferrer" />
+            <Button
+              label={t('session.keyBar.openLink')}
+              size="sm"
+              href={link}
+              target="_blank"
+              rel="noopener noreferrer"
+            />
           </HStack>
         </Card>
       )}
@@ -175,7 +184,7 @@ export default function SessionKeyBar({
           <ScrollableArea
             axis="inline"
             overscroll="contain"
-            label={mode === 'terminal' ? 'Terminal keys' : 'Desktop keys'}
+            label={mode === 'terminal' ? t('session.keyBar.terminalKeys') : t('session.keyBar.desktopKeys')}
             xstyle={styles.keys}>
             <HStack gap={1} vAlign="center">
               {mode === 'terminal' ? (
@@ -187,7 +196,7 @@ export default function SessionKeyBar({
                   <ModifierKey name="alt" label="Alt" hold={modifiers.alt} onHold={onHold} />
                   {onPaste && (
                     <IconButton
-                      label="Paste"
+                      label={t('session.keyBar.paste')}
                       size="lg"
                       variant="ghost"
                       icon={<Icon icon={ClipboardDocumentIcon} />}
@@ -220,7 +229,7 @@ export default function SessionKeyBar({
           </ScrollableArea>
           {/* Out of the strip, so that it never scrolls out of view. */}
           <ToggleButton
-            label={isKeyboardOpen ? 'Hide keyboard' : 'Show keyboard'}
+            label={isKeyboardOpen ? t('session.keyBar.hideKeyboard') : t('session.keyBar.showKeyboard')}
             size="lg"
             isIconOnly
             isPressed={isKeyboardOpen}
@@ -228,7 +237,7 @@ export default function SessionKeyBar({
             icon={<Icon icon={KeyboardIcon} />}
           />
           <IconButton
-            label="Session menu"
+            label={t('session.menu.label')}
             size="lg"
             variant="ghost"
             icon={<Icon icon={Bars3Icon} />}

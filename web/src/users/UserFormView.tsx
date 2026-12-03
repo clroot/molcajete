@@ -9,11 +9,12 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Text} from '@astryxdesign/core/Text';
 import {api, errorMessage, type Role, type UserDetail} from '../api';
-import {signInElsewhere} from './signInElsewhere';
+import {useT, type TranslateFn} from '../i18n';
+import {signInElsewhereKind, type ElsewhereKind} from './signInElsewhere';
 import {useApiData} from '../useApiData';
 import {FormActions, FormDrawerLayout} from '../shell/FormDrawer';
-import {MIN_PASSWORD_LENGTH, PASSWORD_RULE, isPasswordTooShort} from '../auth/password';
-import {ROLES, roleLabel} from '../access/roles';
+import {MIN_PASSWORD_LENGTH, isPasswordTooShort, passwordRule} from '../auth/password';
+import {getRoles, roleLabel} from '../access/roles';
 import GrantFields from '../access/GrantFields';
 import TwoStepSection from './TwoStepSection';
 import UnlockSignInSection from './UnlockSignInSection';
@@ -64,6 +65,7 @@ export default function UserFormView({
   onSaved,
   onTwoStepChange,
 }: Props) {
+  const t = useT();
   const isNew = userId === null;
   const [values, setValues] = useState(initial);
   const [password, setPassword] = useState('');
@@ -73,7 +75,7 @@ export default function UserFormView({
   const [removePassword, setRemovePassword] = useState(false);
   // With single sign-on or a directory, users may sign in through those only.
   const providers = useApiData(api.providers);
-  const elsewhere = providers.status === 'ready' ? signInElsewhere(providers.data) : null;
+  const elsewhere = providers.status === 'ready' ? signInElsewhereKind(providers.data) : null;
   const isPasswordRequired = isNew && elsewhere === null;
 
   // The highest role among the selected groups raises the user's own.
@@ -81,15 +83,16 @@ export default function UserFormView({
     .filter(g => values.groups.includes(g.id))
     .reduce<Role>((best, g) => (RANK[g.role] > RANK[best] ? g.role : best), 'user');
   const effectiveRole = RANK[groupRole] > RANK[values.role] ? groupRole : values.role;
+  const rule = passwordRule(t);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!values.username.trim()) {
-      setError('Enter a username.');
+      setError(t('users.form.missingUsername'));
       return;
     }
     if ((isPasswordRequired && !password) || isPasswordTooShort(password)) {
-      setError(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+      setError(t('users.form.passwordTooShort', {min: MIN_PASSWORD_LENGTH}));
       return;
     }
     setError('');
@@ -115,7 +118,7 @@ export default function UserFormView({
       footer={
         <FormActions
           formId={FORM_ID}
-          submitLabel={isNew ? 'Create user' : 'Save'}
+          submitLabel={isNew ? t('users.form.createSubmit') : t('common.save')}
           isSaving={isSaving}
           onCancel={onClose}
         />
@@ -125,7 +128,7 @@ export default function UserFormView({
           {error && <Banner status="error" title={error} />}
           <VStack gap={4}>
             <TextInput
-              label="Username"
+              label={t('common.username')}
               value={values.username}
               onChange={username => update({username})}
               autoComplete="off"
@@ -135,20 +138,20 @@ export default function UserFormView({
               isRequired
             />
             <TextInput
-              label={isNew ? 'Password' : 'New password'}
+              label={isNew ? t('common.password') : t('users.form.newPassword')}
               type="password"
               value={password}
               onChange={setPassword}
               autoComplete="new-password"
-              description={passwordDescription(isNew, elsewhere)}
-              status={isPasswordTooShort(password) ? {type: 'error', message: PASSWORD_RULE} : undefined}
+              description={passwordDescription(isNew, elsewhere, t)}
+              status={isPasswordTooShort(password) ? {type: 'error', message: rule} : undefined}
               isRequired={isPasswordRequired}
               isDisabled={removePassword}
             />
             {!isNew && hasPassword && elsewhere !== null && !isSelf && (
               <CheckboxInput
-                label="Remove password"
-                description={`The user signs in through ${elsewhere} instead, and is signed out now.`}
+                label={t('users.form.removePassword')}
+                description={removePasswordDescription(elsewhere, t)}
                 value={removePassword}
                 onChange={checked => {
                   setRemovePassword(checked);
@@ -162,39 +165,41 @@ export default function UserFormView({
 
           <VStack gap={4}>
             <Selector
-              label="Role"
+              label={t('common.role')}
               value={values.role}
               onChange={role => role && update({role: role as Role})}
-              options={ROLES}
+              options={getRoles(t)}
               isDisabled={isSelf}
-              disabledMessage="You cannot change your own role."
+              disabledMessage={t('users.form.cannotChangeOwnRole')}
             />
             <MultiSelector
-              label="Groups"
-              description="The user also gets each group's role and access."
+              label={t('users.form.groups')}
+              description={t('users.form.groupsDescription')}
               value={values.groups}
               onChange={groups => update({groups})}
               options={choices.groups.map(g => ({
                 value: g.id,
                 label: g.name,
-                description: roleLabel(g.role),
+                description: roleLabel(g.role, t),
               }))}
               triggerDisplay="badges"
-              placeholder="No groups"
+              placeholder={t('users.form.noGroups')}
               hasSearch
-              searchPlaceholder="Search groups"
-              emptyText="There are no groups yet."
+              searchPlaceholder={t('users.form.searchGroups')}
+              emptyText={t('users.form.noGroupsYet')}
             />
             {effectiveRole !== values.role && (
-              <Text color="secondary">Through a group, this user's role is {roleLabel(effectiveRole)}.</Text>
+              <Text color="secondary">
+                {t('users.form.effectiveRole', {role: roleLabel(effectiveRole, t)})}
+              </Text>
             )}
             <Switch
-              label="Disabled"
-              description="Blocks sign-in and ends the user's sessions."
+              label={t('users.form.disabledLabel')}
+              description={t('users.form.disabledDescription')}
               value={values.disabled}
               onChange={disabled => update({disabled})}
               isDisabled={isSelf}
-              disabledMessage="You cannot disable your own account."
+              disabledMessage={t('users.form.cannotDisableOwn')}
             />
           </VStack>
 
@@ -216,23 +221,43 @@ export default function UserFormView({
 
           {effectiveRole === 'user' ? (
             <GrantFields
-              subject="this user"
+              description={t('users.form.grantDescription')}
               grants={values}
               folders={choices.folders}
               connections={choices.connections}
               onChange={({connections, folders}) => update({connections, folders})}
             />
           ) : (
-            <Text color="secondary">Connection managers and administrators can open every connection.</Text>
+            <Text color="secondary">{t('roles.managersAndAdminsAll')}</Text>
           )}
         </VStack>
       </form>
     </FormDrawerLayout>
   );
 }
-function passwordDescription(isNew: boolean, elsewhere: string | null) {
-  if (!isNew) return 'Leave empty to keep the current password. A new one signs the user out.';
-  if (elsewhere !== null)
-    return `${PASSWORD_RULE} Leave empty for a user who signs in only through ${elsewhere}.`;
-  return PASSWORD_RULE;
+
+function passwordDescription(isNew: boolean, elsewhere: ElsewhereKind | null, t: TranslateFn) {
+  if (!isNew) return t('users.form.editPasswordDescription');
+  const rule = passwordRule(t);
+  switch (elsewhere) {
+    case 'both':
+      return t('users.form.newPasswordBoth', {rule});
+    case 'oidc':
+      return t('users.form.newPasswordOidc', {rule});
+    case 'ldap':
+      return t('users.form.newPasswordLdap', {rule});
+    case null:
+      return rule;
+  }
+}
+
+function removePasswordDescription(elsewhere: ElsewhereKind, t: TranslateFn) {
+  switch (elsewhere) {
+    case 'both':
+      return t('users.form.removePasswordBoth');
+    case 'oidc':
+      return t('users.form.removePasswordOidc');
+    case 'ldap':
+      return t('users.form.removePasswordLdap');
+  }
 }

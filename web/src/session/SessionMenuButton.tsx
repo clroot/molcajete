@@ -4,6 +4,7 @@ import {Card} from '@astryxdesign/core/Card';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Bars3Icon} from '@heroicons/react/24/outline';
+import {useT} from '../i18n';
 import {readPreference, writePreference} from './storage';
 
 /** Gap kept between the button and the window edge. */
@@ -51,6 +52,7 @@ function useWindowSize() {
 
 /** A small button over the remote screen that opens the session menu. Drag it out of the way. */
 export default function SessionMenuButton({onOpen}: {onOpen: () => void}) {
+  const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
   const pressRef = useRef<Press | null>(null);
   const [position, setPosition] = useState(() => readPreference('menuButton', DEFAULT_POSITION));
@@ -130,8 +132,8 @@ export default function SessionMenuButton({onOpen}: {onOpen: () => void}) {
       {/* The card gives the button a surface of its own: remote screens can be any colour. */}
       <Card padding={0} elevation="med">
         <IconButton
-          label="Session menu"
-          tooltip={isDragging ? undefined : 'Session menu'}
+          label={t('session.menu.label')}
+          tooltip={isDragging ? undefined : t('session.menu.label')}
           icon={<Icon icon={Bars3Icon} />}
           variant="ghost"
           size="sm"

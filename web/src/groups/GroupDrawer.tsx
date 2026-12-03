@@ -4,6 +4,7 @@ import {FormDrawer, FormDrawerLayout} from '../shell/FormDrawer';
 import AsyncContent from '../shell/AsyncContent';
 import type {DrawerState} from '../shell/drawerState';
 import {useApiData} from '../useApiData';
+import {useT} from '../i18n';
 import GroupFormView, {type GroupFormValues} from './GroupFormView';
 
 type Props = {
@@ -27,9 +28,14 @@ type Loaded = {values: GroupFormValues; choices: GroupChoices};
 
 /** Creates a group, or edits one; the form mounts once its data has loaded. */
 export default function GroupDrawer({state, onClose, onSaved}: Props) {
+  const t = useT();
   const groupId = state.mode === 'edit' ? state.id : null;
   return (
-    <FormDrawer isOpen={state.mode !== 'closed'} title="Group" width={480} onClose={onClose}>
+    <FormDrawer
+      isOpen={state.mode !== 'closed'}
+      title={t('groups.drawer.label')}
+      width={480}
+      onClose={onClose}>
       {state.mode !== 'closed' && (
         <LoadedGroupForm key={groupId ?? 'new'} groupId={groupId} onClose={onClose} onSaved={onSaved} />
       )}
@@ -45,6 +51,7 @@ type LoadedGroupFormProps = {
 };
 
 function LoadedGroupForm({groupId, onClose, onSaved}: LoadedGroupFormProps) {
+  const t = useT();
   const load = useCallback(async (): Promise<Loaded> => {
     const [group, users, connections, folders] = await Promise.all([
       groupId === null ? null : api.group(groupId),
@@ -65,12 +72,12 @@ function LoadedGroupForm({groupId, onClose, onSaved}: LoadedGroupFormProps) {
     return {values, choices: {users, connections, folders}};
   }, [groupId]);
   const data = useApiData(load);
-  const title = groupId === null ? 'New group' : 'Edit group';
+  const title = groupId === null ? t('groups.drawer.newTitle') : t('groups.drawer.editTitle');
 
   if (data.status !== 'ready') {
     return (
       <FormDrawerLayout title={title} onClose={onClose}>
-        <AsyncContent data={data} errorTitle="Could not load the group">
+        <AsyncContent data={data} errorTitle={t('groups.drawer.loadError')}>
           {() => null}
         </AsyncContent>
       </FormDrawerLayout>

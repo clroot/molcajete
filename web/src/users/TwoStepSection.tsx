@@ -6,6 +6,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
 import {api, type Passkey} from '../api';
 import {useApiData} from '../useApiData';
+import {useT, type TranslateFn} from '../i18n';
 import AsyncContent from '../shell/AsyncContent';
 import ConfirmDeleteDialog from '../shell/ConfirmDeleteDialog';
 import PasskeyDescription from '../auth/PasskeyDescription';
@@ -26,6 +27,7 @@ type Props = {
  * they lost their phone.
  */
 export default function TwoStepSection({userId, username, totpEnabled, onChange}: Props) {
+  const t = useT();
   const passkeys = useApiData(useCallback(() => api.userPasskeys(userId), [userId]));
   const [isTotpEnabled, setIsTotpEnabled] = useState(totpEnabled);
   const [isConfirming, setIsConfirming] = useState(false);
@@ -38,14 +40,18 @@ export default function TwoStepSection({userId, username, totpEnabled, onChange}
 
   return (
     <VStack gap={2}>
-      <Text weight="medium">Two-step sign-in</Text>
-      <AsyncContent data={passkeys} errorTitle="Could not load the user's passkeys">
+      <Text weight="medium">{t('users.twoStep.heading')}</Text>
+      <AsyncContent data={passkeys} errorTitle={t('users.twoStep.loadError')}>
         {list => (
           <VStack gap={3}>
             <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap">
-              <Text color="secondary">{statusText(isTotpEnabled, list.length)}</Text>
+              <Text color="secondary">{statusText(isTotpEnabled, list.length, t)}</Text>
               {isEnabled && (
-                <Button label="Reset two-step sign-in" size="sm" onClick={() => setIsConfirming(true)} />
+                <Button
+                  label={t('users.twoStep.resetButton')}
+                  size="sm"
+                  onClick={() => setIsConfirming(true)}
+                />
               )}
             </HStack>
             {list.length > 0 && (
@@ -56,7 +62,9 @@ export default function TwoStepSection({userId, username, totpEnabled, onChange}
                     itemKey={passkey.id}
                     label={passkey.name}
                     description={<PasskeyDescription passkey={passkey} />}
-                    endContent={<Button label="Remove" size="sm" onClick={() => setRemoving(passkey)} />}
+                    endContent={
+                      <Button label={t('common.remove')} size="sm" onClick={() => setRemoving(passkey)} />
+                    }
                   />
                 ))}
               </List>
@@ -67,14 +75,14 @@ export default function TwoStepSection({userId, username, totpEnabled, onChange}
 
       <ConfirmDeleteDialog
         target={isConfirming ? userId : null}
-        title={() => `Reset two-step sign-in for ${username}?`}
-        description="Their passkeys, security keys, authenticator app and recovery codes stop working. If two-step sign-in is required for them, they set it up again at their next sign-in; otherwise they sign in with their password only."
-        actionLabel="Reset"
+        title={() => t('users.twoStep.resetTitle', {username})}
+        description={t('users.twoStep.resetDescription')}
+        actionLabel={t('users.twoStep.resetAction')}
         onDelete={id => api.resetUserTotp(id)}
         onClose={wasReset => {
           setIsConfirming(false);
           if (wasReset) {
-            showToast({body: `Reset two-step sign-in for ${username}.`});
+            showToast({body: t('users.twoStep.resetToast', {username})});
             setIsTotpEnabled(false);
             passkeys.reload();
             onChange();
@@ -84,17 +92,17 @@ export default function TwoStepSection({userId, username, totpEnabled, onChange}
 
       <ConfirmDeleteDialog
         target={removing}
-        title={p => `Remove ${p.name}?`}
+        title={p => t('users.twoStep.removeTitle', {name: p.name})}
         description={
           isLast
-            ? `${username} can no longer sign in with it. It is their last passkey, so two-step sign-in turns off for them.`
-            : `${username} can no longer sign in with it.`
+            ? t('users.twoStep.removeLastDescription', {username})
+            : t('users.twoStep.removeDescription', {username})
         }
-        actionLabel="Remove"
+        actionLabel={t('common.remove')}
         onDelete={p => api.removeUserPasskey(userId, p.id)}
         onClose={wasRemoved => {
           if (wasRemoved && removing) {
-            showToast({body: `Removed ${removing.name} from ${username}.`});
+            showToast({body: t('users.twoStep.removedToast', {name: removing.name, username})});
             passkeys.reload();
             onChange();
           }
@@ -105,10 +113,9 @@ export default function TwoStepSection({userId, username, totpEnabled, onChange}
   );
 }
 
-function statusText(totpEnabled: boolean, passkeyCount: number): string {
-  if (totpEnabled && passkeyCount > 0)
-    return 'On: they use a passkey or a code from an authenticator app after their password.';
-  if (passkeyCount > 0) return 'On: they use a passkey after their password.';
-  if (totpEnabled) return 'On: they enter a code from an authenticator app after their password.';
-  return 'Off: they sign in with their password only.';
+function statusText(totpEnabled: boolean, passkeyCount: number, t: TranslateFn): string {
+  if (totpEnabled && passkeyCount > 0) return t('users.twoStep.statusBoth');
+  if (passkeyCount > 0) return t('users.twoStep.statusPasskeys');
+  if (totpEnabled) return t('users.twoStep.statusApp');
+  return t('users.twoStep.statusOff');
 }

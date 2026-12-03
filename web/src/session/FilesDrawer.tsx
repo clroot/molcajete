@@ -14,6 +14,7 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {ArrowDownTrayIcon, ArrowPathIcon, DocumentIcon, FolderIcon} from '@heroicons/react/24/outline';
+import {useT} from '../i18n';
 import type {FileEntry, Filesystem, MolcajeteSession, Transfer} from './client';
 import {
   MEMORY_DOWNLOAD_WARNING,
@@ -38,8 +39,9 @@ type Props = {
 
 /** Browses the session's filesystems, uploads into the folder shown and downloads files. */
 export default function FilesDrawer({isOpen, onOpenChange, filesystems, transfers, client}: Props) {
+  const t = useT();
   return (
-    <Drawer isOpen={isOpen} onOpenChange={onOpenChange} label="Files" width={440}>
+    <Drawer isOpen={isOpen} onOpenChange={onOpenChange} label={t('session.files.title')} width={440}>
       {/* Mounted while open, so that a folder is listed when the panel opens. */}
       {isOpen && (
         <FilesPanel
@@ -54,6 +56,7 @@ export default function FilesDrawer({isOpen, onOpenChange, filesystems, transfer
 }
 
 function FilesPanel({onOpenChange, filesystems, transfers, client}: Omit<Props, 'isOpen'>) {
+  const t = useT();
   const [object, setObject] = useState<number | null>(null);
   const filesystem = filesystems.find(f => f.object === object) ?? filesystems[0] ?? null;
   const [path, setPath] = useState('/');
@@ -69,7 +72,7 @@ function FilesPanel({onOpenChange, filesystems, transfers, client}: Omit<Props, 
 
   // Show what finished uploading into this folder.
   const uploadedHere = transfers.filter(
-    t => t.direction === 'upload' && t.state === 'done' && parentPath(t.path) === path,
+    item => item.direction === 'upload' && item.state === 'done' && parentPath(item.path) === path,
   ).length;
   useEffect(() => {
     if (uploadedHere > 0) load();
@@ -96,12 +99,12 @@ function FilesPanel({onOpenChange, filesystems, transfers, client}: Omit<Props, 
       <Layout
         header={
           <DrawerHeader
-            title="Files"
+            title={t('session.files.title')}
             endContent={
               filesystem && (
                 <IconButton
-                  label="Refresh"
-                  tooltip="Refresh"
+                  label={t('session.files.refresh')}
+                  tooltip={t('session.files.refresh')}
                   variant="ghost"
                   icon={<ArrowPathIcon width={16} height={16} />}
                   onClick={load}
@@ -115,14 +118,14 @@ function FilesPanel({onOpenChange, filesystems, transfers, client}: Omit<Props, 
           <LayoutContent>
             {!filesystem ? (
               <EmptyState
-                title="No files"
-                description="This connection does not share files. An administrator can turn on SFTP or a drive for it."
+                title={t('session.files.noFilesTitle')}
+                description={t('session.files.noFilesDescription')}
               />
             ) : (
               <VStack gap={5}>
                 {filesystems.length > 1 && (
                   <Selector
-                    label="Location"
+                    label={t('session.files.location')}
                     value={String(filesystem.object)}
                     onChange={value => {
                       setObject(Number(value));
@@ -131,7 +134,7 @@ function FilesPanel({onOpenChange, filesystems, transfers, client}: Omit<Props, 
                     options={filesystems.map(f => ({value: String(f.object), label: f.name}))}
                   />
                 )}
-                <Breadcrumbs label="Folder">
+                <Breadcrumbs label={t('session.files.folderBreadcrumbs')}>
                   <BreadcrumbItem onClick={() => setPath('/')} isCurrent={path === '/'}>
                     {filesystem.name}
                   </BreadcrumbItem>
@@ -146,9 +149,9 @@ function FilesPanel({onOpenChange, filesystems, transfers, client}: Omit<Props, 
                 </Breadcrumbs>
                 {filesystem.canUpload && (
                   <FileInput
-                    label="Upload to this folder"
+                    label={t('session.files.uploadPlaceholder')}
                     isLabelHidden
-                    placeholder="Upload to this folder"
+                    placeholder={t('session.files.uploadPlaceholder')}
                     isMultiple
                     value={null}
                     onChange={upload}
@@ -162,7 +165,7 @@ function FilesPanel({onOpenChange, filesystems, transfers, client}: Omit<Props, 
                 />
                 {transfers.length > 0 && (
                   <VStack gap={2}>
-                    <Heading level={3}>Transfers</Heading>
+                    <Heading level={3}>{t('session.files.transfersHeading')}</Heading>
                     <TransferList transfers={transfers} onCancel={id => client()?.cancel_transfer(id)} />
                   </VStack>
                 )}
@@ -174,11 +177,11 @@ function FilesPanel({onOpenChange, filesystems, transfers, client}: Omit<Props, 
       <AlertDialog
         isOpen={largeDownload !== null}
         onOpenChange={open => !open && setLargeDownload(null)}
-        title="Download through memory?"
-        description={`This browser cannot write a download straight to disk, so the whole file (${formatBytes(
-          largeDownload?.size ?? 0,
-        )}) is kept in memory until it is saved. A file this large may slow down or crash the tab. Chrome and Edge write it to disk as it arrives.`}
-        actionLabel="Download anyway"
+        title={t('session.files.largeDownloadTitle')}
+        description={t('session.files.largeDownloadDescription', {
+          size: formatBytes(largeDownload?.size ?? 0),
+        })}
+        actionLabel={t('session.files.largeDownloadAction')}
         actionVariant="primary"
         onAction={() => {
           if (largeDownload) startDownload(largeDownload);
@@ -197,18 +200,19 @@ type FolderProps = {
 };
 
 function FolderContents({listing, canDownload, onOpen, onDownload}: FolderProps) {
+  const t = useT();
   if (listing.status === 'loading') {
     return (
       <HStack hAlign="center" paddingBlock={4}>
-        <Spinner aria-label="Loading the folder" />
+        <Spinner aria-label={t('session.files.loadingFolder')} />
       </HStack>
     );
   }
   if (listing.status === 'error') {
-    return <Banner status="error" title="The folder could not be opened" description={listing.message} />;
+    return <Banner status="error" title={t('session.files.folderLoadError')} description={listing.message} />;
   }
   if (listing.data.length === 0) {
-    return <EmptyState title="This folder is empty" />;
+    return <EmptyState title={t('session.files.emptyFolder')} />;
   }
   return (
     <List density="compact" hasDividers edge="flush">
@@ -231,8 +235,8 @@ function FolderContents({listing, canDownload, onOpen, onDownload}: FolderProps)
             endContent={
               canDownload && (
                 <IconButton
-                  label={`Download ${entry.name}`}
-                  tooltip="Download"
+                  label={t('session.files.downloadFile', {name: entry.name})}
+                  tooltip={t('common.download')}
                   variant="ghost"
                   size="sm"
                   icon={<ArrowDownTrayIcon width={16} height={16} />}

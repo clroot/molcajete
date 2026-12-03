@@ -18,7 +18,9 @@ import {
   type MfaMethods,
   type TotpSetup,
 } from '../api';
-import {takeLoginError} from './loginError';
+import {useT, type TranslateFn} from '../i18n';
+import LanguageSelector from '../i18n/LanguageSelector';
+import {loginErrorMessage, takeLoginErrorCode} from './loginError';
 import {isMfaStep} from './mfa';
 import {askForPasskey, canUsePasskeys, hasPasskeySetup, hasPasskeyStep} from './passkey';
 import {EnrollStep, PasskeyEnrollStep, RecoveryCodesStep, VerifyStep} from './LoginSteps';
@@ -41,7 +43,7 @@ const PASSWORD_ONLY: AuthProviders = {passwordLogin: true, oidc: null, ldap: fal
 
 // An error from single sign-on arrives in the address of a fresh page load;
 // it is shown the first time the login page appears only.
-let errorAtStartup = takeLoginError();
+let errorCodeAtStartup = takeLoginErrorCode();
 
 /**
  * Where a password sign-in is: the password, then a passkey or a code when
@@ -56,53 +58,59 @@ type Step =
 
 const PASSWORD: Step = {name: 'password'};
 
-function heading(step: Step): {title: string; subtitle: string} {
+function heading(step: Step, t: TranslateFn): {title: string; subtitle: string} {
   switch (step.name) {
     case 'password':
-      return {title: 'Sign in', subtitle: 'Remote desktops in your browser'};
+      return {title: t('auth.login.title'), subtitle: t('auth.login.subtitle')};
     case 'verify':
-      return {title: 'Two-step sign-in', subtitle: verifySubtitle(step.methods)};
+      return {title: t('auth.login.twoStepTitle'), subtitle: verifySubtitle(step.methods, t)};
     case 'enrollPasskey':
       return {
-        title: 'Set up two-step sign-in',
-        subtitle:
-          'Your account needs a passkey, a security key or an authenticator app each time you sign in.',
+        title: t('auth.login.enrollTitle'),
+        subtitle: t('auth.login.enrollPasskeySubtitle'),
       };
     case 'enroll':
       return {
-        title: 'Set up two-step sign-in',
-        subtitle: 'Your account needs a code from an authenticator app each time you sign in.',
+        title: t('auth.login.enrollTitle'),
+        subtitle: t('auth.login.enrollTotpSubtitle'),
       };
     case 'recoveryCodes':
-      return {title: 'Two-step sign-in is on', subtitle: 'One more thing before you continue.'};
+      return {title: t('auth.login.recoveryTitle'), subtitle: t('auth.login.recoverySubtitle')};
   }
 }
 
-function verifySubtitle(methods: MfaMethods): string {
-  if (hasPasskeyStep(methods)) return 'Use your passkey or security key to finish signing in.';
-  if (methods.totp) return 'Enter the code from your authenticator app.';
-  return 'Your passkey does not work here. Enter one of your recovery codes, or sign in at the address where you added your passkey.';
+function verifySubtitle(methods: MfaMethods, t: TranslateFn): string {
+  if (hasPasskeyStep(methods)) return t('auth.login.verifyPasskey');
+  if (methods.totp) return t('auth.login.verifyTotp');
+  return t('auth.login.verifyRecovery');
 }
 
 export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}) {
+  const t = useT();
   const [providers, setProviders] = useState<AuthProviders | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isPasskeyLoading, setIsPasskeyLoading] = useState(false);
-  const [error, setError] = useState(errorAtStartup);
+  const [startupErrorCode, setStartupErrorCode] = useState<string | null>(errorCodeAtStartup);
+  const [error, setError] = useState('');
   const [step, setStep] = useState<Step>(PASSWORD);
 
   useEffect(() => {
-    errorAtStartup = '';
+    errorCodeAtStartup = null;
     api.providers().then(setProviders, () => setProviders(PASSWORD_ONLY));
   }, []);
 
+  const clearErrors = () => {
+    setStartupErrorCode(null);
+    setError('');
+  };
+
   const handleSignIn = async (event?: FormEvent) => {
     event?.preventDefault();
-    setError('');
+    clearErrors();
     if (!username || !password) {
-      setError('Enter your username and password.');
+      setError(t('auth.login.missingCredentials'));
       return;
     }
     setIsLoading(true);
@@ -127,7 +135,7 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
   };
 
   const signInWithPasskey = async () => {
-    setError('');
+    clearErrors();
     setIsPasskeyLoading(true);
     try {
       const user = await askForPasskey(api.passkeyStart, api.passkeyFinish);
@@ -149,10 +157,12 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
   const restart = (message = '') => {
     setStep(PASSWORD);
     setPassword('');
+    setStartupErrorCode(null);
     setError(message);
   };
 
-  const {title, subtitle} = heading(step);
+  const {title, subtitle} = heading(step, t);
+  const shownError = startupErrorCode ? loginErrorMessage(startupErrorCode, t) : error;
   const hasPasskeySignIn =
     providers !== null && providers.passwordLogin && providers.passkeys && canUsePasskeys();
 
@@ -162,7 +172,7 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
         <VStack gap={2} hAlign="center">
           <Logo size={48} />
           <Text type="body" weight="bold" size="lg">
-            molcajete
+            {t('app.name')}
           </Text>
         </VStack>
 
@@ -195,7 +205,7 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
               />
             ) : (
               <>
-                {error && <Banner status="error" title={error} container="card" />}
+                {shownError && <Banner status="error" title={shownError} container="card" />}
                 {providers === null ? (
                   <Center axis="both" padding={4}>
                     <Spinner size="lg" />
@@ -204,18 +214,18 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
                   <>
                     {providers.oidc && (
                       <Button
-                        label={`Sign in with ${providers.oidc.displayName}`}
+                        label={t('auth.login.signInWithProvider', {provider: providers.oidc.displayName})}
                         href={OIDC_LOGIN_URL}
                         variant={providers.passwordLogin ? 'secondary' : 'primary'}
                         size="lg"
                       />
                     )}
-                    {providers.oidc && providers.passwordLogin && <Divider label="or" />}
+                    {providers.oidc && providers.passwordLogin && <Divider label={t('common.or')} />}
                     {providers.passwordLogin && (
                       <form onSubmit={handleSignIn} noValidate>
                         <VStack gap={4} hAlign="stretch">
                           <TextInput
-                            label="Username"
+                            label={t('common.username')}
                             value={username}
                             onChange={setUsername}
                             autoComplete="username"
@@ -226,7 +236,7 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
                           />
 
                           <TextInput
-                            label="Password"
+                            label={t('common.password')}
                             value={password}
                             onChange={setPassword}
                             type="password"
@@ -235,7 +245,7 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
                           />
 
                           <Button
-                            label="Sign in"
+                            label={t('auth.login.title')}
                             type="submit"
                             variant="primary"
                             size="lg"
@@ -247,9 +257,9 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
                     )}
                     {hasPasskeySignIn && (
                       <>
-                        <Divider label="or" />
+                        <Divider label={t('common.or')} />
                         <Button
-                          label="Sign in with a passkey"
+                          label={t('auth.login.signInWithPasskey')}
                           variant="secondary"
                           size="lg"
                           isLoading={isPasskeyLoading}
@@ -264,6 +274,8 @@ export default function LoginPage({onSignedIn}: {onSignedIn: (user: Me) => void}
             )}
           </VStack>
         </Card>
+
+        <LanguageSelector />
       </VStack>
     </Center>
   );

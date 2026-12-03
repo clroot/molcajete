@@ -6,7 +6,8 @@ import {Button} from '@astryxdesign/core/Button';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Divider} from '@astryxdesign/core/Divider';
 import {api, errorMessage, type Me, type MfaMethods, type TotpSetup} from '../api';
-import {DEFAULT_PASSKEY_NAME, isPasskeyNameTooLong, isSignInExpired} from './mfa';
+import {useT} from '../i18n';
+import {defaultPasskeyName, isPasskeyNameTooLong, isSignInExpired} from './mfa';
 import {askForPasskey, createPasskey, hasPasskeyStep} from './passkey';
 import CodeField from './CodeField';
 import PasskeyNameField from './PasskeyNameField';
@@ -25,6 +26,7 @@ type VerifyProps = RestartProps & {
 
 /** Asks for a passkey, a code from the authenticator app, or a recovery code. */
 export function VerifyStep({methods, onSignedIn, onRestart}: VerifyProps) {
+  const t = useT();
   const hasPasskey = hasPasskeyStep(methods);
   const [isCodeShown, setIsCodeShown] = useState(!hasPasskey);
   const [code, setCode] = useState('');
@@ -60,7 +62,7 @@ export function VerifyStep({methods, onSignedIn, onRestart}: VerifyProps) {
     event.preventDefault();
     setError('');
     if (!code.trim()) {
-      setError('Enter the code.');
+      setError(t('auth.steps.enterCode'));
       return;
     }
     setIsLoading(true);
@@ -81,19 +83,24 @@ export function VerifyStep({methods, onSignedIn, onRestart}: VerifyProps) {
       <VStack gap={4} hAlign="stretch">
         {error && <Banner status="error" title={error} container="card" />}
         <Button
-          label="Use your passkey"
+          label={t('auth.steps.usePasskey')}
           variant="primary"
           size="lg"
           isLoading={isLoading}
           onClick={signInWithPasskey}
         />
         <Button
-          label={methods.totp ? 'Use a code instead' : 'Use a recovery code instead'}
+          label={methods.totp ? t('auth.steps.useCodeInstead') : t('auth.steps.useRecoveryInstead')}
           variant="ghost"
           onClick={() => showCode(true)}
           isDisabled={isLoading}
         />
-        <Button label="Back to sign in" variant="ghost" onClick={() => onRestart()} isDisabled={isLoading} />
+        <Button
+          label={t('auth.steps.backToSignIn')}
+          variant="ghost"
+          onClick={() => onRestart()}
+          isDisabled={isLoading}
+        />
       </VStack>
     );
   }
@@ -110,16 +117,27 @@ export function VerifyStep({methods, onSignedIn, onRestart}: VerifyProps) {
           hasAutoFocus
           isDisabled={isLoading}
         />
-        <Button label="Continue" type="submit" variant="primary" size="lg" isLoading={isLoading} />
+        <Button
+          label={t('common.continue')}
+          type="submit"
+          variant="primary"
+          size="lg"
+          isLoading={isLoading}
+        />
         {hasPasskey && (
           <Button
-            label="Use your passkey instead"
+            label={t('auth.steps.usePasskeyInstead')}
             variant="ghost"
             onClick={() => showCode(false)}
             isDisabled={isLoading}
           />
         )}
-        <Button label="Back to sign in" variant="ghost" onClick={() => onRestart()} isDisabled={isLoading} />
+        <Button
+          label={t('auth.steps.backToSignIn')}
+          variant="ghost"
+          onClick={() => onRestart()}
+          isDisabled={isLoading}
+        />
       </VStack>
     </form>
   );
@@ -133,7 +151,8 @@ type PasskeyEnrollProps = RestartProps & {
 
 /** Adds a passkey or security key, which the account must use, before signing in. */
 export function PasskeyEnrollStep({onEnrolled, onUseApp, onRestart}: PasskeyEnrollProps) {
-  const [name, setName] = useState(DEFAULT_PASSKEY_NAME);
+  const t = useT();
+  const [name, setName] = useState(() => defaultPasskeyName(t));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState<'passkey' | 'app' | null>(null);
 
@@ -171,16 +190,16 @@ export function PasskeyEnrollStep({onEnrolled, onUseApp, onRestart}: PasskeyEnro
         {error && <Banner status="error" title={error} container="card" />}
         <PasskeyNameField value={name} onChange={setName} isDisabled={busy !== null} size="lg" />
         <Button
-          label="Add a passkey and sign in"
+          label={t('auth.steps.addPasskeyAndSignIn')}
           type="submit"
           variant="primary"
           size="lg"
           isLoading={busy === 'passkey'}
           isDisabled={busy === 'app'}
         />
-        <Divider label="or" />
+        <Divider label={t('common.or')} />
         <Button
-          label="Use an authenticator app"
+          label={t('auth.steps.useAuthenticatorApp')}
           variant="secondary"
           size="lg"
           isLoading={busy === 'app'}
@@ -188,7 +207,7 @@ export function PasskeyEnrollStep({onEnrolled, onUseApp, onRestart}: PasskeyEnro
           onClick={() => void run('app', onUseApp)}
         />
         <Button
-          label="Back to sign in"
+          label={t('auth.steps.backToSignIn')}
           variant="ghost"
           onClick={() => onRestart()}
           isDisabled={busy !== null}
@@ -205,6 +224,7 @@ type EnrollProps = RestartProps & {
 
 /** Sets up two-step sign-in, which the account must use, before signing in. */
 export function EnrollStep({setup, onEnrolled, onRestart}: EnrollProps) {
+  const t = useT();
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -213,7 +233,7 @@ export function EnrollStep({setup, onEnrolled, onRestart}: EnrollProps) {
     event.preventDefault();
     setError('');
     if (!code.trim()) {
-      setError('Enter the code from your authenticator app.');
+      setError(t('auth.steps.enterAppCode'));
       return;
     }
     setIsLoading(true);
@@ -235,8 +255,14 @@ export function EnrollStep({setup, onEnrolled, onRestart}: EnrollProps) {
       <VStack gap={4} hAlign="stretch">
         {error && <Banner status="error" title={error} container="card" />}
         <TotpSetupFields setup={setup} code={code} onCodeChange={setCode} />
-        <Button label="Turn on and sign in" type="submit" variant="primary" size="lg" isLoading={isLoading} />
-        <Button label="Back to sign in" variant="ghost" onClick={() => onRestart()} />
+        <Button
+          label={t('auth.steps.turnOnAndSignIn')}
+          type="submit"
+          variant="primary"
+          size="lg"
+          isLoading={isLoading}
+        />
+        <Button label={t('auth.steps.backToSignIn')} variant="ghost" onClick={() => onRestart()} />
       </VStack>
     </form>
   );
@@ -250,10 +276,11 @@ type CodesProps = {
 
 /** The first recovery codes, before going on into the app. */
 export function RecoveryCodesStep({codes, username, onContinue}: CodesProps) {
+  const t = useT();
   return (
     <VStack gap={4} hAlign="stretch">
       <RecoveryCodesView codes={codes} account={username} />
-      <Button label="I saved them, continue" variant="primary" size="lg" onClick={onContinue} />
+      <Button label={t('auth.steps.savedContinue')} variant="primary" size="lg" onClick={onContinue} />
     </VStack>
   );
 }

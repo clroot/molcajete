@@ -1,5 +1,6 @@
 import {useCallback} from 'react';
 import {api, type Connection, type Folder} from '../api';
+import {useT} from '../i18n';
 import {FormDrawer, FormDrawerLayout} from '../shell/FormDrawer';
 import AsyncContent from '../shell/AsyncContent';
 import type {DrawerState} from '../shell/drawerState';
@@ -18,8 +19,13 @@ type Props = {
 
 /** Creates a connection, or edits one once it has loaded. */
 export default function ConnectionDrawer({state, folders, newConnectionFolder, onClose, onSaved}: Props) {
+  const t = useT();
   return (
-    <FormDrawer isOpen={state.mode !== 'closed'} title="Connection" width={480} onClose={onClose}>
+    <FormDrawer
+      isOpen={state.mode !== 'closed'}
+      title={t('connections.drawer.label')}
+      width={480}
+      onClose={onClose}>
       {state.mode === 'create' && (
         <ConnectionFormView
           isNew
@@ -44,6 +50,7 @@ type EditProps = {
 };
 
 function EditConnection({id, folders, onClose, onSaved}: EditProps) {
+  const t = useT();
   const fetchConnection = useCallback(() => api.connection(id), [id]);
   const connection = useApiData(fetchConnection);
 
@@ -51,8 +58,8 @@ function EditConnection({id, folders, onClose, onSaved}: EditProps) {
   // can be replaced by a late response.
   if (connection.status !== 'ready') {
     return (
-      <FormDrawerLayout title="Edit connection" subtitle={id} onClose={onClose}>
-        <AsyncContent data={connection} errorTitle="Could not load the connection">
+      <FormDrawerLayout title={t('connections.drawer.editTitle')} subtitle={id} onClose={onClose}>
+        <AsyncContent data={connection} errorTitle={t('connections.drawer.loadError')}>
           {() => null}
         </AsyncContent>
       </FormDrawerLayout>

@@ -12,6 +12,7 @@ import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {ArrowDownTrayIcon, ClockIcon} from '@heroicons/react/24/outline';
 import {useApiData} from '../useApiData';
 import {useSettled} from '../useSettled';
+import {useT} from '../i18n';
 import PageFrame from '../shell/PageFrame';
 import AsyncContent from '../shell/AsyncContent';
 import {protocolLabel} from '../connections/protocols';
@@ -25,6 +26,7 @@ const PAGE_SIZE = 50;
 
 /** Closed sessions, most recent first, for administrators. */
 export default function HistoryPage() {
+  const t = useT();
   const [user, setUser] = useState('');
   const [connection, setConnection] = useState('');
   const [dates, setDates] = useState<DateRange | null>(null);
@@ -54,13 +56,13 @@ export default function HistoryPage() {
   const columns: TableColumn<HistoryEntry>[] = [
     {
       key: 'startedAt',
-      header: 'Started',
+      header: t('activity.active.colStarted'),
       width: pixel(190),
       renderCell: e => <Timestamp value={e.startedAt} format="date_time" color="primary" type="body" />,
     },
     {
       key: 'username',
-      header: 'User',
+      header: t('activity.active.colUser'),
       renderCell: e => (
         <VStack gap={0.5}>
           <Text weight="medium">{e.username}</Text>
@@ -70,7 +72,7 @@ export default function HistoryPage() {
     },
     {
       key: 'connectionName',
-      header: 'Connection',
+      header: t('activity.active.colConnection'),
       renderCell: e => (
         <VStack gap={0.5}>
           <Text>{e.connectionName}</Text>
@@ -80,41 +82,41 @@ export default function HistoryPage() {
     },
     {
       key: 'endedAt',
-      header: 'Duration',
+      header: t('activity.history.colDuration'),
       align: 'end',
       width: pixel(100),
       renderCell: e => <Text>{formatClock(e.endedAt - e.startedAt)}</Text>,
     },
     {
       key: 'endStatus',
-      header: 'Ended',
+      header: t('activity.history.colEnded'),
       renderCell: e => {
-        const {label, variant} = outcome(e);
+        const {label, variant} = outcome(e, t);
         return (
           <VStack gap={0.5}>
             <HStack gap={2} vAlign="center">
               <StatusDot variant={variant} label={label} />
               <Text>{label}</Text>
             </HStack>
-            {e.endedBy && <Text color="secondary">by {e.endedBy}</Text>}
+            {e.endedBy && <Text color="secondary">{t('activity.history.endedBy', {name: e.endedBy})}</Text>}
           </VStack>
         );
       },
     },
     {
       key: 'bytesToBrowser',
-      header: 'Traffic',
+      header: t('activity.active.colTraffic'),
       width: pixel(150),
       renderCell: e => (
         <VStack gap={0.5}>
-          <Text>{formatSize(e.bytesToBrowser)} received</Text>
-          <Text color="secondary">{formatSize(e.bytesToGuacd)} sent</Text>
+          <Text>{t('activity.active.received', {size: formatSize(e.bytesToBrowser)})}</Text>
+          <Text color="secondary">{t('activity.active.sent', {size: formatSize(e.bytesToGuacd)})}</Text>
         </VStack>
       ),
     },
     {
       key: 'recordingIds',
-      header: 'Recording',
+      header: t('activity.active.colRecording'),
       width: pixel(110),
       renderCell: e => <RecordingLinks ids={e.recordingIds} />,
     },
@@ -122,11 +124,11 @@ export default function HistoryPage() {
 
   return (
     <PageFrame
-      title="Connection history"
-      description="Sessions that have closed: who connected to what, for how long, and how it ended."
+      title={t('activity.history.title')}
+      description={t('activity.history.description')}
       action={
         <Button
-          label="Export CSV"
+          label={t('activity.history.exportCsv')}
           icon={<ArrowDownTrayIcon width={16} height={16} />}
           onClick={() => location.assign(historyCsvUrl(filter))}
         />
@@ -134,25 +136,30 @@ export default function HistoryPage() {
       <VStack gap={4}>
         <HStack gap={3} wrap="wrap" vAlign="end">
           <TextInput
-            label="User"
-            placeholder="Username"
+            label={t('activity.history.filterUserLabel')}
+            placeholder={t('common.username')}
             value={user}
             onChange={setUser}
             hasClear
             width={200}
           />
           <TextInput
-            label="Connection"
-            placeholder="Name or id"
+            label={t('activity.history.filterConnectionLabel')}
+            placeholder={t('activity.history.filterConnectionPlaceholder')}
             value={connection}
             onChange={setConnection}
             hasClear
             width={200}
           />
-          <DateRangeInput label="Started" value={dates} onChange={setDates} placeholder="Any time" />
+          <DateRangeInput
+            label={t('activity.history.filterStartedLabel')}
+            value={dates}
+            onChange={setDates}
+            placeholder={t('activity.history.anyTime')}
+          />
         </HStack>
 
-        <AsyncContent data={entries} errorTitle="Could not load the connection history">
+        <AsyncContent data={entries} errorTitle={t('activity.history.loadError')}>
           {result => (
             <VStack gap={3}>
               <Table
@@ -164,8 +171,8 @@ export default function HistoryPage() {
                 emptyState={
                   <EmptyState
                     icon={<ClockIcon width={32} height={32} />}
-                    title="No sessions"
-                    description="Nothing matches these filters."
+                    title={t('activity.history.emptyTitle')}
+                    description={t('activity.history.emptyDescription')}
                   />
                 }
               />
@@ -177,7 +184,7 @@ export default function HistoryPage() {
                     hasMore={result.hasMore}
                     pageSize={PAGE_SIZE}
                     variant="compact"
-                    label="Connection history pages"
+                    label={t('activity.history.paginationLabel')}
                   />
                 </HStack>
               )}

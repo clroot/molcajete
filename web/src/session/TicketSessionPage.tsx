@@ -2,11 +2,13 @@
 // signing in: the ticket says which connection, and the tunnel uses it up.
 import {useCallback} from 'react';
 import {api} from '../api';
+import {useT} from '../i18n';
 import {useApiData} from '../useApiData';
 import SessionPage from './SessionPage';
 import StatusOverlay from './StatusOverlay';
 
 export default function TicketSessionPage({ticket}: {ticket: string}) {
+  const t = useT();
   const info = useApiData(useCallback(() => api.ticket(ticket), [ticket]));
 
   switch (info.status) {
@@ -17,7 +19,7 @@ export default function TicketSessionPage({ticket}: {ticket: string}) {
         <StatusOverlay
           status={{
             kind: 'failed',
-            title: 'This link cannot be opened',
+            title: t('session.ticket.cannotOpenTitle'),
             detail: info.message,
           }}
           connectionName=""

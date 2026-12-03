@@ -12,9 +12,10 @@ import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
 import {api, errorMessage, type Passkey, type TotpSetup, type TotpStatus} from '../api';
 import {useApiData} from '../useApiData';
+import {useT, type TranslateFn} from '../i18n';
 import AsyncContent from '../shell/AsyncContent';
 import {
-  DEFAULT_PASSKEY_NAME,
+  defaultPasskeyName,
   hasFewRecoveryCodes,
   isLastPasskey,
   isPasskeyNameTooLong,
@@ -54,6 +55,7 @@ export default function TwoStepDialog({isOpen, onOpenChange, username}: Props) {
 }
 
 function TwoStepContent({username, onClose}: {username: string; onClose: () => void}) {
+  const t = useT();
   const [view, setView] = useState<View>(STATUS);
   const showToast = useToast();
   const back = () => setView(STATUS);
@@ -78,25 +80,23 @@ function TwoStepContent({username, onClose}: {username: string; onClose: () => v
           setup={view.setup}
           onCancel={back}
           onClose={onClose}
-          onDone={codes => showCodes(codes, 'The authenticator app is on.')}
+          onDone={codes => showCodes(codes, t('auth.twoStep.appOnToast'))}
         />
       );
     case 'disable':
       return (
         <CodeView
           description={
-            view.hasPasskeys
-              ? 'Enter a code to turn off the authenticator app. After your password, you then use your passkey.'
-              : 'Enter a code to turn off two-step sign-in. You will sign in with your password only.'
+            view.hasPasskeys ? t('auth.twoStep.disableWithPasskeys') : t('auth.twoStep.disableAll')
           }
-          submitLabel="Turn off"
+          submitLabel={t('auth.twoStep.turnOff')}
           isDestructive
           onCancel={back}
           onClose={onClose}
           onSubmit={async code => {
             await api.totpDisable(code);
             showToast({
-              body: view.hasPasskeys ? 'The authenticator app is off.' : 'Two-step sign-in is off.',
+              body: view.hasPasskeys ? t('auth.twoStep.appOffToast') : t('auth.twoStep.twoStepOffToast'),
             });
             back();
           }}
@@ -106,12 +106,10 @@ function TwoStepContent({username, onClose}: {username: string; onClose: () => v
       return (
         <CodeView
           description={
-            view.hasApp
-              ? 'Enter a code to make new recovery codes. The ones you have now stop working.'
-              : 'Enter one of your recovery codes to make new ones. The ones you have now stop working.'
+            view.hasApp ? t('auth.twoStep.newCodesWithApp') : t('auth.twoStep.newCodesRecoveryOnly')
           }
           isRecoveryOnly={!view.hasApp}
-          submitLabel="Make new codes"
+          submitLabel={t('auth.twoStep.makeNewCodes')}
           onCancel={back}
           onClose={onClose}
           onSubmit={async code => {
@@ -124,7 +122,7 @@ function TwoStepContent({username, onClose}: {username: string; onClose: () => v
       return (
         <Frame
           content={<RecoveryCodesView codes={view.codes} account={username} />}
-          footer={<Button label="I saved them" variant="primary" onClick={back} />}
+          footer={<Button label={t('auth.twoStep.savedCodes')} variant="primary" onClick={back} />}
         />
       );
     case 'addPasskey':
@@ -132,20 +130,20 @@ function TwoStepContent({username, onClose}: {username: string; onClose: () => v
         <AddPasskeyView
           onCancel={back}
           onClose={onClose}
-          onDone={codes => showCodes(codes, 'Added the passkey.')}
+          onDone={codes => showCodes(codes, t('auth.twoStep.addedPasskeyToast'))}
         />
       );
     case 'removePasskey': {
       const remove = async (code?: string) => {
         await api.removePasskey(view.passkey.id, code);
-        showToast({body: `Removed ${view.passkey.name}.`});
+        showToast({body: t('auth.twoStep.removedPasskeyToast', {name: view.passkey.name})});
         back();
       };
       return view.isLast ? (
         <CodeView
-          description={`Enter one of your recovery codes to remove ${view.passkey.name}. It is your last passkey, so two-step sign-in turns off and you sign in with your password only.`}
+          description={t('auth.twoStep.removeLastPasskey', {name: view.passkey.name})}
           isRecoveryOnly
-          submitLabel="Remove"
+          submitLabel={t('common.remove')}
           isDestructive
           onCancel={back}
           onClose={onClose}
@@ -153,8 +151,8 @@ function TwoStepContent({username, onClose}: {username: string; onClose: () => v
         />
       ) : (
         <ConfirmView
-          description={`Remove ${view.passkey.name}? You can no longer sign in with it.`}
-          submitLabel="Remove"
+          description={t('auth.twoStep.removePasskeyConfirm', {name: view.passkey.name})}
+          submitLabel={t('common.remove')}
           onCancel={back}
           onClose={onClose}
           onSubmit={() => remove()}
@@ -166,10 +164,11 @@ function TwoStepContent({username, onClose}: {username: string; onClose: () => v
 
 /** The dialog's header, content and footer. */
 function Frame({onClose, content, footer}: {onClose?: () => void; content: ReactNode; footer: ReactNode}) {
+  const t = useT();
   return (
     <Layout
       height="auto"
-      header={<DialogHeader title="Two-step sign-in" onOpenChange={onClose && (() => onClose())} />}
+      header={<DialogHeader title={t('auth.twoStep.title')} onOpenChange={onClose && (() => onClose())} />}
       content={<LayoutContent>{content}</LayoutContent>}
       footer={
         <LayoutFooter>
@@ -191,6 +190,7 @@ type StatusProps = {
 type Loaded = {status: TotpStatus; passkeys: Passkey[]};
 
 function StatusView({onClose, onSetup, onView}: StatusProps) {
+  const t = useT();
   const load = useCallback(async (): Promise<Loaded> => {
     const [status, passkeys] = await Promise.all([api.totpStatus(), api.passkeys()]);
     return {status, passkeys};
@@ -216,14 +216,14 @@ function StatusView({onClose, onSetup, onView}: StatusProps) {
       content={
         <VStack gap={4}>
           {error && <Banner status="error" title={error} />}
-          <AsyncContent data={data} errorTitle="Could not load two-step sign-in">
+          <AsyncContent data={data} errorTitle={t('auth.twoStep.loadError')}>
             {loaded => (
               <StatusDetails {...loaded} isStarting={isStarting} onSetUpApp={setUpApp} onView={onView} />
             )}
           </AsyncContent>
         </VStack>
       }
-      footer={<Button label="Close" variant="primary" onClick={onClose} />}
+      footer={<Button label={t('common.close')} variant="primary" onClick={onClose} />}
     />
   );
 }
@@ -235,6 +235,7 @@ type DetailsProps = Loaded & {
 };
 
 function StatusDetails({status, passkeys, isStarting, onSetUpApp, onView}: DetailsProps) {
+  const t = useT();
   const isOn = isTwoStepOn(status);
   const hasPasskeys = status.passkeyCount > 0;
   const isLast = isLastPasskey(status);
@@ -246,21 +247,16 @@ function StatusDetails({status, passkeys, isStarting, onSetUpApp, onView}: Detai
   return (
     <VStack gap={5}>
       <VStack gap={2}>
-        <Text>{summary(status)}</Text>
-        {status.required && (
-          <Text color="secondary">Your administrator requires two-step sign-in for your account.</Text>
-        )}
+        <Text>{summary(status, t)}</Text>
+        {status.required && <Text color="secondary">{t('auth.twoStep.requiredNotice')}</Text>}
       </VStack>
 
       <Divider />
 
       <VStack gap={3}>
         <VStack gap={1}>
-          <Text weight="medium">Passkeys and security keys</Text>
-          <Text color="secondary">
-            Use your fingerprint, face or screen lock, your phone, or a security key after your password. You
-            can also sign in with a passkey alone.
-          </Text>
+          <Text weight="medium">{t('auth.twoStep.passkeysHeading')}</Text>
+          <Text color="secondary">{t('auth.twoStep.passkeysDescription')}</Text>
         </VStack>
         {passkeys.length > 0 && (
           <List density="compact" edge="flush" hasDividers>
@@ -273,7 +269,7 @@ function StatusDetails({status, passkeys, isStarting, onSetUpApp, onView}: Detai
                 endContent={
                   canRemove && (
                     <Button
-                      label="Remove"
+                      label={t('common.remove')}
                       size="sm"
                       onClick={() => onView({name: 'removePasskey', passkey, isLast})}
                     />
@@ -283,20 +279,16 @@ function StatusDetails({status, passkeys, isStarting, onSetUpApp, onView}: Detai
             ))}
           </List>
         )}
-        {!canRemove && (
-          <Text color="secondary">
-            To remove your passkey, add another one or set up an authenticator app first.
-          </Text>
-        )}
+        {!canRemove && <Text color="secondary">{t('auth.twoStep.removeLastHint')}</Text>}
         {canAdd ? (
           <HStack>
-            <Button label="Add a passkey" onClick={() => onView({name: 'addPasskey'})} />
+            <Button label={t('auth.twoStep.addPasskey')} onClick={() => onView({name: 'addPasskey'})} />
           </HStack>
         ) : (
           <Text color="secondary">
             {status.passkeysHere
-              ? 'This browser cannot add a passkey.'
-              : 'Passkeys cannot be added at this address. Open this site at its main address to add one.'}
+              ? t('auth.twoStep.browserCannotAddPasskey')
+              : t('auth.twoStep.addressCannotAddPasskey')}
           </Text>
         )}
       </VStack>
@@ -305,20 +297,16 @@ function StatusDetails({status, passkeys, isStarting, onSetUpApp, onView}: Detai
 
       <VStack gap={3}>
         <VStack gap={1}>
-          <Text weight="medium">Authenticator app</Text>
-          <Text color="secondary">
-            {status.enabled
-              ? 'On: you can enter a code from the app on your phone after your password.'
-              : 'Off. Set it up to enter a code from an app on your phone after your password.'}
-          </Text>
+          <Text weight="medium">{t('auth.twoStep.appHeading')}</Text>
+          <Text color="secondary">{status.enabled ? t('auth.twoStep.appOn') : t('auth.twoStep.appOff')}</Text>
         </VStack>
         <HStack gap={2} wrap="wrap">
           {!status.enabled ? (
-            <Button label="Set up" isLoading={isStarting} onClick={onSetUpApp} />
+            <Button label={t('auth.twoStep.setUp')} isLoading={isStarting} onClick={onSetUpApp} />
           ) : (
             (!status.required || hasPasskeys) && (
               <Button
-                label="Turn off"
+                label={t('auth.twoStep.turnOff')}
                 variant="destructive"
                 onClick={() => onView({name: 'disable', hasPasskeys})}
               />
@@ -331,21 +319,29 @@ function StatusDetails({status, passkeys, isStarting, onSetUpApp, onView}: Detai
         <>
           <Divider />
           <VStack gap={3}>
-            <Text weight="medium">Recovery codes</Text>
+            <Text weight="medium">{t('auth.twoStep.recoveryHeading')}</Text>
             {hasFewRecoveryCodes(left) ? (
               <Banner
                 status="warning"
                 title={
-                  left === 0 ? 'You have no recovery codes left' : `Only ${recoveryCodesLeft(left)} left`
+                  left === 0
+                    ? t('auth.twoStep.noRecoveryCodesLeft')
+                    : left === 1
+                      ? t('auth.twoStep.oneRecoveryCodeWarning')
+                      : t('auth.twoStep.manyRecoveryCodesWarning', {count: left})
                 }
-                description="Make new ones so you can still sign in if you lose your phone or your passkey."
+                description={t('auth.twoStep.recoveryWarningDescription')}
               />
             ) : (
-              <Text color="secondary">{recoveryCodesLeft(left)} left.</Text>
+              <Text color="secondary">
+                {left === 1
+                  ? t('auth.twoStep.oneRecoveryCodeLeft')
+                  : t('auth.twoStep.manyRecoveryCodesLeft', {count: left})}
+              </Text>
             )}
             <HStack>
               <Button
-                label="New recovery codes"
+                label={t('auth.twoStep.newRecoveryCodes')}
                 onClick={() => onView({name: 'newCodes', hasApp: status.enabled})}
               />
             </HStack>
@@ -356,18 +352,12 @@ function StatusDetails({status, passkeys, isStarting, onSetUpApp, onView}: Detai
   );
 }
 
-function summary(status: TotpStatus): string {
+function summary(status: TotpStatus, t: TranslateFn): string {
   const hasPasskeys = status.passkeyCount > 0;
-  if (status.enabled && hasPasskeys)
-    return 'Two-step sign-in is on. After your password, you use a passkey or a code from your authenticator app.';
-  if (hasPasskeys) return 'Two-step sign-in is on. After your password, you use a passkey.';
-  if (status.enabled)
-    return 'Two-step sign-in is on. After your password, you enter a code from your authenticator app.';
-  return 'Two-step sign-in is off. Add a passkey or set up an authenticator app, so your password alone cannot open your account.';
-}
-
-function recoveryCodesLeft(count: number) {
-  return count === 1 ? '1 recovery code' : `${count} recovery codes`;
+  if (status.enabled && hasPasskeys) return t('auth.twoStep.summaryBoth');
+  if (hasPasskeys) return t('auth.twoStep.summaryPasskeys');
+  if (status.enabled) return t('auth.twoStep.summaryApp');
+  return t('auth.twoStep.summaryOff');
 }
 
 type ActionFormProps = {
@@ -392,6 +382,7 @@ function ActionForm({
   onSubmit,
   children,
 }: ActionFormProps) {
+  const t = useT();
   const formId = useId();
   const [error, setError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -423,7 +414,7 @@ function ActionForm({
       }
       footer={
         <>
-          <Button label="Cancel" variant="secondary" onClick={onCancel} />
+          <Button label={t('common.cancel')} variant="secondary" onClick={onCancel} />
           <Button
             label={submitLabel}
             variant={isDestructive ? 'destructive' : 'primary'}
@@ -445,11 +436,12 @@ type CodeFormProps = Omit<ActionFormProps, 'check' | 'onSubmit' | 'children'> & 
 
 /** A form that ends with a code. */
 function CodeForm({onSubmit, children, ...props}: CodeFormProps) {
+  const t = useT();
   const [code, setCode] = useState('');
   return (
     <ActionForm
       {...props}
-      check={() => (code.trim() ? '' : 'Enter the code.')}
+      check={() => (code.trim() ? '' : t('auth.steps.enterCode'))}
       onSubmit={() => onSubmit(code.trim())}>
       {isSaving => children(code, setCode, isSaving)}
     </ActionForm>
@@ -464,9 +456,10 @@ type SetupProps = {
 };
 
 function SetupView({setup, onCancel, onClose, onDone}: SetupProps) {
+  const t = useT();
   return (
     <CodeForm
-      submitLabel="Turn on"
+      submitLabel={t('auth.twoStep.turnOn')}
       onCancel={onCancel}
       onClose={onClose}
       onSubmit={async code => onDone((await api.totpConfirm(code)).recoveryCodes)}>
@@ -523,13 +516,14 @@ type AddPasskeyProps = {
 };
 
 function AddPasskeyView({onCancel, onClose, onDone}: AddPasskeyProps) {
-  const [name, setName] = useState(DEFAULT_PASSKEY_NAME);
+  const t = useT();
+  const [name, setName] = useState(() => defaultPasskeyName(t));
   return (
     <ActionForm
-      submitLabel="Add"
+      submitLabel={t('auth.twoStep.add')}
       onCancel={onCancel}
       onClose={onClose}
-      check={() => (isPasskeyNameTooLong(name) ? 'Choose a shorter name.' : '')}
+      check={() => (isPasskeyNameTooLong(name) ? t('auth.passkey.chooseShorterName') : '')}
       onSubmit={async () => {
         const added = await createPasskey(api.passkeyRegisterStart, (ceremonyId, credential) =>
           api.passkeyRegisterFinish(ceremonyId, name.trim(), credential),
@@ -539,10 +533,7 @@ function AddPasskeyView({onCancel, onClose, onDone}: AddPasskeyProps) {
       }}>
       {isSaving => (
         <>
-          <Text>
-            Your browser then asks where to keep the passkey: on this device, on your phone, or on a security
-            key.
-          </Text>
+          <Text>{t('auth.twoStep.addPasskeyPrompt')}</Text>
           <PasskeyNameField value={name} onChange={setName} isDisabled={isSaving} hasAutoFocus />
         </>
       )}

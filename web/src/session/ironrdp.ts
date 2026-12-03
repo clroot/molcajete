@@ -1,5 +1,6 @@
 // Pieces of IronRDP sessions that do not need the browser: the tunnel URL
 // and what a failure says.
+import {translate, type TranslateFn} from '../i18n';
 
 /** The tunnel IronRDP's client opens: binary RDCleanPath and RDP, no subprotocol. */
 export function ironRdpTunnelUrl(page: Pick<Location, 'href'>, connectionId: string, token: string): string {
@@ -29,9 +30,15 @@ const isIronError = (err: unknown): err is IronErrorLike =>
   typeof (err as IronErrorLike).backtrace === 'function';
 
 /** A title and a sentence for a session that could not start or ended in an error. */
-export function describeIronRdpError(err: unknown): {title: string; detail: string} {
+export function describeIronRdpError(
+  err: unknown,
+  t: TranslateFn = translate,
+): {title: string; detail: string} {
   if (!isIronError(err)) {
-    return {title: 'Connection error', detail: err instanceof Error ? err.message : String(err)};
+    return {
+      title: t('session.events.connectionErrorTitle'),
+      detail: err instanceof Error ? err.message : String(err),
+    };
   }
   // The first line of the backtrace is IronRDP's own message.
   const message = err.backtrace().split('\n')[0]?.trim() ?? '';
@@ -40,20 +47,20 @@ export function describeIronRdpError(err: unknown): {title: string; detail: stri
     case KIND.logonFailure:
     case KIND.accessDenied:
       return {
-        title: 'The server refused the sign-in',
-        detail: 'Check the user name and password stored for this connection.',
+        title: t('session.ironrdp.refusedSignInTitle'),
+        detail: t('session.ironrdp.refusedSignInDetail'),
       };
     case KIND.rdCleanPath:
       return {
-        title: 'The remote computer could not be reached',
-        detail: 'molcajeted could not connect to it, or the server does not accept this kind of session.',
+        title: t('session.ironrdp.unreachableTitle'),
+        detail: t('session.ironrdp.unreachableDetail'),
       };
     case KIND.proxyConnect:
-      return {title: 'The gateway refused the session', detail: message};
+      return {title: t('session.ironrdp.gatewayRefusedTitle'), detail: message};
     case KIND.negotiationFailure:
-      return {title: 'The server refused the connection', detail: message};
+      return {title: t('session.ironrdp.serverRefusedTitle'), detail: message};
     default:
-      return {title: 'Connection error', detail: message};
+      return {title: t('session.events.connectionErrorTitle'), detail: message};
   }
 }
 

@@ -2,6 +2,7 @@
 // binary data, the gateway with JSON in which every binary value is a
 // base64url string. These convert between the two; `passkey.ts` calls the
 // browser.
+import {translate, type TranslateFn} from '../i18n';
 
 /** base64url, with or without padding, as bytes. */
 export function base64urlToBuffer(value: string): ArrayBuffer {
@@ -157,14 +158,14 @@ export function isCancelled(err: unknown): boolean {
 }
 
 /** What to tell the person when the browser refused; null for an error of another kind. */
-export function browserErrorMessage(err: unknown): string | null {
+export function browserErrorMessage(err: unknown, t: TranslateFn = translate): string | null {
   switch (errorName(err)) {
     case 'InvalidStateError':
-      return 'This passkey or security key is already set up for your account.';
+      return t('auth.webauthn.invalidState');
     case 'SecurityError':
-      return 'Passkeys cannot be used at this address.';
+      return t('auth.webauthn.security');
     case 'NotSupportedError':
-      return 'This browser or device cannot use a passkey here.';
+      return t('auth.webauthn.notSupported');
     default:
       return null;
   }

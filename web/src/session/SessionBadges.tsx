@@ -7,6 +7,8 @@ import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import type {ReactNode} from 'react';
 import {EyeIcon, SpeakerXMarkIcon} from '@heroicons/react/24/outline';
+import {useT} from '../i18n';
+import {formatParts} from '../i18n/formatParts';
 import {formatStats, type SessionStats} from './client';
 import {terminalKeys} from './terminal';
 
@@ -49,6 +51,7 @@ const styles = stylex.create({
 
 /** The target of the link under the pointer, before it is opened (like a browser's status bar). */
 export function LinkStatus({url}: {url: string}) {
+  const t = useT();
   return (
     <Card padding={2} elevation="med" xstyle={styles.bottomLeft}>
       <VStack gap={1}>
@@ -56,8 +59,11 @@ export function LinkStatus({url}: {url: string}) {
           {url}
         </Text>
         <HStack gap={1} vAlign="center">
-          <Kbd keys={terminalKeys.openLink} />
-          <Text type="supporting">+ click to open in a new tab</Text>
+          <Text type="supporting">
+            {formatParts(t('session.badges.linkOpenHint'), {
+              key: <Kbd keys={terminalKeys.openLink} />,
+            })}
+          </Text>
         </HStack>
       </VStack>
     </Card>
@@ -65,11 +71,12 @@ export function LinkStatus({url}: {url: string}) {
 }
 
 export function UnstableNotice() {
+  const t = useT();
   return (
     <Card padding={2} elevation="med" xstyle={styles.topCenter}>
       <HStack gap={2} vAlign="center">
-        <StatusDot variant="warning" label="Unstable" isPulsing />
-        <Text>Connection unstable</Text>
+        <StatusDot variant="warning" label={t('session.badges.unstableLabel')} isPulsing />
+        <Text>{t('session.badges.unstableText')}</Text>
       </HStack>
     </Card>
   );
@@ -86,10 +93,15 @@ export function CornerBadges({children}: {children: ReactNode}) {
 
 /** Others connected to this session: always on screen while an administrator watches. */
 export function WatchersNotice({administrators, others}: {administrators: string[]; others: number}) {
+  const t = useT();
   const text =
     administrators.length > 0
-      ? `${administrators.join(', ')} (administrator) ${administrators.length === 1 ? 'is' : 'are'} watching`
-      : `${others} ${others === 1 ? 'person is' : 'people are'} connected to this session`;
+      ? administrators.length === 1
+        ? t('session.badges.adminOneWatching', {names: administrators.join(', ')})
+        : t('session.badges.adminManyWatching', {names: administrators.join(', ')})
+      : others === 1
+        ? t('session.badges.onePersonConnected')
+        : t('session.badges.manyPeopleConnected', {count: others});
   return (
     <Card padding={2} elevation="med">
       <HStack gap={2} vAlign="center">
@@ -102,11 +114,12 @@ export function WatchersNotice({administrators, others}: {administrators: string
 
 /** Sound waits for a gesture; the click or key press that dismisses this goes to the session as usual. */
 export function AudioHint() {
+  const t = useT();
   return (
     <Card padding={2} elevation="med" xstyle={styles.bottomCenter}>
       <HStack gap={2} vAlign="center">
         <Icon icon={SpeakerXMarkIcon} color="secondary" size="sm" />
-        <Text>Click or press a key to turn on sound</Text>
+        <Text>{t('session.badges.audioHint')}</Text>
       </HStack>
     </Card>
   );
@@ -114,11 +127,12 @@ export function AudioHint() {
 
 /** Says that keys, clicks and touches do not reach the remote side. */
 export function ReadOnlyBadge() {
+  const t = useT();
   return (
     <Card padding={2} elevation="med">
       <HStack gap={2} vAlign="center">
-        <StatusDot variant="neutral" label="Read-only" />
-        <Text>Read-only</Text>
+        <StatusDot variant="neutral" label={t('session.badges.readOnly')} />
+        <Text>{t('session.badges.readOnly')}</Text>
       </HStack>
     </Card>
   );
@@ -126,11 +140,12 @@ export function ReadOnlyBadge() {
 
 /** Says that the session is being recorded, for as long as it is. */
 export function RecordingBadge() {
+  const t = useT();
   return (
     <Card padding={2} elevation="med">
       <HStack gap={2} vAlign="center">
-        <StatusDot variant="error" label="Recording" isPulsing />
-        <Text>Recording</Text>
+        <StatusDot variant="error" label={t('session.badges.recording')} isPulsing />
+        <Text>{t('session.badges.recording')}</Text>
       </HStack>
     </Card>
   );

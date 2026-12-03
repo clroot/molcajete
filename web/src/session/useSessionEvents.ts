@@ -1,4 +1,5 @@
 import {useReducer} from 'react';
+import {translate, type MessageKey, type TranslateFn} from '../i18n';
 import type {HeldModifiers, SessionEvent, SessionStats, VideoMode} from './client';
 
 export type ConnectionStatus =
@@ -55,31 +56,41 @@ const initialState: SessionState = {
 };
 
 /** Statuses the gateway closes a tunnel with when it ends the session itself. */
-const ENDED_BY_GATEWAY: Record<number, {title: string; detail: string}> = {
+const ENDED_BY_GATEWAY: Record<number, {title: MessageKey; detail: MessageKey}> = {
   // SESSION_CLOSED
-  0x020b: {title: 'Ended by an administrator', detail: 'An administrator ended this session.'},
+  0x020b: {
+    title: 'session.events.endedByAdminTitle',
+    detail: 'session.events.endedByAdminDetail',
+  },
   // CLIENT_FORBIDDEN
   0x0303: {
-    title: 'Access removed',
-    detail: 'You can no longer use this connection. Ask an administrator if you need it.',
+    title: 'session.events.accessRemovedTitle',
+    detail: 'session.events.accessRemovedDetail',
   },
 };
 
-function errorStatus(error: {message: string; name: string; code?: number}): ConnectionStatus {
+function errorStatus(
+  error: {message: string; name: string; code?: number},
+  t: TranslateFn,
+): ConnectionStatus {
   // Only the tunnel's close carries the gateway's own status; an `error`
   // from the remote desktop with the same code means something else.
   const ended =
     error.message.startsWith('tunnel closed') && error.code !== undefined
       ? ENDED_BY_GATEWAY[error.code]
       : undefined;
-  if (ended) return {kind: 'failed', ...ended};
+  if (ended) return {kind: 'failed', title: t(ended.title), detail: t(ended.detail)};
   // molcajeted: another window took the session over.
   if (error.code === 0x0209 && !error.message.startsWith('tunnel closed'))
-    return {kind: 'failed', title: 'Opened in another window', detail: error.message};
-  return {kind: 'failed', title: 'Connection error', detail: `${error.message} (${error.name})`};
+    return {kind: 'failed', title: t('session.events.openedElsewhereTitle'), detail: error.message};
+  return {
+    kind: 'failed',
+    title: t('session.events.connectionErrorTitle'),
+    detail: t('session.events.errorDetail', {message: error.message, name: error.name}),
+  };
 }
 
-export function reduce(state: SessionState, action: Action): SessionState {
+export function reduce(state: SessionState, action: Action, t: TranslateFn = translate): SessionState {
   const isReconnecting = state.status.kind === 'reconnecting';
   switch (action.type) {
     case 'state':
@@ -103,8 +114,8 @@ export function reduce(state: SessionState, action: Action): SessionState {
     case 'error':
       // Kept for when the page stops trying.
       if (state.status.kind === 'reconnecting')
-        return {...state, status: {kind: 'reconnecting', error: errorStatus(action.detail)}};
-      return {...state, status: errorStatus(action.detail)};
+        return {...state, status: {kind: 'reconnecting', error: errorStatus(action.detail, t)}};
+      return {...state, status: errorStatus(action.detail, t)};
     case 'resuming':
       return {
         ...state,
@@ -117,8 +128,8 @@ export function reduce(state: SessionState, action: Action): SessionState {
         ...state,
         status: state.status.error ?? {
           kind: 'failed',
-          title: 'Connection lost',
-          detail: 'The connection to the server dropped and could not be restored.',
+          title: t('session.events.connectionLostTitle'),
+          detail: t('session.events.connectionLostDetail'),
         },
       };
     case 'failed':
@@ -157,5 +168,5 @@ export function reduce(state: SessionState, action: Action): SessionState {
 
 /** Session UI state, driven by the client's events. */
 export function useSessionEvents() {
-  return useReducer(reduce, initialState);
+  return useReducer((state: SessionState, action: Action) => reduce(state, action, translate), initialState);
 }

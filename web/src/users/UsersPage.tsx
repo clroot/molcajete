@@ -10,6 +10,7 @@ import {useToast} from '@astryxdesign/core/Toast';
 import {PlusIcon} from '@heroicons/react/24/outline';
 import {api, type User} from '../api';
 import {useApiData} from '../useApiData';
+import {useT} from '../i18n';
 import PageFrame from '../shell/PageFrame';
 import AsyncContent from '../shell/AsyncContent';
 import ConfirmDeleteDialog from '../shell/ConfirmDeleteDialog';
@@ -20,6 +21,7 @@ import RoleBadge from '../access/RoleBadge';
 import {hasTwoStep} from '../auth/mfa';
 
 export default function UsersPage({currentUser}: {currentUser: User}) {
+  const t = useT();
   const users = useApiData(api.users);
   const [drawer, setDrawer] = useState<DrawerState>(CLOSED);
   const [deleting, setDeleting] = useState<User | null>(null);
@@ -30,27 +32,27 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
   const columns: TableColumn<User>[] = [
     {
       key: 'username',
-      header: 'Username',
+      header: t('common.username'),
       renderCell: u => (
         <HStack gap={2} vAlign="center">
           <Text weight="medium">{u.username}</Text>
-          {isCurrentUser(u) && <Text color="secondary">(you)</Text>}
+          {isCurrentUser(u) && <Text color="secondary">{t('common.youSuffix').trim()}</Text>}
         </HStack>
       ),
     },
     {
       key: 'effectiveRole',
-      header: 'Role',
+      header: t('common.role'),
       width: pixel(180),
       // The role that applies, which a group may have raised.
       renderCell: u => <RoleBadge role={u.effectiveRole} />,
     },
     {
       key: 'disabled',
-      header: 'Status',
+      header: t('common.status'),
       width: pixel(140),
       renderCell: u => {
-        const status = u.disabled ? 'Disabled' : 'Active';
+        const status = u.disabled ? t('users.page.statusDisabled') : t('users.page.statusActive');
         return (
           <HStack gap={2} vAlign="center">
             <StatusDot variant={u.disabled ? 'neutral' : 'success'} label={status} />
@@ -61,35 +63,40 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
     },
     {
       key: 'totpEnabled',
-      header: 'Two-step sign-in',
+      header: t('nav.twoStep'),
       width: pixel(160),
-      renderCell: u => (hasTwoStep(u) ? <Text>On</Text> : <Text color="secondary">Off</Text>),
+      renderCell: u =>
+        hasTwoStep(u) ? (
+          <Text>{t('users.page.twoStepOn')}</Text>
+        ) : (
+          <Text color="secondary">{t('users.page.twoStepOff')}</Text>
+        ),
     },
     {
       key: 'lastLoginAt',
-      header: 'Last sign-in',
+      header: t('users.page.lastSignIn'),
       width: pixel(180),
       renderCell: u =>
         u.lastLoginAt ? (
           <Timestamp value={u.lastLoginAt} format="auto" />
         ) : (
-          <Text color="secondary">Never</Text>
+          <Text color="secondary">{t('common.never')}</Text>
         ),
     },
     {
       key: 'actions',
-      header: 'Actions',
+      header: t('common.actions'),
       align: 'end',
       width: pixel(80),
       renderCell: u => (
         <HStack hAlign="end">
           <MoreMenu
             size="sm"
-            label={`Options for ${u.username}`}
+            label={t('common.optionsFor', {name: u.username})}
             items={[
-              {label: 'Edit', onClick: () => setDrawer(edit(u.id))},
+              {label: t('common.edit'), onClick: () => setDrawer(edit(u.id))},
               // The server refuses to delete your own account.
-              ...(isCurrentUser(u) ? [] : [{label: 'Delete', onClick: () => setDeleting(u)}]),
+              ...(isCurrentUser(u) ? [] : [{label: t('common.delete'), onClick: () => setDeleting(u)}]),
             ]}
           />
         </HStack>
@@ -99,19 +106,19 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
 
   return (
     <PageFrame
-      title="Users"
+      title={t('users.page.title')}
       action={
         <HStack gap={3} vAlign="center" wrap="wrap">
-          <Button label="Sign-in lockouts" onClick={() => setIsShowingLockouts(true)} />
+          <Button label={t('users.page.lockoutsButton')} onClick={() => setIsShowingLockouts(true)} />
           <Button
-            label="New user"
+            label={t('users.page.newUser')}
             variant="primary"
             icon={<PlusIcon width={16} height={16} />}
             onClick={() => setDrawer(CREATE)}
           />
         </HStack>
       }>
-      <AsyncContent data={users} errorTitle="Could not load users">
+      <AsyncContent data={users} errorTitle={t('users.page.loadError')}>
         {list => <Table data={list} columns={columns} idKey="id" hasHover />}
       </AsyncContent>
 
@@ -121,7 +128,7 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
         onClose={() => setDrawer(CLOSED)}
         onSaved={saved => {
           setDrawer(CLOSED);
-          showToast({body: `Saved ${saved.username}.`});
+          showToast({body: t('users.page.savedToast', {username: saved.username})});
           users.reload();
         }}
         onTwoStepChange={users.reload}
@@ -131,12 +138,12 @@ export default function UsersPage({currentUser}: {currentUser: User}) {
 
       <ConfirmDeleteDialog
         target={deleting}
-        title={u => `Delete ${u.username}?`}
-        description="They are signed out and can no longer open any connection."
+        title={u => t('users.page.deleteTitle', {username: u.username})}
+        description={t('users.page.deleteDescription')}
         onDelete={u => api.deleteUser(u.id)}
         onClose={deleted => {
           if (deleted && deleting) {
-            showToast({body: `Deleted ${deleting.username}.`});
+            showToast({body: t('users.page.deletedToast', {username: deleting.username})});
             users.reload();
           }
           setDeleting(null);

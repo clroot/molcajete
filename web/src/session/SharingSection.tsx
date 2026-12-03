@@ -11,19 +11,23 @@ import {Timestamp} from '@astryxdesign/core/Timestamp';
 import {useToast} from '@astryxdesign/core/Toast';
 import {ClipboardDocumentIcon, EyeIcon, TrashIcon, UserIcon} from '@heroicons/react/24/outline';
 import {errorMessage} from '../api';
+import {useT, type TranslateFn} from '../i18n';
+import {formatParts} from '../i18n/formatParts';
 import {shareUrl, sharingApi, type Participant, type SharedSession} from './sharing';
 
 /** Choices for how long a new link lasts, in minutes. */
-const DURATIONS = [
-  {value: 15, label: '15 minutes'},
-  {value: 60, label: '1 hour'},
-  {value: 8 * 60, label: '8 hours'},
-  {value: 24 * 60, label: '24 hours'},
-];
+function getDurations(t: TranslateFn) {
+  return [
+    {value: 15, label: t('session.sharing.duration15m')},
+    {value: 60, label: t('session.sharing.duration1h')},
+    {value: 8 * 60, label: t('session.sharing.duration8h')},
+    {value: 24 * 60, label: t('session.sharing.duration24h')},
+  ];
+}
 
-function participantDescription(p: Participant) {
-  if (p.kind === 'shadow') return 'An administrator, watching';
-  return p.readOnly ? 'Watching through a link' : 'Can control the session';
+function participantDescription(p: Participant, t: TranslateFn) {
+  if (p.kind === 'shadow') return t('session.sharing.participantShadow');
+  return p.readOnly ? t('session.sharing.participantWatching') : t('session.sharing.participantControl');
 }
 
 async function copy(text: string): Promise<boolean> {
@@ -43,9 +47,10 @@ type Props = {
 
 /** Who joined the session, and its share links (session menu). */
 export default function SharingSection({pageId, shared, onChange}: Props) {
+  const t = useT();
   const showToast = useToast();
   const [access, setAccess] = useState<'view' | 'control'>('view');
-  const durations = DURATIONS.filter(d => d.value <= shared.maxLinkMinutes);
+  const durations = getDurations(t).filter(d => d.value <= shared.maxLinkMinutes);
   const [minutes, setMinutes] = useState(() => durations.at(-1)?.value ?? shared.maxLinkMinutes);
   // Tokens are shown once: copying works for the links made in this page.
   const [tokens, setTokens] = useState<Record<string, string>>({});
@@ -54,8 +59,12 @@ export default function SharingSection({pageId, shared, onChange}: Props) {
     const copied = await copy(shareUrl(token));
     showToast(
       copied
-        ? {body: 'Link copied. Anyone signed in to molcajete can open it.', autoHideDuration: 4000}
-        : {body: `Copy this link: ${shareUrl(token)}`, type: 'error', isAutoHide: false},
+        ? {body: t('session.sharing.copiedToast'), autoHideDuration: 4000}
+        : {
+            body: t('session.sharing.copyManualToast', {url: shareUrl(token)}),
+            type: 'error',
+            isAutoHide: false,
+          },
     );
   };
 
@@ -76,7 +85,7 @@ export default function SharingSection({pageId, shared, onChange}: Props) {
   const revoke = async (linkId: string) => {
     try {
       await sharingApi.revokeLink(pageId, linkId);
-      showToast({body: 'Link revoked. Whoever joined through it was disconnected.'});
+      showToast({body: t('session.sharing.revokedToast')});
       onChange();
     } catch (err) {
       showToast({body: errorMessage(err), type: 'error'});
@@ -85,18 +94,22 @@ export default function SharingSection({pageId, shared, onChange}: Props) {
 
   return (
     <VStack gap={4}>
-      <Heading level={3}>Sharing</Heading>
+      <Heading level={3}>{t('session.sharing.heading')}</Heading>
       {shared.participants.length === 0 ? (
-        <Text color="secondary">Nobody else is connected.</Text>
+        <Text color="secondary">{t('session.sharing.nobodyConnected')}</Text>
       ) : (
-        <List density="compact" edge="flush" header={<Text weight="medium">Connected</Text>} hasDividers>
+        <List
+          density="compact"
+          edge="flush"
+          header={<Text weight="medium">{t('session.sharing.connectedList')}</Text>}
+          hasDividers>
           {shared.participants.map(p => (
             <ListItem
               key={p.id}
               itemKey={p.id}
               startContent={<Icon icon={p.readOnly ? EyeIcon : UserIcon} color="secondary" />}
               label={p.username}
-              description={participantDescription(p)}
+              description={participantDescription(p, t)}
             />
           ))}
         </List>
@@ -104,26 +117,36 @@ export default function SharingSection({pageId, shared, onChange}: Props) {
       {shared.sharing && (
         <VStack gap={3}>
           {shared.links.length > 0 && (
-            <List density="compact" edge="flush" header={<Text weight="medium">Links</Text>} hasDividers>
+            <List
+              density="compact"
+              edge="flush"
+              header={<Text weight="medium">{t('session.sharing.linksList')}</Text>}
+              hasDividers>
               {shared.links.map(link => {
                 const token = tokens[link.id];
                 return (
                   <ListItem
                     key={link.id}
                     itemKey={link.id}
-                    label={link.readOnly ? 'View only' : 'Can control'}
+                    label={link.readOnly ? t('session.sharing.viewOnly') : t('session.sharing.canControl')}
                     description={
                       <Text type="supporting" color="secondary">
-                        Until <Timestamp value={link.expiresAt} format="time" type="supporting" />
-                        {link.joined > 0 ? ` · ${link.joined} joined` : ''}
+                        {link.joined > 0
+                          ? formatParts(t('session.sharing.untilWithJoined'), {
+                              time: <Timestamp value={link.expiresAt} format="time" type="supporting" />,
+                              joined: link.joined,
+                            })
+                          : formatParts(t('session.sharing.until'), {
+                              time: <Timestamp value={link.expiresAt} format="time" type="supporting" />,
+                            })}
                       </Text>
                     }
                     endContent={
                       <HStack gap={1}>
                         {token && (
                           <IconButton
-                            label="Copy link"
-                            tooltip="Copy link"
+                            label={t('session.sharing.copyLink')}
+                            tooltip={t('session.sharing.copyLink')}
                             icon={<Icon icon={ClipboardDocumentIcon} />}
                             variant="ghost"
                             size="sm"
@@ -131,8 +154,8 @@ export default function SharingSection({pageId, shared, onChange}: Props) {
                           />
                         )}
                         <IconButton
-                          label="Revoke link"
-                          tooltip="Revoke link"
+                          label={t('session.sharing.revokeLink')}
+                          tooltip={t('session.sharing.revokeLink')}
                           icon={<Icon icon={TrashIcon} />}
                           variant="ghost"
                           size="sm"
@@ -146,24 +169,25 @@ export default function SharingSection({pageId, shared, onChange}: Props) {
             </List>
           )}
           <Selector
-            label="People with the link"
+            label={t('session.sharing.peopleWithLink')}
             value={access}
             onChange={value => setAccess(value === 'control' ? 'control' : 'view')}
             options={[
-              {value: 'view', label: 'Can watch'},
-              {value: 'control', label: 'Can watch and control'},
+              {value: 'view', label: t('session.sharing.canWatch')},
+              {value: 'control', label: t('session.sharing.canWatchAndControl')},
             ]}
           />
           <Selector
-            label="Link expires after"
-            description="The link also stops working when you disconnect."
+            label={t('session.sharing.expiresAfter')}
+            description={t('session.sharing.expiresDescription')}
             value={String(minutes)}
             onChange={value => value && setMinutes(Number(value))}
-            options={(durations.length > 0 ? durations : [{value: minutes, label: `${minutes} minutes`}]).map(
-              d => ({value: String(d.value), label: d.label}),
-            )}
+            options={(durations.length > 0
+              ? durations
+              : [{value: minutes, label: t('session.sharing.durationMinutes', {minutes})}]
+            ).map(d => ({value: String(d.value), label: d.label}))}
           />
-          <Button label="Create and copy link" variant="secondary" clickAction={create} />
+          <Button label={t('session.sharing.createAndCopy')} variant="secondary" clickAction={create} />
         </VStack>
       )}
     </VStack>

@@ -5,6 +5,7 @@ import {useToast} from '@astryxdesign/core/Toast';
 import {useMediaQuery} from '@astryxdesign/core/hooks';
 import * as stylex from '@stylexjs/stylex';
 import {href, navigate} from '../route';
+import {translate, useT} from '../i18n';
 import type {SessionEvent} from './client';
 import {useSessionEvents} from './useSessionEvents';
 import {useMolcajeteClient} from './useMolcajeteClient';
@@ -94,6 +95,7 @@ type Props = {
 
 export default function SessionPage({connectionId, ticket, connection, onSwitchClient}: Props) {
   useSessionSurface();
+  const t = useT();
   const displayRef = useRef<HTMLDivElement>(null);
   const [session, dispatch] = useSessionEvents();
   const [files, dispatchFiles] = useFiles();
@@ -151,10 +153,10 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       if (event.type === 'interrupted') onInterrupted.current(event.detail.code);
       dispatchFiles(event);
       if (event.type === 'transfer' && (event.detail.state === 'done' || event.detail.state === 'failed')) {
-        const t = event.detail;
+        const transfer = event.detail;
         showToast({
-          body: `${t.name}: ${transferStatus(t)}`,
-          type: t.state === 'failed' ? 'error' : undefined,
+          body: `${transfer.name}: ${transferStatus(transfer)}`,
+          type: transfer.state === 'failed' ? 'error' : undefined,
         });
       }
       // Copies on the remote side land in the local clipboard as well.
@@ -164,7 +166,8 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
     [dispatch, dispatchFiles, onCopyEvent, showToast],
   );
   const onStartFailed = useCallback(
-    (detail: string) => dispatch({type: 'failed', title: 'The client could not start', detail}),
+    (detail: string) =>
+      dispatch({type: 'failed', title: translate('session.ironrdp.startFailedTitle'), detail}),
     [dispatch],
   );
   // Names this page's tunnel for sharing it; a new one for every connect.
@@ -235,7 +238,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
     onZoom.current = delta => {
       if (setTextSize(textSize.current + delta))
         showToast({
-          body: `Text size: ${textSize.current} pt`,
+          body: translate('session.page.textSizeToast', {size: textSize.current}),
           uniqueID: 'text-size',
           autoHideDuration: 1500,
         });
@@ -336,7 +339,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
     if (text) client()?.paste_text(text);
     else
       showToast({
-        body: 'Nothing to paste. If the browser does not share its clipboard, put the text in the Clipboard field of the session menu.',
+        body: t('session.page.nothingToPasteToast'),
         type: 'error',
       });
   };
@@ -401,7 +404,11 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
         <ActiveTransfers transfers={files.transfers} onCancel={id => client()?.cancel_transfer(id)} />
       )}
       {isDraggingFiles && dropTarget && (
-        <DropOverlay target={protocol === 'ssh' ? 'your home folder' : `the ${dropTarget.name} drive`} />
+        <DropOverlay
+          message={
+            protocol === 'ssh' ? t('session.drop.home') : t('session.drop.drive', {name: dropTarget.name})
+          }
+        />
       )}
 
       {/* The key bar has the menu button itself. */}
@@ -520,13 +527,15 @@ function useJoinToasts(participants: Participant[] | undefined) {
       showToast({
         body:
           p.kind === 'shadow'
-            ? `${p.username}, an administrator, is watching this session.`
-            : `${p.username} joined this session${p.readOnly ? ' to watch' : ''}.`,
+            ? translate('session.page.adminWatchingToast', {username: p.username})
+            : p.readOnly
+              ? translate('session.page.joinedWatchToast', {username: p.username})
+              : translate('session.page.joinedControlToast', {username: p.username}),
       });
     }
     const now = new Set(participants.map(p => p.id));
     for (const p of before.filter(p => !now.has(p.id))) {
-      showToast({body: `${p.username} left this session.`});
+      showToast({body: translate('session.page.leftToast', {username: p.username})});
     }
   }, [participants, showToast]);
 }

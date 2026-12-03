@@ -5,6 +5,7 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {CodeBlock} from '@astryxdesign/core/CodeBlock';
 import type {CreatedApiToken} from '../api';
+import {useT} from '../i18n';
 
 type Props = {
   /** The token just created; the dialog is open while it is set. */
@@ -14,6 +15,7 @@ type Props = {
 
 /** Shows a new token the one time it can be seen. */
 export default function TokenCreatedDialog({created, onClose}: Props) {
+  const t = useT();
   return (
     <Dialog
       isOpen={created !== null}
@@ -23,18 +25,18 @@ export default function TokenCreatedDialog({created, onClose}: Props) {
       {created && (
         <Layout
           height="auto"
-          header={<DialogHeader title={`Created ${created.name}`} />}
+          header={<DialogHeader title={t('tokens.created.title', {name: created.name})} />}
           content={
             <LayoutContent>
               <VStack gap={4}>
                 <Banner
                   status="warning"
-                  title="Copy the token now"
-                  description="It is not shown again. Send it as Authorization: Bearer <token>."
+                  title={t('tokens.created.bannerTitle')}
+                  description={t('tokens.created.bannerDescription')}
                 />
                 <CodeBlock
                   code={created.token}
-                  title="API token"
+                  title={t('tokens.created.blockTitle')}
                   hasLanguageLabel={false}
                   width="100%"
                   isWrapped
@@ -45,7 +47,7 @@ export default function TokenCreatedDialog({created, onClose}: Props) {
           footer={
             <LayoutFooter>
               <HStack hAlign="end">
-                <Button label="Done" variant="primary" onClick={onClose} />
+                <Button label={t('common.done')} variant="primary" onClick={onClose} />
               </HStack>
             </LayoutFooter>
           }

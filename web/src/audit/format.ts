@@ -1,4 +1,5 @@
 import type {AuditEntry} from '../api';
+import {translate, type MessageKey, type TranslateFn} from '../i18n';
 
 /** One line of an entry's details: a changed field, or a detail such as why a sign-in failed. */
 export type ChangeRow = {field: string; before: string; after: string};
@@ -21,16 +22,20 @@ function isObject(value: unknown): value is Record<string, unknown> {
  * `{added, removed}` becomes what was removed/added, anything else is a
  * detail shown as the after value.
  */
-export function changeRows(changes: AuditEntry['changes']): ChangeRow[] {
+export function changeRows(changes: AuditEntry['changes'], t: TranslateFn = translate): ChangeRow[] {
   if (!changes) return [];
   return Object.entries(changes).map(([field, value]) => {
     if (isObject(value) && ('from' in value || 'to' in value)) {
       return {field, before: show(value.from), after: show(value.to)};
     }
     if (isObject(value) && ('added' in value || 'removed' in value)) {
-      const parts = (label: string, items: unknown) =>
-        Array.isArray(items) && items.length > 0 ? `${label} ${show(items)}` : NONE;
-      return {field, before: parts('Removed', value.removed), after: parts('Added', value.added)};
+      const parts = (key: MessageKey, items: unknown) =>
+        Array.isArray(items) && items.length > 0 ? t(key, {items: show(items)}) : NONE;
+      return {
+        field,
+        before: parts('audit.changes.removed', value.removed),
+        after: parts('audit.changes.added', value.added),
+      };
     }
     return {field, before: NONE, after: show(value)};
   });

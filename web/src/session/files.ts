@@ -1,6 +1,7 @@
 // File transfer state of a session: the filesystems the server exposes and
 // the transfers of this page, driven by the client's events.
 import {useReducer} from 'react';
+import {translate, type TranslateFn} from '../i18n';
 import type {Filesystem, SessionEvent, Transfer} from './client';
 
 export type FilesState = {
@@ -80,19 +81,26 @@ export function joinPath(directory: string, name: string): string {
 }
 
 /** What a transfer's row says under its name. */
-export function transferStatus(t: Transfer): string {
+export function transferStatus(t: Transfer, tr: TranslateFn = translate): string {
   const amount =
-    t.total === null ? formatBytes(t.bytes) : `${formatBytes(t.bytes)} of ${formatBytes(t.total)}`;
+    t.total === null
+      ? formatBytes(t.bytes)
+      : tr('session.files.ofTotal', {
+          transferred: formatBytes(t.bytes),
+          total: formatBytes(t.total),
+        });
   switch (t.state) {
     case 'active':
-      return t.direction === 'upload' ? `Uploading · ${amount}` : `Downloading · ${amount}`;
+      return t.direction === 'upload'
+        ? tr('session.files.uploading', {amount})
+        : tr('session.files.downloading', {amount});
     case 'done':
       return t.direction === 'upload'
-        ? `Uploaded · ${formatBytes(t.bytes)}`
-        : `Downloaded · ${formatBytes(t.bytes)}`;
+        ? tr('session.files.uploaded', {amount: formatBytes(t.bytes)})
+        : tr('session.files.downloaded', {amount: formatBytes(t.bytes)});
     case 'cancelled':
-      return 'Cancelled';
+      return tr('session.files.cancelled');
     case 'failed':
-      return t.error ? `Failed: ${t.error}` : 'Failed';
+      return t.error ? tr('session.files.failedWithError', {error: t.error}) : tr('session.files.failed');
   }
 }

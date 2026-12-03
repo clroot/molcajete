@@ -1,6 +1,7 @@
 // Connection form fields per guacd protocol. Parameters not listed here
 // are edited as free key/value pairs.
-import {AUTOMATIC_SCALE_LABEL, SCALE_OPTIONS} from '../session/displayScale';
+import {translate, type TranslateFn} from '../i18n';
+import {SCALE_OPTIONS, automaticScaleLabel} from '../session/displayScale';
 
 export type FieldKind = 'text' | 'password' | 'number' | 'multiline' | 'switch' | 'select';
 
@@ -29,210 +30,228 @@ export type Protocol = {
   fields: ParameterField[];
 };
 
-const hostname: ParameterField = {
-  name: 'hostname',
-  label: 'Hostname',
-  kind: 'text',
-  placeholder: '192.168.0.10',
-  isRequired: true,
-};
 /** guacd uses the protocol's standard port when none is given. */
-const port = (defaultPort: number): ParameterField => ({
+const port = (defaultPort: number, t: TranslateFn): ParameterField => ({
   name: 'port',
-  label: 'Port',
+  label: t('connections.protocols.port'),
   kind: 'number',
   placeholder: String(defaultPort),
 });
-const username: ParameterField = {name: 'username', label: 'Username', kind: 'text'};
-const password: ParameterField = {
-  name: 'password',
-  label: 'Password',
-  kind: 'password',
-  description: 'Leave it empty to type it in when connecting instead of storing it.',
-};
 
-/** What users may do in a session; every protocol has these. */
-const INPUT_RESTRICTIONS: ParameterField[] = [
-  {
-    name: 'read-only',
-    label: 'Read-only',
+export function getProtocols(t: TranslateFn = translate): Protocol[] {
+  const hostname: ParameterField = {
+    name: 'hostname',
+    label: t('connections.protocols.hostname'),
+    kind: 'text',
+    placeholder: '192.168.0.10',
+    isRequired: true,
+  };
+  const username: ParameterField = {name: 'username', label: t('common.username'), kind: 'text'};
+  const password: ParameterField = {
+    name: 'password',
+    label: t('common.password'),
+    kind: 'password',
+    description: t('connections.protocols.passwordDescription'),
+  };
+
+  /** What users may do in a session; every protocol has these. */
+  const inputRestrictions: ParameterField[] = [
+    {
+      name: 'read-only',
+      label: t('connections.protocols.readOnly'),
+      kind: 'switch',
+      description: t('connections.protocols.readOnlyDescription'),
+      section: 'input',
+    },
+    {
+      name: 'disable-copy',
+      label: t('connections.protocols.disableCopy'),
+      kind: 'switch',
+      description: t('connections.protocols.disableCopyDescription'),
+      section: 'input',
+    },
+    {
+      name: 'disable-paste',
+      label: t('connections.protocols.disablePaste'),
+      kind: 'switch',
+      description: t('connections.protocols.disablePasteDescription'),
+      section: 'input',
+    },
+  ];
+
+  const trafficNote = t('connections.protocols.trafficNote');
+
+  /**
+   * Desktop effects an RDP connection asks the server to turn off unless
+   * these are set; on, they store guacd's `true`, off they store nothing.
+   */
+  const rdpVisualEffects: ParameterField[] = [
+    {
+      name: 'enable-wallpaper',
+      label: t('connections.protocols.rdp.wallpaper'),
+      description: t('connections.protocols.rdp.wallpaperDesc'),
+    },
+    {
+      name: 'enable-theming',
+      label: t('connections.protocols.rdp.theming'),
+      description: t('connections.protocols.rdp.themingDesc'),
+    },
+    {
+      name: 'enable-font-smoothing',
+      label: t('connections.protocols.rdp.fontSmoothing'),
+      description: t('connections.protocols.rdp.fontSmoothingDesc'),
+    },
+    {
+      name: 'enable-full-window-drag',
+      label: t('connections.protocols.rdp.fullWindowDrag'),
+      description: t('connections.protocols.rdp.fullWindowDragDesc'),
+    },
+    {
+      name: 'enable-desktop-composition',
+      label: t('connections.protocols.rdp.composition'),
+      description: t('connections.protocols.rdp.compositionDesc'),
+    },
+    {
+      name: 'enable-menu-animations',
+      label: t('connections.protocols.rdp.menuAnimations'),
+      description: t('connections.protocols.rdp.menuAnimationsDesc'),
+    },
+  ].map(field => ({
+    ...field,
     kind: 'switch',
-    description: 'Users see the session, but their keys, clicks and touches are not sent.',
-    section: 'input',
-  },
-  {
-    name: 'disable-copy',
-    label: 'Block copying from the remote side',
-    kind: 'switch',
-    description: "Text copied on the remote computer does not reach the user's clipboard.",
-    section: 'input',
-  },
-  {
-    name: 'disable-paste',
-    label: 'Block pasting into the remote side',
-    kind: 'switch',
-    description: "The user's clipboard is not sent to the remote computer.",
-    section: 'input',
-  },
-];
+    description: `${field.description} ${trafficNote}`,
+    section: 'visual-effects',
+  }));
 
-const TRAFFIC_NOTE = 'Sends more over the network.';
+  const protocols: Protocol[] = [
+    {
+      value: 'vnc',
+      label: 'VNC',
+      fields: [
+        hostname,
+        port(5900, t),
+        {...username, description: t('connections.protocols.vncUsernameDescription')},
+        password,
+      ],
+    },
+    {
+      value: 'rdp',
+      label: 'RDP',
+      fields: [
+        hostname,
+        port(3389, t),
+        username,
+        password,
+        {name: 'domain', label: t('connections.protocols.rdp.domain'), kind: 'text'},
+        {
+          name: 'security',
+          label: t('connections.protocols.rdp.security'),
+          kind: 'select',
+          options: [
+            {value: 'any', label: t('connections.protocols.rdp.security.any')},
+            {value: 'nla', label: t('connections.protocols.rdp.security.nla')},
+            {value: 'nla-ext', label: t('connections.protocols.rdp.security.nlaExt')},
+            {value: 'tls', label: t('connections.protocols.rdp.security.tls')},
+            {value: 'rdp', label: t('connections.protocols.rdp.security.rdp')},
+            {value: 'vmconnect', label: t('connections.protocols.rdp.security.vmconnect')},
+          ],
+        },
+        {
+          name: 'ignore-cert',
+          label: t('connections.protocols.rdp.ignoreCert'),
+          kind: 'switch',
+          description: t('connections.protocols.rdp.ignoreCertDesc'),
+        },
+        {
+          name: 'server-layout',
+          label: t('connections.protocols.rdp.serverLayout'),
+          kind: 'select',
+          description: t('connections.protocols.rdp.serverLayoutDesc'),
+          options: [
+            {value: 'en-us-qwerty', label: t('connections.protocols.rdp.layout.enUs')},
+            {value: 'ko-kr-qwerty', label: t('connections.protocols.rdp.layout.koKr')},
+            {value: 'failsafe', label: t('connections.protocols.rdp.layout.failsafe')},
+          ],
+        },
+        {
+          name: 'resize-method',
+          label: t('connections.protocols.rdp.resizeMethod'),
+          kind: 'switch',
+          description: t('connections.protocols.rdp.resizeMethodDesc'),
+          onValue: 'display-update',
+          defaultValue: 'display-update',
+        },
+        {
+          name: 'dpi',
+          label: t('connections.protocols.rdp.dpi'),
+          kind: 'select',
+          description: t('connections.protocols.rdp.dpiDesc'),
+          placeholder: automaticScaleLabel(t),
+          options: SCALE_OPTIONS,
+        },
+        ...rdpVisualEffects,
+      ],
+    },
+    {
+      value: 'ssh',
+      label: 'SSH',
+      fields: [
+        hostname,
+        port(22, t),
+        username,
+        password,
+        {
+          name: 'private-key',
+          label: t('connections.protocols.ssh.privateKey'),
+          kind: 'multiline',
+          placeholder: '-----BEGIN OPENSSH PRIVATE KEY-----',
+        },
+        {name: 'passphrase', label: t('connections.protocols.ssh.passphrase'), kind: 'password'},
+        {name: 'font-size', label: t('connections.protocols.ssh.fontSize'), kind: 'number'},
+      ],
+    },
+    {
+      value: 'telnet',
+      label: 'Telnet',
+      fields: [
+        hostname,
+        port(23, t),
+        username,
+        password,
+        {name: 'font-size', label: t('connections.protocols.ssh.fontSize'), kind: 'number'},
+      ],
+    },
+    {
+      value: 'kubernetes',
+      label: 'Kubernetes',
+      fields: [
+        hostname,
+        port(8080, t),
+        {
+          name: 'namespace',
+          label: t('connections.protocols.k8s.namespace'),
+          kind: 'text',
+          placeholder: 'default',
+        },
+        {name: 'pod', label: t('connections.protocols.k8s.pod'), kind: 'text'},
+        {name: 'container', label: t('connections.protocols.k8s.container'), kind: 'text'},
+        {name: 'use-ssl', label: t('connections.protocols.k8s.useSsl'), kind: 'switch'},
+        {name: 'ignore-cert', label: t('connections.protocols.rdp.ignoreCert'), kind: 'switch'},
+      ],
+    },
+  ];
 
-/**
- * Desktop effects an RDP connection asks the server to turn off unless
- * these are set; on, they store guacd's `true`, off they store nothing.
- */
-const RDP_VISUAL_EFFECTS: ParameterField[] = [
-  {
-    name: 'enable-wallpaper',
-    label: 'Show the desktop wallpaper',
-    description: 'Instead of a plain black desktop.',
-  },
-  {
-    name: 'enable-theming',
-    label: 'Window themes',
-    description: 'Themed window borders, buttons and controls.',
-  },
-  {
-    name: 'enable-font-smoothing',
-    label: 'Font smoothing (ClearType)',
-    description: 'Text with smooth edges instead of jagged ones.',
-  },
-  {
-    name: 'enable-full-window-drag',
-    label: 'Show window contents while dragging',
-    description: 'Instead of only an outline.',
-  },
-  {
-    name: 'enable-desktop-composition',
-    label: 'Desktop composition (transparency, shadows)',
-    description: 'Transparent window borders and shadows.',
-  },
-  {name: 'enable-menu-animations', label: 'Menu animations', description: 'Menus fade and slide open.'},
-].map(field => ({
-  ...field,
-  kind: 'switch',
-  description: `${field.description} ${TRAFFIC_NOTE}`,
-  section: 'visual-effects',
-}));
+  return protocols.map(protocol => ({
+    ...protocol,
+    fields: [...protocol.fields, ...inputRestrictions],
+  }));
+}
 
-const withInputRestrictions = (protocol: Protocol): Protocol => ({
-  ...protocol,
-  fields: [...protocol.fields, ...INPUT_RESTRICTIONS],
-});
+export const PROTOCOLS: Protocol[] = getProtocols();
 
-const PROTOCOL_SETTINGS: Protocol[] = [
-  {
-    value: 'vnc',
-    label: 'VNC',
-    fields: [
-      hostname,
-      port(5900),
-      {...username, description: 'Only for servers that ask for one.'},
-      password,
-    ],
-  },
-  {
-    value: 'rdp',
-    label: 'RDP',
-    fields: [
-      hostname,
-      port(3389),
-      username,
-      password,
-      {name: 'domain', label: 'Domain', kind: 'text'},
-      {
-        name: 'security',
-        label: 'Security mode',
-        kind: 'select',
-        options: [
-          {value: 'any', label: 'Negotiate (any)'},
-          {value: 'nla', label: 'NLA'},
-          {value: 'nla-ext', label: 'Extended NLA'},
-          {value: 'tls', label: 'TLS'},
-          {value: 'rdp', label: 'RDP encryption'},
-          {value: 'vmconnect', label: 'Hyper-V / VMConnect'},
-        ],
-      },
-      {
-        name: 'ignore-cert',
-        label: 'Ignore server certificate',
-        kind: 'switch',
-        description: 'Accept self-signed certificates.',
-      },
-      {
-        name: 'server-layout',
-        label: 'Keyboard layout',
-        kind: 'select',
-        description:
-          'The layout of the remote session. Korean lets the remote computer compose Hangul and enables its 한/영 and 한자 keys.',
-        options: [
-          {value: 'en-us-qwerty', label: 'English (US)'},
-          {value: 'ko-kr-qwerty', label: 'Korean'},
-          {value: 'failsafe', label: 'Any (send text as Unicode)'},
-        ],
-      },
-      {
-        name: 'resize-method',
-        label: 'Resize the remote desktop to the window',
-        kind: 'switch',
-        description: 'The remote desktop takes the size of the browser window and follows it.',
-        onValue: 'display-update',
-        defaultValue: 'display-update',
-      },
-      {
-        name: 'dpi',
-        label: 'Display scale',
-        kind: 'select',
-        description: 'Size of text and apps on the remote desktop.',
-        placeholder: AUTOMATIC_SCALE_LABEL,
-        options: SCALE_OPTIONS,
-      },
-      ...RDP_VISUAL_EFFECTS,
-    ],
-  },
-  {
-    value: 'ssh',
-    label: 'SSH',
-    fields: [
-      hostname,
-      port(22),
-      username,
-      password,
-      {
-        name: 'private-key',
-        label: 'Private key',
-        kind: 'multiline',
-        placeholder: '-----BEGIN OPENSSH PRIVATE KEY-----',
-      },
-      {name: 'passphrase', label: 'Key passphrase', kind: 'password'},
-      {name: 'font-size', label: 'Font size', kind: 'number'},
-    ],
-  },
-  {
-    value: 'telnet',
-    label: 'Telnet',
-    fields: [hostname, port(23), username, password, {name: 'font-size', label: 'Font size', kind: 'number'}],
-  },
-  {
-    value: 'kubernetes',
-    label: 'Kubernetes',
-    fields: [
-      hostname,
-      port(8080),
-      {name: 'namespace', label: 'Namespace', kind: 'text', placeholder: 'default'},
-      {name: 'pod', label: 'Pod', kind: 'text'},
-      {name: 'container', label: 'Container', kind: 'text'},
-      {name: 'use-ssl', label: 'Use TLS', kind: 'switch'},
-      {name: 'ignore-cert', label: 'Ignore server certificate', kind: 'switch'},
-    ],
-  },
-];
-
-export const PROTOCOLS: Protocol[] = PROTOCOL_SETTINGS.map(withInputRestrictions);
-
-export function protocolInfo(value: string): Protocol {
-  return PROTOCOLS.find(p => p.value === value) ?? PROTOCOLS[0];
+export function protocolInfo(value: string, t: TranslateFn = translate): Protocol {
+  const protocols = getProtocols(t);
+  return protocols.find(p => p.value === value) ?? protocols[0];
 }
 
 export function protocolLabel(value: string): string {

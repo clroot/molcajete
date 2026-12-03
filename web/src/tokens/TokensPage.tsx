@@ -13,6 +13,7 @@ import {useToast} from '@astryxdesign/core/Toast';
 import {CommandLineIcon} from '@heroicons/react/24/outline';
 import {api, type ApiToken, type CreatedApiToken, type User} from '../api';
 import {useApiData} from '../useApiData';
+import {useT} from '../i18n';
 import PageFrame from '../shell/PageFrame';
 import AsyncContent from '../shell/AsyncContent';
 import ConfirmDeleteDialog from '../shell/ConfirmDeleteDialog';
@@ -24,6 +25,7 @@ type Scope = 'mine' | 'all';
 
 /** The signed-in user's API tokens; administrators can list everyone's. */
 export default function TokensPage({user}: {user: User}) {
+  const t = useT();
   const [scope, setScope] = useState<Scope>('mine');
   const tokens = useApiData(useCallback(() => api.apiTokens(scope), [scope]));
   const [isCreating, setIsCreating] = useState(false);
@@ -34,11 +36,11 @@ export default function TokensPage({user}: {user: User}) {
   const columns: TableColumn<ApiToken>[] = [
     {
       key: 'name',
-      header: 'Token',
-      renderCell: t => (
+      header: t('tokens.page.colToken'),
+      renderCell: token => (
         <VStack gap={0.5} hAlign="start">
-          <Text weight="medium">{t.name}</Text>
-          <Code color="secondary">{`${t.prefix}…`}</Code>
+          <Text weight="medium">{token.name}</Text>
+          <Code color="secondary">{`${token.prefix}…`}</Code>
         </VStack>
       ),
     },
@@ -46,62 +48,62 @@ export default function TokensPage({user}: {user: User}) {
       ? [
           {
             key: 'username',
-            header: 'Owner',
+            header: t('tokens.page.colOwner'),
             width: pixel(160),
-            renderCell: (t: ApiToken) => <Text>{t.username}</Text>,
+            renderCell: (token: ApiToken) => <Text>{token.username}</Text>,
           },
         ]
       : []),
     {
       key: 'allowedIps',
-      header: 'Allowed from',
+      header: t('tokens.page.colAllowedFrom'),
       width: pixel(200),
-      renderCell: t =>
-        t.allowedIps.length === 0 ? (
-          <Text color="secondary">Any address</Text>
+      renderCell: token =>
+        token.allowedIps.length === 0 ? (
+          <Text color="secondary">{t('tokens.page.anyAddress')}</Text>
         ) : (
-          <Text>{t.allowedIps.join(', ')}</Text>
+          <Text>{token.allowedIps.join(', ')}</Text>
         ),
     },
     {
       key: 'lastUsedAt',
-      header: 'Last used',
+      header: t('tokens.page.colLastUsed'),
       width: pixel(200),
-      renderCell: t =>
-        t.lastUsedAt === null ? (
-          <Text color="secondary">Never</Text>
+      renderCell: token =>
+        token.lastUsedAt === null ? (
+          <Text color="secondary">{t('common.never')}</Text>
         ) : (
           <VStack gap={0.5}>
-            <Timestamp value={t.lastUsedAt} format="auto" color="primary" type="body" />
-            {t.lastUsedFrom && <Text color="secondary">{t.lastUsedFrom}</Text>}
+            <Timestamp value={token.lastUsedAt} format="auto" color="primary" type="body" />
+            {token.lastUsedFrom && <Text color="secondary">{token.lastUsedFrom}</Text>}
           </VStack>
         ),
     },
     {
       key: 'expiresAt',
-      header: 'Expires',
+      header: t('tokens.page.colExpires'),
       width: pixel(180),
-      renderCell: t =>
-        isExpired(t) ? (
+      renderCell: token =>
+        isExpired(token) ? (
           <HStack gap={2} vAlign="center">
-            <StatusDot variant="error" label="Expired" />
-            <Text>Expired</Text>
+            <StatusDot variant="error" label={t('tokens.page.expired')} />
+            <Text>{t('tokens.page.expired')}</Text>
           </HStack>
         ) : (
-          <Timestamp value={t.expiresAt} format="date" color="primary" type="body" />
+          <Timestamp value={token.expiresAt} format="date" color="primary" type="body" />
         ),
     },
     {
       key: 'actions',
-      header: 'Actions',
+      header: t('common.actions'),
       align: 'end',
       width: pixel(80),
-      renderCell: t => (
+      renderCell: token => (
         <HStack hAlign="end">
           <MoreMenu
             size="sm"
-            label={`Options for ${t.name}`}
-            items={[{label: 'Revoke', onClick: () => setRevoking(t)}]}
+            label={t('common.optionsFor', {name: token.name})}
+            items={[{label: t('tokens.page.revoke'), onClick: () => setRevoking(token)}]}
           />
         </HStack>
       ),
@@ -110,20 +112,23 @@ export default function TokensPage({user}: {user: User}) {
 
   return (
     <PageFrame
-      title="API tokens"
-      description="For scripts and other applications: each acts as its owner, with the owner's role and access."
+      title={t('tokens.page.title')}
+      description={t('tokens.page.description')}
       action={
         <HStack gap={3} vAlign="center" wrap="wrap">
           {user.isAdmin && (
-            <SegmentedControl label="Whose tokens" value={scope} onChange={value => setScope(value as Scope)}>
-              <SegmentedControlItem value="mine" label="Mine" />
-              <SegmentedControlItem value="all" label="Everyone's" />
+            <SegmentedControl
+              label={t('tokens.page.scopeLabel')}
+              value={scope}
+              onChange={value => setScope(value as Scope)}>
+              <SegmentedControlItem value="mine" label={t('tokens.page.scopeMine')} />
+              <SegmentedControlItem value="all" label={t('tokens.page.scopeAll')} />
             </SegmentedControl>
           )}
-          <Button label="New token" variant="primary" onClick={() => setIsCreating(true)} />
+          <Button label={t('tokens.page.newToken')} variant="primary" onClick={() => setIsCreating(true)} />
         </HStack>
       }>
-      <AsyncContent data={tokens} errorTitle="Could not load API tokens">
+      <AsyncContent data={tokens} errorTitle={t('tokens.page.loadError')}>
         {list => (
           <Table
             data={list}
@@ -133,8 +138,8 @@ export default function TokensPage({user}: {user: User}) {
             emptyState={
               <EmptyState
                 icon={<CommandLineIcon width={32} height={32} />}
-                title="No API tokens"
-                description="Create one for a script or an application that uses molcajete's API."
+                title={t('tokens.page.emptyTitle')}
+                description={t('tokens.page.emptyDescription')}
               />
             }
           />
@@ -155,13 +160,13 @@ export default function TokensPage({user}: {user: User}) {
 
       <ConfirmDeleteDialog
         target={revoking}
-        title={t => `Revoke ${t.name}?`}
-        description="Anything still using it is refused from now on, and the session links it made stop working."
-        actionLabel="Revoke"
-        onDelete={t => api.revokeApiToken(t.id)}
+        title={token => t('tokens.page.revokeTitle', {name: token.name})}
+        description={t('tokens.page.revokeDescription')}
+        actionLabel={t('tokens.page.revoke')}
+        onDelete={token => api.revokeApiToken(token.id)}
         onClose={revoked => {
           if (revoked) {
-            showToast({body: 'Revoked the token.'});
+            showToast({body: t('tokens.page.revokedToast')});
             tokens.reload();
           }
           setRevoking(null);
