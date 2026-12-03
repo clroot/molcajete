@@ -53,6 +53,17 @@ export const koSession = {
   'session.menu.files': '파일',
   'session.menu.clipboard': '클립보드',
   'session.menu.clipboardDisabled': '이 연결에서는 복사 및 붙여넣기가 꺼져 있습니다.',
+  'session.menu.clipboardSync': '클립보드 자동 동기화',
+  'session.menu.clipboardSyncBoth': '이 기기와 원격 세션의 클립보드를 양방향으로 자동 동기화합니다.',
+  'session.menu.clipboardSyncCopyOnly': '원격 세션에서 복사한 텍스트를 이 기기로 자동 동기화합니다.',
+  'session.menu.clipboardSyncPasteOnly': '이 기기에서 복사한 텍스트를 원격 세션으로 자동 전송합니다.',
+  'session.menu.clipboardAllow': '클립보드 접근 허용',
+  'session.menu.clipboardPermissionPrompt':
+    '이 기기에서 복사한 텍스트를 원격 세션으로 자동 전송하려면 클립보드 접근을 허용하세요.',
+  'session.menu.clipboardPermissionDenied':
+    '브라우저 설정에서 클립보드 접근이 차단되어 있습니다. 아래 입력란으로 직접 전송할 수 있습니다.',
+  'session.menu.clipboardAutoPasteUnsupported':
+    '이 브라우저는 백그라운드 클립보드 읽기를 지원하지 않습니다. 아래 입력란으로 텍스트를 전송하세요.',
   'session.menu.clipboardBoth':
     '여기에 입력한 텍스트는 원격 클립보드로 전송되며, 원격에서 복사한 내용은 여기에 표시됩니다.',
   'session.menu.clipboardCopyOnly':
@@ -115,6 +126,7 @@ export const koSession = {
     '브라우저에서 선택 영역 복사를 허용하지 않았습니다. {key}를 눌러 복사하세요.',
   'session.copy.blocked': '브라우저에서 선택 영역 복사를 허용하지 않았습니다.',
   'session.copy.offerCopy': '브라우저가 선택 영역을 자동으로 복사하지 못했습니다.',
+  'session.copy.offerCopyDesktop': '원격 클립보드 내용을 자동으로 복사하지 못했습니다.',
   'session.copy.button': '복사',
 
   'session.badges.linkOpenHint': '{key} + 클릭으로 새 탭에서 열기',

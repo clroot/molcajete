@@ -64,7 +64,10 @@ The repository includes pre-wired Docker Compose stacks for testing jump hosts, 
 Press **Ctrl+Alt+Shift** (or tap the menu button) to open the session menu:
 
 - **Files**: opens the file transfer panel for SSH (SFTP) and RDP (shared drive) connections when file transfer is enabled. Dragging files directly onto the session also uploads them.
-- **Clipboard**: view and edit clipboard text when copying or pasting is allowed.
+- **Clipboard**: syncs clipboard text automatically when copying or pasting is allowed, with a per-connection **Sync clipboard automatically** switch and a manual **Clipboard** text field as a fallback.
+  - On browsers that support the `clipboard-read` permission (such as Chrome and Edge over HTTPS or `localhost`), granting access once sends local clipboard changes to the remote session automatically on focus and interaction.
+  - Text copied on the remote side is written to the local clipboard automatically (or offered via a **Copy** toast when the browser blocks background writes).
+  - On browsers without background clipboard read access or over plain HTTP, use the **Clipboard** text field in the session menu.
 - **Display** (VNC / RDP):
   - **Remote scale** (RDP): Automatic (matches browser `devicePixelRatio` × 96 DPI) or a fixed scale from 100% to 300%, remembered per connection in `localStorage`.
   - **Resize to window** (RDP): keeps the remote desktop sized to the browser viewport via Display Control. Disabled when the server does not support Display Control.
