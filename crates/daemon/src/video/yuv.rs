@@ -14,6 +14,16 @@ pub(crate) enum ChromaLayout {
     SemiPlanar,
 }
 
+/// An even-aligned rectangle within a video frame that changed since the
+/// previous frame, in pixels relative to the video area's top-left corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
 impl ChromaLayout {
     /// The matching ffmpeg `-pix_fmt` name.
     pub(crate) fn ffmpeg_name(self) -> &'static str {
@@ -235,6 +245,142 @@ fn row_pair_neon(
     n
 }
 
+/// Converts a pair of pixel rows using AVX2, 16 pixels of each row at a time,
+/// in the exact same integer arithmetic as [`row_pair_scalar`]. Returns how
+/// many pixels it converted; the rest is left to [`row_pair_scalar`].
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn row_pair_avx2(
+    top: &[[u8; 4]],
+    bottom: &[[u8; 4]],
+    y_top: &mut [u8],
+    y_bottom: &mut [u8],
+    chroma_row: &mut ChromaRow<'_>,
+) -> usize {
+    use std::arch::x86_64::*;
+
+    let n = y_top.len() / 16 * 16;
+    assert!(top.len() >= n && bottom.len() >= n && y_bottom.len() >= n);
+    match chroma_row {
+        ChromaRow::Planar(u, v) => assert!(u.len() >= n / 2 && v.len() >= n / 2),
+        ChromaRow::SemiPlanar(uv) => assert!(uv.len() >= n),
+    }
+    if n == 0 {
+        return 0;
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn unpack_rgb(px: __m256i, mask: __m256i) -> (__m256i, __m256i, __m256i) {
+        let r = _mm256_and_si256(px, mask);
+        let g = _mm256_and_si256(_mm256_srli_epi32::<8>(px), mask);
+        let b = _mm256_and_si256(_mm256_srli_epi32::<16>(px), mask);
+        (r, g, b)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn luma8(
+        r: __m256i,
+        g: __m256i,
+        b: __m256i,
+        yr: __m256i,
+        yg: __m256i,
+        yb: __m256i,
+        y_off: __m256i,
+    ) -> __m256i {
+        let sum = _mm256_add_epi32(
+            _mm256_add_epi32(_mm256_mullo_epi32(r, yr), _mm256_mullo_epi32(g, yg)),
+            _mm256_add_epi32(_mm256_mullo_epi32(b, yb), y_off),
+        );
+        _mm256_srli_epi32::<16>(sum)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn pack16_u8(lo: __m256i, hi: __m256i) -> __m128i {
+        let p16 = _mm256_packus_epi32(lo, hi);
+        let ordered = _mm256_permute4x64_epi64::<0b11_01_10_00>(p16);
+        _mm_packus_epi16(
+            _mm256_castsi256_si128(ordered),
+            _mm256_extracti128_si256::<1>(ordered),
+        )
+    }
+
+    // SAFETY: AVX2 availability was checked by the caller, and every access
+    // is within the lengths asserted above.
+    unsafe {
+        let mask_ff = _mm256_set1_epi32(0xff);
+        let yr = _mm256_set1_epi32(Y_R);
+        let yg = _mm256_set1_epi32(Y_G);
+        let yb = _mm256_set1_epi32(Y_B);
+        let y_off = _mm256_set1_epi32(Y_OFFSET);
+        let ur = _mm256_set1_epi32(U_R);
+        let ug = _mm256_set1_epi32(U_G);
+        let ub = _mm256_set1_epi32(U_B);
+        let vr = _mm256_set1_epi32(V_R);
+        let vg = _mm256_set1_epi32(V_G);
+        let vb = _mm256_set1_epi32(V_B);
+        let c_off = _mm256_set1_epi32(C_OFFSET);
+
+        for x in (0..n).step_by(16) {
+            let t0 = _mm256_loadu_si256(top.as_ptr().add(x).cast());
+            let t1 = _mm256_loadu_si256(top.as_ptr().add(x + 8).cast());
+            let b0 = _mm256_loadu_si256(bottom.as_ptr().add(x).cast());
+            let b1 = _mm256_loadu_si256(bottom.as_ptr().add(x + 8).cast());
+
+            let (rt0, gt0, bt0) = unpack_rgb(t0, mask_ff);
+            let (rt1, gt1, bt1) = unpack_rgb(t1, mask_ff);
+            let (rb0, gb0, bb0) = unpack_rgb(b0, mask_ff);
+            let (rb1, gb1, bb1) = unpack_rgb(b1, mask_ff);
+
+            let yt_lo = luma8(rt0, gt0, bt0, yr, yg, yb, y_off);
+            let yt_hi = luma8(rt1, gt1, bt1, yr, yg, yb, y_off);
+            let yb_lo = luma8(rb0, gb0, bb0, yr, yg, yb, y_off);
+            let yb_hi = luma8(rb1, gb1, bb1, yr, yg, yb, y_off);
+
+            _mm_storeu_si128(y_top.as_mut_ptr().add(x).cast(), pack16_u8(yt_lo, yt_hi));
+            _mm_storeu_si128(y_bottom.as_mut_ptr().add(x).cast(), pack16_u8(yb_lo, yb_hi));
+
+            // Sum 2x2 blocks: vertical pairs, then horizontal pairs across halves.
+            let r_sum = _mm256_hadd_epi32(_mm256_add_epi32(rt0, rb0), _mm256_add_epi32(rt1, rb1));
+            let g_sum = _mm256_hadd_epi32(_mm256_add_epi32(gt0, gb0), _mm256_add_epi32(gt1, gb1));
+            let b_sum = _mm256_hadd_epi32(_mm256_add_epi32(bt0, bb0), _mm256_add_epi32(bt1, bb1));
+
+            let u = _mm256_srli_epi32::<18>(_mm256_add_epi32(
+                _mm256_add_epi32(_mm256_mullo_epi32(r_sum, ur), _mm256_mullo_epi32(g_sum, ug)),
+                _mm256_add_epi32(_mm256_mullo_epi32(b_sum, ub), c_off),
+            ));
+            let v = _mm256_srli_epi32::<18>(_mm256_add_epi32(
+                _mm256_add_epi32(_mm256_mullo_epi32(r_sum, vr), _mm256_mullo_epi32(g_sum, vg)),
+                _mm256_add_epi32(_mm256_mullo_epi32(b_sum, vb), c_off),
+            ));
+
+            // Restore [blk0..blk7] from hadd order [blk0, blk1, blk4, blk5 | blk2, blk3, blk6, blk7].
+            let u = _mm256_permute4x64_epi64::<0b11_01_10_00>(u);
+            let v = _mm256_permute4x64_epi64::<0b11_01_10_00>(v);
+            let u16 = _mm_packus_epi32(_mm256_castsi256_si128(u), _mm256_extracti128_si256::<1>(u));
+            let v16 = _mm_packus_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v));
+            let uv8 = _mm_packus_epi16(u16, v16);
+
+            match chroma_row {
+                ChromaRow::Planar(u_row, v_row) => {
+                    _mm_storel_epi64(u_row.as_mut_ptr().add(x / 2).cast(), uv8);
+                    _mm_storel_epi64(
+                        v_row.as_mut_ptr().add(x / 2).cast(),
+                        _mm_srli_si128::<8>(uv8),
+                    );
+                }
+                ChromaRow::SemiPlanar(uv_row) => {
+                    let interleaved = _mm_unpacklo_epi8(uv8, _mm_srli_si128::<8>(uv8));
+                    _mm_storeu_si128(uv_row.as_mut_ptr().add(x).cast(), interleaved);
+                }
+            }
+        }
+    }
+    n
+}
+
 /// Converts a pair of pixel rows.
 fn row_pair(
     top: &[[u8; 4]],
@@ -242,11 +388,25 @@ fn row_pair(
     y_top: &mut [u8],
     y_bottom: &mut [u8],
     mut chroma_row: ChromaRow<'_>,
+    use_avx2: bool,
 ) {
     #[cfg(target_arch = "aarch64")]
-    let done = row_pair_neon(top, bottom, y_top, y_bottom, &mut chroma_row);
-    #[cfg(not(target_arch = "aarch64"))]
-    let done = 0;
+    let done = {
+        let _ = use_avx2;
+        row_pair_neon(top, bottom, y_top, y_bottom, &mut chroma_row)
+    };
+    #[cfg(target_arch = "x86_64")]
+    let done = if use_avx2 {
+        // SAFETY: `use_avx2` is only true when `is_x86_feature_detected!("avx2")` succeeded.
+        unsafe { row_pair_avx2(top, bottom, y_top, y_bottom, &mut chroma_row) }
+    } else {
+        0
+    };
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let done = {
+        let _ = use_avx2;
+        0
+    };
     row_pair_scalar(top, bottom, y_top, y_bottom, &mut chroma_row, done);
 }
 
@@ -272,6 +432,10 @@ pub(crate) fn convert(
         rgba.len() >= (height - 1) * rgba_stride + width * 4,
         "RGBA frame size"
     );
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let use_avx2 = false;
     enum Chroma<'a> {
         Planar(Plane<'a>, Plane<'a>),
         SemiPlanar(Plane<'a>),
@@ -295,8 +459,176 @@ pub(crate) fn convert(
             Chroma::Planar(u, v) => ChromaRow::Planar(u.row(row, width / 2), v.row(row, width / 2)),
             Chroma::SemiPlanar(uv) => ChromaRow::SemiPlanar(uv.row(row, width)),
         };
-        row_pair(top, bottom, y_top, y_bottom, chroma_row);
+        row_pair(top, bottom, y_top, y_bottom, chroma_row, use_avx2);
     }
+}
+
+/// Converts an even-aligned sub-rectangle (`x`, `y`, `w`, `h`) of an RGBA
+/// picture (`rgba_stride` bytes per row) into the matching region of `planes`.
+pub(crate) fn convert_rect(
+    rgba: &[u8],
+    rgba_stride: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    planes: Planes<'_>,
+) {
+    assert!(
+        x.is_multiple_of(2) && y.is_multiple_of(2) && w.is_multiple_of(2) && h.is_multiple_of(2),
+        "4:2:0 sub-rect must be even-aligned"
+    );
+    if w == 0 || h == 0 {
+        return;
+    }
+    let rgba_off = y * rgba_stride + x * 4;
+    fn slice_plane<'a>(
+        p: Plane<'a>,
+        row_off: usize,
+        col_off: usize,
+        rows: usize,
+        cols: usize,
+    ) -> Plane<'a> {
+        let start = row_off * p.stride + col_off;
+        let len = (rows - 1) * p.stride + cols;
+        Plane {
+            data: &mut p.data[start..][..len],
+            stride: p.stride,
+        }
+    }
+    let sub_planes = match planes {
+        Planes::Planar { y: yp, u, v } => Planes::Planar {
+            y: slice_plane(yp, y, x, h, w),
+            u: slice_plane(u, y / 2, x / 2, h / 2, w / 2),
+            v: slice_plane(v, y / 2, x / 2, h / 2, w / 2),
+        },
+        Planes::SemiPlanar { y: yp, uv } => Planes::SemiPlanar {
+            y: slice_plane(yp, y, x, h, w),
+            uv: slice_plane(uv, y / 2, x, h / 2, w),
+        },
+    };
+    convert(&rgba[rgba_off..], rgba_stride, w, h, sub_planes);
+}
+
+/// Converts an even-aligned sub-rectangle (`x`, `y`, `w`, `h`) of an RGBA
+/// frame (`width` × `height`) in place inside an existing YUV420 buffer `out`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rgba_to_yuv420_rect(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    layout: ChromaLayout,
+    out: &mut [u8],
+) {
+    assert_eq!(rgba.len(), width * height * 4, "RGBA frame size");
+    assert_eq!(out.len(), frame_len(width, height), "YUV buffer size");
+    assert!(x + w <= width && y + h <= height, "sub-rect out of bounds");
+    if w == 0 || h == 0 {
+        return;
+    }
+    let luma_len = width * height;
+    let (y_plane, chroma) = out.split_at_mut(luma_len);
+    let y_plane = Plane {
+        data: y_plane,
+        stride: width,
+    };
+    let planes = match layout {
+        ChromaLayout::Planar => {
+            let (u, v) = chroma.split_at_mut(luma_len / 4);
+            Planes::Planar {
+                y: y_plane,
+                u: Plane {
+                    data: u,
+                    stride: width / 2,
+                },
+                v: Plane {
+                    data: v,
+                    stride: width / 2,
+                },
+            }
+        }
+        ChromaLayout::SemiPlanar => Planes::SemiPlanar {
+            y: y_plane,
+            uv: Plane {
+                data: chroma,
+                stride: width,
+            },
+        },
+    };
+    convert_rect(rgba, width * 4, x, y, w, h, planes);
+}
+
+/// Returns whether `dirty` is a valid non-empty set of even-aligned rectangles
+/// inside `width` × `height` covering strictly less than `max_num / max_den`
+/// of the frame.
+pub(crate) fn can_update_incremental(
+    width: usize,
+    height: usize,
+    dirty: Option<&[DirtyRect]>,
+    max_num: usize,
+    max_den: usize,
+) -> Option<&[DirtyRect]> {
+    let rects = dirty.filter(|r| !r.is_empty())?;
+    let mut dirty_pixels = 0usize;
+    for r in rects {
+        let (rx, ry, rw, rh) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize);
+        if !rx.is_multiple_of(2)
+            || !ry.is_multiple_of(2)
+            || !rw.is_multiple_of(2)
+            || !rh.is_multiple_of(2)
+            || rx.checked_add(rw).is_none_or(|end| end > width)
+            || ry.checked_add(rh).is_none_or(|end| end > height)
+        {
+            return None;
+        }
+        dirty_pixels = dirty_pixels.saturating_add(rw.saturating_mul(rh));
+    }
+    let total = width.saturating_mul(height);
+    (dirty_pixels.saturating_mul(max_den) < total.saturating_mul(max_num)).then_some(rects)
+}
+
+/// Updates `yuv` from `rgba`, converting only `dirty` rectangles when `valid`
+/// is true and `dirty` covers strictly less than `max_num / max_den` of the
+/// frame; otherwise converts the whole frame and sets `valid = true`. Returns
+/// whether incremental conversion was used.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn update_yuv420(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    layout: ChromaLayout,
+    yuv: &mut Vec<u8>,
+    valid: &mut bool,
+    dirty: Option<&[DirtyRect]>,
+    max_num: usize,
+    max_den: usize,
+) -> bool {
+    if *valid
+        && yuv.len() == frame_len(width, height)
+        && let Some(rects) = can_update_incremental(width, height, dirty, max_num, max_den)
+    {
+        for r in rects {
+            rgba_to_yuv420_rect(
+                rgba,
+                width,
+                height,
+                r.x as usize,
+                r.y as usize,
+                r.w as usize,
+                r.h as usize,
+                layout,
+                yuv,
+            );
+        }
+        return true;
+    }
+    rgba_to_yuv420(rgba, width, height, layout, yuv);
+    *valid = true;
+    false
 }
 
 /// Converts an RGBA frame (top row first, alpha ignored) into `out`, which
@@ -479,6 +811,34 @@ mod tests {
                     after.as_secs_f64() * 1000.0
                 );
             }
+        }
+        // Incremental 4 x 64x64 dirty tiles inside a 1920x1080 buffer.
+        let (w, h) = (1920, 1080);
+        let rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 255) as u8).collect();
+        for layout in [ChromaLayout::Planar, ChromaLayout::SemiPlanar] {
+            let mut out = Vec::new();
+            rgba_to_yuv420(&rgba, w, h, layout, &mut out);
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                for (rx, ry) in [(64, 64), (320, 128), (640, 512), (1280, 768)] {
+                    rgba_to_yuv420_rect(
+                        std::hint::black_box(&rgba),
+                        w,
+                        h,
+                        rx,
+                        ry,
+                        64,
+                        64,
+                        layout,
+                        &mut out,
+                    );
+                }
+            }
+            let elapsed = start.elapsed() / 200;
+            eprintln!(
+                "{layout:?} 1920x1080 4x64x64 dirty tiles: {:.3} ms per frame",
+                elapsed.as_secs_f64() * 1000.0
+            );
         }
     }
 
@@ -715,5 +1075,55 @@ mod tests {
         let index = w / 2 + 1;
         assert!((planar[w * h + index] as f64 - u).abs() <= 1.0);
         assert!((planar[w * h + chroma + index] as f64 - v).abs() <= 1.0);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_matches_reference() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for (w, h) in [(16, 2), (32, 4), (48, 6), (64, 4), (130, 6)] {
+            let rgba = test_picture(w, h, 9);
+            for layout in [ChromaLayout::Planar, ChromaLayout::SemiPlanar] {
+                let mut expected = Vec::new();
+                reference::rgba_to_yuv420(&rgba, w, h, layout, &mut expected);
+                let mut actual = Vec::new();
+                rgba_to_yuv420(&rgba, w, h, layout, &mut actual);
+                assert_eq!(actual, expected, "avx2 {w}x{h} {layout:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn convert_rect_matches_full_conversion() {
+        let (w, h) = (198, 134);
+        let mut rgba = test_picture(w, h, 11);
+        let mut mutated = test_picture(w, h, 99);
+        let rects = [
+            (0, 0, 18, 12),
+            (64, 32, 64, 64),
+            (160, 100, 38, 34), // touches right & bottom edges, non-16 width
+        ];
+        for layout in [ChromaLayout::Planar, ChromaLayout::SemiPlanar] {
+            let mut yuv = Vec::new();
+            rgba_to_yuv420(&rgba, w, h, layout, &mut yuv);
+            let mut updated_rgba = rgba.clone();
+            for &(rx, ry, rw, rh) in &rects {
+                for row in ry..ry + rh {
+                    let off = (row * w + rx) * 4;
+                    let len = rw * 4;
+                    updated_rgba[off..][..len].copy_from_slice(&mutated[off..][..len]);
+                }
+            }
+            for &(rx, ry, rw, rh) in &rects {
+                rgba_to_yuv420_rect(&updated_rgba, w, h, rx, ry, rw, rh, layout, &mut yuv);
+            }
+            let mut expected = Vec::new();
+            rgba_to_yuv420(&updated_rgba, w, h, layout, &mut expected);
+            assert_eq!(yuv, expected, "convert_rect {layout:?}");
+            // Keep `rgba` and `mutated` untouched for next layout.
+            let _ = (&mut rgba, &mut mutated);
+        }
     }
 }

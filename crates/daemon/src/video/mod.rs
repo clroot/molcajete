@@ -41,6 +41,7 @@ use tracing::{debug, warn};
 
 pub use decode::{PipelineDecoder, h264_decoder};
 pub use molcajete_protocol::video::VideoCodec;
+pub use yuv::DirtyRect;
 
 #[derive(Clone, Debug)]
 pub struct EncoderConfig {
@@ -88,6 +89,18 @@ pub trait VideoEncoder: Send {
     ///
     /// After an error the encoder starts over: the next frame is a key frame.
     fn encode(&mut self, rgba: &[u8], force_key: bool) -> Result<EncodedFrame, VideoError>;
+
+    /// Encodes one RGBA frame where only `dirty` rectangles changed since the
+    /// previous frame (`None` means the full frame). Backends that keep a
+    /// persistent YUV buffer may skip re-converting unchanged areas.
+    fn encode_dirty(
+        &mut self,
+        rgba: &[u8],
+        _dirty: Option<&[DirtyRect]>,
+        force_key: bool,
+    ) -> Result<EncodedFrame, VideoError> {
+        self.encode(rgba, force_key)
+    }
 }
 
 /// Checks the size of an RGBA frame against the configuration.
@@ -390,7 +403,16 @@ impl VideoEncoder for Fallback {
     }
 
     fn encode(&mut self, rgba: &[u8], force_key: bool) -> Result<EncodedFrame, VideoError> {
-        let mut result = self.current.encode(rgba, force_key);
+        self.encode_dirty(rgba, None, force_key)
+    }
+
+    fn encode_dirty(
+        &mut self,
+        rgba: &[u8],
+        dirty: Option<&[DirtyRect]>,
+        force_key: bool,
+    ) -> Result<EncodedFrame, VideoError> {
+        let mut result = self.current.encode_dirty(rgba, dirty, force_key);
         while !self.started {
             let Err(err) = &result else { break };
             if matches!(err, VideoError::FrameSize { .. }) {
@@ -402,7 +424,8 @@ impl VideoEncoder for Fallback {
             };
             warn!(error = %err, next = %next.name(), "video encoder failed; trying the next backend");
             result = next.create(&self.config).and_then(|mut encoder| {
-                let frame = encoder.encode(rgba, force_key);
+                // A fresh fallback backend has no prior YUV buffer.
+                let frame = encoder.encode_dirty(rgba, None, force_key);
                 self.current = encoder;
                 frame
             });
