@@ -51,7 +51,8 @@ async fn main() -> anyhow::Result<()> {
         Some(path) => info!(path = %path.display(), "loaded configuration"),
         None => info!("no molcajeted.toml found, using default configuration"),
     }
-    molcajete_telemetry::start(&startup_config.telemetry, "molcajeted").await?;
+    let telemetry_handle =
+        molcajete_telemetry::start(&startup_config.telemetry, "molcajeted").await?;
     apply_runtime(&startup_config).await?;
 
     let listener =
@@ -85,6 +86,9 @@ async fn main() -> anyhow::Result<()> {
                         error!(error = %err, "configuration reload failed; keeping current settings");
                         continue;
                     }
+                    if let Err(err) = telemetry_handle.set_profiling(next.telemetry.profiling) {
+                        warn!(error = %err, "failed to toggle profiling on reload");
+                    }
                     info!(
                         video = ?next.video,
                         image_zstd = next.image_zstd,
@@ -92,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
                         resume_timeout = next.resume_timeout,
                         resume_timeout_ssh = next.resume_timeout_ssh,
                         resume_max_detached = next.resume_max_detached,
+                        profiling = telemetry_handle.profiling_enabled(),
                         "reloaded configuration"
                     );
                 }

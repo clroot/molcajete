@@ -1297,7 +1297,9 @@ impl Config {
         if startup_telemetry.telemetry_listen != next_telemetry.telemetry_listen {
             changed.push("telemetry.telemetry_listen");
         }
-        if startup_telemetry.profiling != next_telemetry.profiling {
+        if startup_telemetry.telemetry_listen.is_none()
+            && startup_telemetry.profiling != next_telemetry.profiling
+        {
             changed.push("telemetry.profiling");
         }
         changed

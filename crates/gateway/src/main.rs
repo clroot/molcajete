@@ -651,6 +651,7 @@ async fn reload_runtime(
     cli: &Cli,
     startup_config: &Config,
     startup_telemetry: &molcajete_telemetry::TelemetryConfig,
+    telemetry_handle: &molcajete_telemetry::TelemetryHandle,
 ) -> anyhow::Result<Vec<&'static str>> {
     let (mut next_config, _, next_telemetry, next_client_reports) =
         load_config_with_overrides(cli)?;
@@ -678,6 +679,9 @@ async fn reload_runtime(
     }
     log_runtime_integrations(&next_runtime);
     state.swap_runtime(Arc::new(next_runtime));
+    if let Err(err) = telemetry_handle.set_profiling(next_telemetry.profiling) {
+        warn!(error = %err, "failed to toggle profiling on reload");
+    }
     Ok(restart_required)
 }
 
@@ -765,7 +769,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    molcajete_telemetry::start(&startup_telemetry, "gateway").await?;
+    let telemetry_handle = molcajete_telemetry::start(&startup_telemetry, "gateway").await?;
     let listen = config.server.listen;
     match config.server.disk_static_dir() {
         Some(dir) if !dir.join("index.html").exists() => {
@@ -812,6 +816,7 @@ async fn main() -> anyhow::Result<()> {
     let reload_cli = cli.clone();
     let reload_startup_config = config.clone();
     let reload_startup_telemetry = startup_telemetry.clone();
+    let reload_telemetry_handle = telemetry_handle.clone();
     let reload_task = tokio::spawn(async move {
         while reload.changed().await.is_ok() {
             match reload_runtime(
@@ -819,6 +824,7 @@ async fn main() -> anyhow::Result<()> {
                 &reload_cli,
                 &reload_startup_config,
                 &reload_startup_telemetry,
+                &reload_telemetry_handle,
             )
             .await
             {
@@ -835,6 +841,7 @@ async fn main() -> anyhow::Result<()> {
                         guacd_port = current.config.guacd.port,
                         client_reports = current.client_reports,
                         recordings = current.config.recordings.enabled,
+                        profiling = reload_telemetry_handle.profiling_enabled(),
                         "reloaded configuration"
                     );
                 }

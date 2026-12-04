@@ -267,7 +267,9 @@ impl DaemonConfig {
         if self.telemetry.telemetry_listen != next.telemetry.telemetry_listen {
             changed.push("telemetry_listen");
         }
-        if self.telemetry.profiling != next.telemetry.profiling {
+        if self.telemetry.telemetry_listen.is_none()
+            && self.telemetry.profiling != next.telemetry.profiling
+        {
             changed.push("profiling");
         }
         changed
@@ -499,5 +501,11 @@ mod tests {
                 "profiling"
             ]
         );
+
+        let mut listening = base;
+        listening.telemetry.telemetry_listen = Some("127.0.0.1:9101".parse().unwrap());
+        let mut toggled = listening.clone();
+        toggled.telemetry.profiling = true;
+        assert!(listening.restart_required_changes(&toggled).is_empty());
     }
 }
