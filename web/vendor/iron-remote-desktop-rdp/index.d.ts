@@ -147,6 +147,16 @@ declare class DeviceEvent {
 export declare function displayControl(enable: boolean): Extension;
 
 /**
+ * Stop (`false`) or resume (`true`) the server's display updates, as a desktop client does when its window
+ * is minimized or restored.
+ *
+ * Call it on `visibilitychange`, for example.
+ * Resuming repaints the whole desktop.
+ * The call is ignored when the server does not support the Suppress Output PDU.
+ */
+export declare function displayUpdates(allow: boolean): Extension;
+
+/**
  * Result of initiating a file download via {@link RdpFileTransferProvider.downloadFile}.
  */
 export declare interface DownloadHandle {
@@ -155,6 +165,102 @@ export declare interface DownloadHandle {
     /** Promise that resolves with the downloaded file blob */
     completion: Promise<Blob>;
 }
+
+/** File metadata in a {@link DriveReply}. */
+export declare interface DriveFileInfo {
+    /** Entry name (`list` replies only). */
+    name?: string;
+    dir: boolean;
+    size: number;
+    created: number;
+    accessed: number;
+    written: number;
+    changed: number;
+    /** FILE_ATTRIBUTE_* bits (read-only 0x1, hidden 0x2, ...). */
+    attributes?: number;
+    deletePending?: boolean;
+}
+
+/** The answer to a {@link DriveRequest}. */
+export declare interface DriveReply {
+    id: number;
+    /** NTSTATUS; 0 is success. */
+    status: number;
+    /** `create`: the new handle. */
+    fileId?: number;
+    /** `create` (optional) and `stat`: the file's metadata. */
+    /** `create`: FILE_SUPERSEDED 0, OPENED 1, CREATED 2, OVERWRITTEN 3. */
+    information?: number;
+    /** `read`: the bytes read. */
+    data?: Uint8Array;
+    /** `write`: bytes written. */
+    length?: number;
+    stat?: DriveFileInfo;
+    /** `list`: matching entries, including `.` and `..` when they match. */
+    entries?: DriveFileInfo[];
+    /** `volume`: total and free bytes. */
+    total?: number;
+    free?: number;
+}
+
+export declare function driveReply(reply: DriveReply): Extension;
+
+export declare type DriveRequest = {
+    id: number;
+    deviceId: number;
+    fileId: number;
+} & ({
+    op: 'create';
+    /** `\`-separated, relative to the drive root (empty or `\` is the root). */
+    path: string;
+    desiredAccess: number;
+    /** FILE_SUPERSEDE 0, OPEN 1, CREATE 2, OPEN_IF 3, OVERWRITE 4, OVERWRITE_IF 5. */
+    disposition: number;
+    /** FILE_DIRECTORY_FILE 0x1, FILE_NON_DIRECTORY_FILE 0x40, FILE_DELETE_ON_CLOSE 0x1000, ... */
+    options: number;
+    attributes: number;
+    shareAccess: number;
+} | {
+    op: 'close' | 'stat' | 'volume' | 'reset';
+} | {
+    op: 'read';
+    offset: number;
+    length: number;
+} | {
+    op: 'write';
+    offset: number;
+    data: Uint8Array;
+}
+/** `path` is `\dir\pattern`, where the pattern may hold `*` and `?`. */
+| {
+    op: 'list';
+    path: string;
+} | {
+    op: 'setBasic';
+    created: number;
+    accessed: number;
+    written: number;
+    changed: number;
+    attributes: number;
+} | {
+    op: 'setSize';
+    size: number;
+} | {
+    op: 'setDelete';
+    delete: boolean;
+} | {
+    op: 'rename';
+    to: string;
+    replace: boolean;
+} | {
+    op: 'announced';
+    accepted: boolean;
+    resultCode: number;
+});
+
+export declare function driveRequestCallback(cb: (request: DriveRequest) => void): Extension;
+
+export declare function drives(list: RedirectedDrive[]): Extension;
 
 /**
  * A file extracted from a drag-and-drop event, with optional path metadata
@@ -200,6 +306,38 @@ export declare function enableServerPointer(enable: boolean): Extension;
  * confidentiality and peer authentication.
  */
 export declare function enableStandardRdpSecurity(enable: boolean): Extension;
+
+/**
+ * Signs in with Microsoft Entra ID (RDS AAD Auth) instead of CredSSP.
+ * The callback receives the nonce the server sent after the TLS handshake and returns the compact
+ * JWS RDP assertion, or a promise of it; `signEntraAssertion` builds one.
+ * The username and password are not needed, because the server takes the user from the access token.
+ */
+export declare function entraAssertion(sign: (serverNonce: string) => string | Promise<string>): Extension;
+
+export declare type EntraAssertionParams = {
+    /** RDP access token bound to `key` through `req_cnf`. */
+    accessToken: string;
+    /**
+     * Resource URI the access token was acquired for, without the `/user_impersonation` suffix:
+     * `ms-device-service://termsrv.wvd.microsoft.com/id/<device ID>` or `.../name/<hostname>`.
+     */
+    resourceUri: string;
+    /** Nonce the server sent after the TLS handshake. */
+    serverNonce: string;
+    /** Nonce obtained from the token endpoint with `grant_type=srv_challenge`. */
+    aadNonce: string;
+    /** Proof-of-possession key the access token is bound to. */
+    key: CryptoKeyPair;
+    /** Current time in seconds since the Unix epoch; defaults to the system clock. */
+    unixTimeSecs?: number;
+};
+
+/**
+ * Computes the `req_cnf` parameter of the token request for a proof-of-possession key:
+ * the Base64URL encoding of `{"kid":"<RFC 7638 thumbprint>"}`.
+ */
+export declare function entraReqCnf(publicKey: CryptoKey): Promise<string>;
 
 declare type EventHandler<T extends unknown[]> = (...args: T) => void;
 
@@ -455,6 +593,26 @@ export declare interface FileWriteHandle {
     readonly bytesWritten: number;
 }
 
+/**
+ * Helpers for Microsoft Entra ID sign-in (RDS AAD Auth).
+ *
+ * The application acquires the RDP access token and the AAD nonce from the Microsoft identity
+ * platform and signs the RDP assertion with a proof-of-possession key that stays in the browser.
+ * See [MS-RDPBCGR] sections 2.2.18.2.1 (RDP Assertion) and 4.11.4 (Acquiring an RDP Access Token).
+ */
+/**
+ * Generates the 2048-bit RSA proof-of-possession key the RDP access token is bound to.
+ * The private key cannot be exported.
+ */
+export declare function generateEntraPopKey(): Promise<CryptoKeyPair>;
+
+/**
+ * Offer H.264 (AVC420) on the graphics pipeline, decoded by the browser's WebCodecs `VideoDecoder`.
+ * It is offered only when `VideoDecoder.isConfigSupported` accepts Constrained Baseline H.264, and never with
+ * `legacyGraphics`.
+ */
+export declare function gfxH264(enable: boolean): Extension;
+
 export declare function init(log_level: string): Promise<void>;
 
 export declare function initiateFileCopy(files: FileInfo[]): Extension;
@@ -593,11 +751,20 @@ export declare function printerDriverName(driverName: string): Extension;
 
 export declare function printerName(name: string): Extension;
 
+/**
+ * Announces these printers instead of the single printer configured above. The
+ * list must not be empty, and names and device IDs must be unique.
+ */
+export declare function printers(list: RedirectedPrinter[]): Extension;
+
 export declare interface PrintJobStreamCallbacks {
-    onJobStart?: (fileId: number) => void;
+    /** `deviceId` is the printer the job was sent to. */
+    onJobStart?: (fileId: number, deviceId: number) => void;
     onJobData: (fileId: number, chunk: Uint8Array) => void;
     onJobComplete: (fileId: number) => void;
     onJobError?: (fileId: number) => void;
+    /** The host's answer to a printer announcement; `resultCode` is an NTSTATUS. */
+    onPrinterAnnounced?: (deviceId: number, accepted: boolean, resultCode: number) => void;
 }
 
 export declare function printJobStreamCallbacks(callbacks: PrintJobStreamCallbacks): Extension;
@@ -1114,6 +1281,28 @@ export declare interface RdpFileTransferProviderOptions {
     storageBackend?: StorageBackendPreference | FileStorageBackend;
 }
 
+/** A folder announced with {@link drives}. */
+export declare interface RedirectedDrive {
+    /** RDPDR device ID, unique among drives and printers. */
+    deviceId: number;
+    /** Name shown on the host, as in "<name> on <client name>". */
+    name: string;
+}
+
+/** A printer announced with {@link printers}. */
+export declare interface RedirectedPrinter {
+    /** Queue name shown on the host (usually with "(redirected N)" added). */
+    name: string;
+    /** Driver the host uses for the queue; defaults to `printerDriverName`, else the platform default. */
+    driverName?: string;
+    /** RDPDR device ID (a non-zero integer); the lowest free ID from 2 up when omitted. */
+    deviceId?: number;
+    /** At most one printer is the default; the first one when none is marked. */
+    isDefault?: boolean;
+    /** Whether the local queue is a network printer (default `true`). */
+    network?: boolean;
+}
+
 export declare function requestFileContents(params: {
     stream_id: number;
     file_index: number;
@@ -1173,6 +1362,12 @@ declare class SessionTerminationInfo {
     [Symbol.dispose](): void;
     reason(): string;
 }
+
+/**
+ * Signs the RDP assertion for one connection: an RS256 compact JWS over the access token and
+ * both nonces. Pass the result to the callback of the `entraAssertion` extension.
+ */
+export declare function signEntraAssertion(params: EntraAssertionParams): Promise<string>;
 
 /**
  * Storage backend preference for downloads.
