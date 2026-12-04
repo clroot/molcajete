@@ -101,6 +101,17 @@ pub trait VideoEncoder: Send {
     ) -> Result<EncodedFrame, VideoError> {
         self.encode(rgba, force_key)
     }
+
+    /// Whether [`Self::set_bitrate`] can adjust the target bitrate in place
+    /// without recreating the encoder or restarting the stream.
+    fn supports_live_bitrate(&self) -> bool {
+        false
+    }
+
+    /// Adjusts the target bitrate in place (`kbps`). Returns `true` if applied.
+    fn set_bitrate(&mut self, _bitrate_kbps: u32) -> bool {
+        false
+    }
 }
 
 /// Checks the size of an RGBA frame against the configuration.
@@ -432,5 +443,18 @@ impl VideoEncoder for Fallback {
         }
         self.started |= result.is_ok();
         result
+    }
+
+    fn supports_live_bitrate(&self) -> bool {
+        self.current.supports_live_bitrate()
+    }
+
+    fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
+        if self.current.set_bitrate(bitrate_kbps) {
+            self.config.bitrate_kbps = bitrate_kbps;
+            true
+        } else {
+            false
+        }
     }
 }

@@ -786,6 +786,27 @@ impl VideoEncoder for VideoToolboxEncoder {
             }
         }
     }
+
+    fn supports_live_bitrate(&self) -> bool {
+        true
+    }
+
+    fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
+        let bitrate = Cf::number_i32(bitrate_kbps.saturating_mul(1000) as i32);
+        if self
+            .set(
+                unsafe { kVTCompressionPropertyKey_AverageBitRate },
+                bitrate.0,
+                "AverageBitRate",
+            )
+            .is_ok()
+        {
+            self.config.bitrate_kbps = bitrate_kbps;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// Checks that the hardware encoder for `codec` really works here: a few

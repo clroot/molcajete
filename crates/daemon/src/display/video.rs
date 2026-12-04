@@ -16,13 +16,15 @@
 //! from the session menu): the video then covers the display as soon as it
 //! moves, and restarts only when the display is resized.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use molcajete_protocol::video::{VideoCodec, encode_frame};
 use molcajete_protocol::{InstructionBuilder, Status};
+use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
+use super::video_worker::{EncodeOutput, VideoWorker};
 use super::{Display, FlushStats, FormatStats, Rect, TILE};
 use crate::io::Output;
 use crate::video::{DirtyRect, EncoderConfig, VideoEncoder, VideoError};
@@ -105,6 +107,39 @@ const MAX_RAISES: u32 = 3;
 /// to count as still moving: a blinking caret or a clock (one or two tiles)
 /// neither starts the stream nor keeps a settled screen lossy.
 const FULL_SCREEN_MIN_TILES: usize = MIN_TILES;
+/// Smoothed frame acknowledgement lag above which a pipelined client counts as
+/// congested (`CONGESTION_UNACKED` frames in flight).
+const CONGESTION_LAG: Duration = Duration::from_millis(120);
+/// Lag above which congestion is severe and bitrate halves rather than steps
+/// down by a third.
+const SEVERE_LAG: Duration = Duration::from_millis(250);
+/// Unacknowledged frames required alongside high lag to signal network
+/// congestion (avoids reacting to a single idle RTT sample).
+const CONGESTION_UNACKED: usize = 3;
+/// Client `apply-us` interval above which client decoding itself is falling
+/// behind.
+const CONGESTION_APPLY: Duration = Duration::from_millis(50);
+/// Consecutive congested video frames before lowering the bitrate.
+const CONGESTION_FRAMES: u32 = 8;
+/// Consecutive clean frames before stepping a lowered bitrate back up.
+const RECOVERY_FRAMES: u32 = 30;
+/// Lag below which a frame counts as clean for bitrate recovery.
+const RECOVERY_LAG: Duration = Duration::from_millis(80);
+/// Client apply time below which a frame counts as clean for bitrate recovery.
+const RECOVERY_APPLY: Duration = Duration::from_millis(25);
+/// Minimum interval between congestion-triggered bitrate drops.
+const ADAPT_COOLDOWN: Duration = Duration::from_secs(2);
+/// Minimum interval before stepping a lowered bitrate back up.
+const RECOVERY_COOLDOWN: Duration = Duration::from_secs(4);
+
+/// Result of draining completed frames from an off-thread [`VideoWorker`].
+#[derive(Default, Debug)]
+pub struct VideoDrain {
+    pub stats: FlushStats,
+    /// True when the video stream ended or restarted (e.g. worker error or
+    /// encoder recreation) and the session should run a flush immediately.
+    pub needs_flush: bool,
+}
 
 /// The client parameter (`argv`) that chooses the [`VideoMode`] during a
 /// session, and the opcode of the instruction that tells the client which
@@ -184,6 +219,47 @@ impl VideoSupport {
     }
 }
 
+enum VideoBackend {
+    Sync(Mutex<Box<dyn VideoEncoder>>),
+    Async(VideoWorker),
+}
+
+impl VideoBackend {
+    fn codec(&self) -> VideoCodec {
+        match self {
+            Self::Sync(enc) => enc.lock().unwrap_or_else(|e| e.into_inner()).codec(),
+            Self::Async(worker) => worker.codec(),
+        }
+    }
+
+    fn supports_live_bitrate(&self) -> bool {
+        match self {
+            Self::Sync(enc) => enc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .supports_live_bitrate(),
+            Self::Async(worker) => worker.supports_live_bitrate(),
+        }
+    }
+
+    fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
+        match self {
+            Self::Sync(enc) => enc
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_bitrate(bitrate_kbps),
+            Self::Async(worker) => worker.set_bitrate(bitrate_kbps),
+        }
+    }
+
+    fn notify(&self) -> Option<Arc<Notify>> {
+        match self {
+            Self::Sync(_) => None,
+            Self::Async(worker) => Some(worker.notify()),
+        }
+    }
+}
+
 pub(super) struct ActiveVideo {
     /// Screen area covered by the video layer (tile-aligned, clipped).
     pub(super) rect: Rect,
@@ -191,7 +267,7 @@ pub(super) struct ActiveVideo {
     /// layer is as large; the part beyond the screen edge is never visible).
     width: u32,
     height: u32,
-    encoder: Mutex<Box<dyn VideoEncoder>>,
+    backend: VideoBackend,
     /// Covers the whole display ([`VideoMode::FullScreen`]).
     full_screen: bool,
     started: Instant,
@@ -208,9 +284,20 @@ pub(super) struct ActiveVideo {
     settled: u32,
     frames: u64,
     bytes: usize,
-    /// How the encoder is set up (the bitrate as raised so far).
+    /// How the encoder is set up (the bitrate as adapted so far).
     config: EncoderConfig,
-    /// Times the bitrate was doubled.
+    /// Initial bitrate chosen for this area and codec; congestion recovery
+    /// climbs back up toward this ceiling.
+    base_bitrate_kbps: u32,
+    /// When the bitrate was last adjusted due to congestion or recovery.
+    last_bitrate_change: Instant,
+    /// Consecutive video frames observed under congestion.
+    congested_frames: u32,
+    /// Consecutive clean frames observed while below `base_bitrate_kbps`.
+    clean_frames: u32,
+    /// Whether the link/client is currently congested (blocks starvation raises).
+    congested: bool,
+    /// Times the bitrate was doubled due to encoder frame skips.
     raises: u32,
     /// Frames given to the encoder since the bitrate was last looked at,
     /// and those of them it left out.
@@ -734,11 +821,17 @@ impl Display {
             .arg(VIDEO_LAYER)
             .str_arg(config.codec.mimetype())
             .finish();
+        let backend = if self.async_video {
+            VideoBackend::Async(VideoWorker::spawn(encoder, width, height))
+        } else {
+            VideoBackend::Sync(Mutex::new(encoder))
+        };
+        let base_bitrate_kbps = config.bitrate_kbps;
         self.video = Some(ActiveVideo {
             rect,
             width,
             height,
-            encoder: Mutex::new(encoder),
+            backend,
             full_screen,
             started: now,
             last_change: now,
@@ -749,6 +842,11 @@ impl Display {
             frames: 0,
             bytes: 0,
             config,
+            base_bitrate_kbps,
+            last_bitrate_change: now,
+            congested_frames: 0,
+            clean_frames: 0,
+            congested: false,
             raises: 0,
             encoded: 0,
             skipped: 0,
@@ -816,10 +914,87 @@ impl Display {
         *out += &InstructionBuilder::new(VIDEO_MODE).str_arg("").finish();
     }
 
+    /// Notification handle fired whenever the off-thread [`VideoWorker`]
+    /// finishes encoding a frame.
+    pub fn video_notify(&self) -> Option<Arc<Notify>> {
+        self.video.as_ref().and_then(|v| v.backend.notify())
+    }
+
+    /// Drains any completed video frames from the off-thread worker into `out`,
+    /// recording stats on `self` and calling `frame_started` when frames are
+    /// emitted.
+    pub fn drain_video(&mut self, out: &mut Output) -> VideoDrain {
+        if self.detached {
+            return VideoDrain::default();
+        }
+        let (drain, last_started) = self.drain_video_inner(out);
+        if let Some(started) = last_started
+            && !out.is_empty()
+        {
+            self.clock.frame_started(started);
+        }
+        self.frame_bytes += drain.stats.bytes;
+        self.frame_images += drain.stats.images;
+        drain
+    }
+
+    fn drain_video_inner(&mut self, out: &mut Output) -> (VideoDrain, Option<Instant>) {
+        let outputs = match self.video.as_ref().map(|v| &v.backend) {
+            Some(VideoBackend::Async(worker)) => worker.drain_outputs(),
+            _ => return (VideoDrain::default(), None),
+        };
+        if outputs.is_empty() {
+            return (VideoDrain::default(), None);
+        }
+        let now = Instant::now();
+        let mut stats = FlushStats::default();
+        let mut needs_flush = false;
+        let mut last_started = None;
+        for output in outputs {
+            let started = output.started;
+            match self.emit_video_output(output, now, out) {
+                Ok((frame_stats, restarted)) => {
+                    stats.add(frame_stats);
+                    needs_flush |= restarted;
+                    if frame_stats.images > 0 {
+                        last_started = Some(started);
+                    }
+                    if restarted {
+                        // Any remaining outputs belong to the replaced encoder
+                        // and must not go out onto the restarted stream before
+                        // its key frame.
+                        break;
+                    }
+                }
+                Err(()) => {
+                    needs_flush = true;
+                    break;
+                }
+            }
+        }
+        if self.video.as_ref().is_some_and(|v| v.key_next) {
+            needs_flush = true;
+        }
+        (VideoDrain { stats, needs_flush }, last_started)
+    }
+
     /// Encodes the video area if it changed (always when `key` is set).
     fn video_frame(&mut self, now: Instant, key: bool, out: &mut Output) -> FlushStats {
+        let mut stats = FlushStats::default();
+        if self
+            .video
+            .as_ref()
+            .is_some_and(|v| matches!(v.backend, VideoBackend::Async(_)))
+        {
+            let (drain, _) = self.drain_video_inner(out);
+            stats.add(drain.stats);
+            if self.video.is_none() {
+                // Worker errored and `stop_video` marked tiles dirty for this flush.
+                return stats;
+            }
+        }
         let Some(mut video) = self.video.take() else {
-            return FlushStats::default();
+            return stats;
         };
         #[cfg(test)]
         let (changed, dirty) = if crate::video::LEGACY.get() {
@@ -833,7 +1008,7 @@ impl Display {
         video.key_next = false;
         self.video = Some(video);
         if changed.is_empty() && !key {
-            return FlushStats::default();
+            return stats;
         }
         // A full-screen video goes on while frames change more than a
         // caret or a clock; anything else that changed keeps it going.
@@ -846,94 +1021,256 @@ impl Display {
             self.motion[i] += 1.0;
         }
         let video = self.video.as_mut().expect("put back above");
+        let rect = video.rect;
+        let timestamp_ms = now.duration_since(video.started).as_millis() as u32;
+        match &mut video.backend {
+            VideoBackend::Sync(encoder) => {
+                let encoder = encoder.get_mut().unwrap_or_else(|e| e.into_inner());
+                let frame = &video.frame;
+                let (result, encode_time) =
+                    super::metrics::timed(|| encoder.encode_dirty(frame, dirty.as_deref(), key));
+                if let Ok((frame_stats, _)) = self.emit_video_output(
+                    EncodeOutput {
+                        result,
+                        encode_time,
+                        started: now,
+                        timestamp_ms,
+                        moving,
+                        pixels: rect.area(),
+                    },
+                    now,
+                    out,
+                ) {
+                    stats.add(frame_stats);
+                }
+                stats
+            }
+            VideoBackend::Async(worker) => {
+                if moving || key {
+                    video.last_change = now;
+                }
+                worker.submit(
+                    &video.frame,
+                    dirty.as_deref(),
+                    key,
+                    now,
+                    timestamp_ms,
+                    moving,
+                    rect.area(),
+                );
+                stats
+            }
+        }
+    }
+
+    fn emit_video_output(
+        &mut self,
+        output: EncodeOutput,
+        now: Instant,
+        out: &mut Output,
+    ) -> Result<(FlushStats, bool), ()> {
+        let encoded = match output.result {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                self.stop_video(out);
+                self.video_failed(&err, out);
+                return Err(());
+            }
+        };
+        let Some(video) = self.video.as_mut() else {
+            return Ok((FlushStats::default(), false));
+        };
+        let codec = video.backend.codec();
         let mode = if video.full_screen {
             VideoMode::FullScreen
         } else {
             VideoMode::Auto
         };
-        let rect = video.rect;
-        let encoder = video.encoder.get_mut().unwrap_or_else(|e| e.into_inner());
-        let codec = encoder.codec();
-        let frame = &video.frame;
-        let (result, encode_time) =
-            super::metrics::timed(|| encoder.encode_dirty(frame, dirty.as_deref(), key));
-        let encoded = match result {
-            Ok(encoded) => encoded,
-            Err(err) => {
-                self.stop_video(out);
-                self.video_failed(&err, out);
-                return FlushStats::default();
-            }
-        };
-        if moving || key {
-            video.last_change = now;
+        if output.moving || encoded.key {
+            video.last_change = video.last_change.max(now);
         }
-        let starved = video.starved(encoded.data.is_empty());
-        if encoded.data.is_empty() {
+        let skipped = encoded.data.is_empty();
+        if skipped {
             // The encoder left this frame out to hold its bitrate; what it
             // shows comes with the next one.
             self.metrics.video_frame_skipped(codec);
-            if starved {
-                self.raise_bitrate(out);
-            }
-            return FlushStats::default();
+            let restarted = self.adapt_bitrate(now, true, out);
+            return Ok((FlushStats::default(), restarted));
         }
-        let timestamp = now.duration_since(video.started).as_millis() as u32;
         let mut framed = Vec::with_capacity(encoded.data.len() + 9);
-        encode_frame(&mut framed, timestamp, encoded.key, &encoded.data);
+        encode_frame(&mut framed, output.timestamp_ms, encoded.key, &encoded.data);
         video.frames += 1;
         video.bytes += framed.len();
         self.metrics
-            .video_frame(codec, mode, encoded.key, encode_time, framed.len());
+            .video_frame(codec, mode, encoded.key, output.encode_time, framed.len());
         out.blob(VIDEO_STREAM, &framed);
-        if starved {
-            self.raise_bitrate(out);
-        }
-        FlushStats {
-            images: 1,
-            bytes: framed.len(),
-            pixels: rect.area(),
-            video: FormatStats {
-                count: 1,
+        let restarted = self.adapt_bitrate(now, false, out);
+        Ok((
+            FlushStats {
+                images: 1,
                 bytes: framed.len(),
+                pixels: output.pixels,
+                video: FormatStats {
+                    count: 1,
+                    bytes: framed.len(),
+                },
+                ..FlushStats::default()
             },
-            ..FlushStats::default()
-        }
+            restarted,
+        ))
     }
 
-    /// Doubles the bitrate of the video, whose encoder leaves out too many
-    /// frames at the present one: the stream ends and a new one starts on
-    /// the same layer, with a new encoder and a key frame. The layer keeps
-    /// what it shows meanwhile.
-    fn raise_bitrate(&mut self, out: &mut Output) {
-        let (Some(video), Some(support)) = (&mut self.video, &mut self.video_support) else {
-            return;
+    /// Detects whether the client or network link is backed up (`(congested, severe)`).
+    fn is_congested(&self, now: Instant) -> (bool, bool) {
+        let unacked = self.clock.unacked();
+        let lag = self.clock.lag();
+        let oldest = self.clock.oldest_unacked_age(now).unwrap_or(Duration::ZERO);
+        let apply = if self.clock.reports_apply() {
+            self.clock.client_interval(now)
+        } else {
+            Duration::ZERO
         };
-        // Whatever comes of it, this was one of the attempts.
-        video.raises += 1;
+        let budget = !self.clock.budget_wait().is_zero();
+        let congested = (unacked >= CONGESTION_UNACKED
+            && (lag >= CONGESTION_LAG || oldest >= CONGESTION_LAG))
+            || apply >= CONGESTION_APPLY
+            || budget;
+        let severe = lag >= SEVERE_LAG || oldest >= SEVERE_LAG || apply >= CONGESTION_APPLY * 2;
+        (congested, severe)
+    }
+
+    /// Adapts the video bitrate to network/client backpressure (down when
+    /// congested, stepping back up once clean) and encoder skips (raising
+    /// only while uncongested). Returns `true` if the stream was restarted.
+    fn adapt_bitrate(&mut self, now: Instant, skipped: bool, out: &mut Output) -> bool {
+        let (congested, severe) = self.is_congested(now);
+        let unacked = self.clock.unacked();
+        let lag = self.clock.lag();
+        let apply = if self.clock.reports_apply() {
+            self.clock.client_interval(now)
+        } else {
+            Duration::ZERO
+        };
+
+        let Some(video) = self.video.as_mut() else {
+            return false;
+        };
+        let current = video.config.bitrate_kbps;
+        video.congested = congested;
+        if congested {
+            video.congested_frames += 1;
+            video.clean_frames = 0;
+            if video.congested_frames >= CONGESTION_FRAMES
+                && now >= video.last_bitrate_change + ADAPT_COOLDOWN
+                && current > MIN_BITRATE_KBPS
+            {
+                let new_kbps =
+                    if severe { current / 2 } else { current * 2 / 3 }.max(MIN_BITRATE_KBPS);
+                video.congested_frames = 0;
+                video.encoded = 0;
+                video.skipped = 0;
+                return self.change_bitrate(new_kbps, now, false, out);
+            }
+            return false;
+        }
+
+        video.congested_frames = 0;
+        if current < video.base_bitrate_kbps {
+            if unacked <= 1 && lag < RECOVERY_LAG && apply < RECOVERY_APPLY {
+                video.clean_frames += 1;
+            } else {
+                video.clean_frames = 0;
+            }
+            if video.clean_frames >= RECOVERY_FRAMES
+                && now >= video.last_bitrate_change + RECOVERY_COOLDOWN
+            {
+                let step = (current * 5 / 4).max(current + 100);
+                let new_kbps = if step * 100 >= video.base_bitrate_kbps * 85 {
+                    video.base_bitrate_kbps
+                } else {
+                    step.min(video.base_bitrate_kbps)
+                };
+                video.clean_frames = 0;
+                return self.change_bitrate(new_kbps, now, true, out);
+            }
+        } else {
+            video.clean_frames = 0;
+        }
+
+        if video.starved(skipped) {
+            let new_kbps = (current * 2).min(MAX_BITRATE_KBPS);
+            video.raises += 1;
+            return self.change_bitrate(new_kbps, now, true, out);
+        }
+        false
+    }
+
+    /// Updates the video encoder's bitrate to `new_kbps` (in place if the
+    /// backend supports live updates, or by recreating the encoder and
+    /// restarting the stream). Returns `true` if the stream was restarted.
+    fn change_bitrate(
+        &mut self,
+        new_kbps: u32,
+        now: Instant,
+        is_raise: bool,
+        out: &mut Output,
+    ) -> bool {
+        let (Some(video), Some(support)) = (&mut self.video, &mut self.video_support) else {
+            return false;
+        };
+        if new_kbps == video.config.bitrate_kbps {
+            return false;
+        }
+        let codec = video.config.codec;
+        let metric_name = if is_raise {
+            "molcajeted_video_bitrate_raises_total"
+        } else {
+            "molcajeted_video_bitrate_drops_total"
+        };
+        if video.backend.supports_live_bitrate() && video.backend.set_bitrate(new_kbps) {
+            video.config.bitrate_kbps = new_kbps;
+            video.last_bitrate_change = now;
+            info!(
+                ?codec,
+                width = video.config.width,
+                height = video.config.height,
+                kbps = new_kbps,
+                live = true,
+                direction = if is_raise { "up" } else { "down" },
+                "video bitrate adjusted"
+            );
+            metrics::counter!(
+                metric_name,
+                "codec" => super::metrics::codec_label(codec),
+            )
+            .increment(1);
+            return false;
+        }
+
         let config = EncoderConfig {
-            bitrate_kbps: (video.config.bitrate_kbps * 2).min(MAX_BITRATE_KBPS),
+            bitrate_kbps: new_kbps,
             ..video.config.clone()
         };
         let factory = support.factory.get_mut().unwrap_or_else(|e| e.into_inner());
         let encoder = match factory(&config) {
             Ok(encoder) => encoder,
             Err(err) => {
-                // The video goes on as it is.
-                debug!(error = %err, kbps = config.bitrate_kbps, "no encoder for a higher bitrate");
-                return;
+                debug!(error = %err, kbps = config.bitrate_kbps, "no encoder for adjusted bitrate");
+                return false;
             }
         };
         info!(
-            codec = ?config.codec,
+            ?codec,
             width = config.width,
             height = config.height,
             kbps = config.bitrate_kbps,
-            "video bitrate raised"
+            live = false,
+            direction = if is_raise { "up" } else { "down" },
+            "video bitrate adjusted"
         );
         metrics::counter!(
-            "molcajeted_video_bitrate_raises_total",
-            "codec" => super::metrics::codec_label(config.codec),
+            metric_name,
+            "codec" => super::metrics::codec_label(codec),
         )
         .increment(1);
         *out += &InstructionBuilder::new("end").arg(VIDEO_STREAM).finish();
@@ -942,9 +1279,15 @@ impl Display {
             .arg(VIDEO_LAYER)
             .str_arg(config.codec.mimetype())
             .finish();
-        video.encoder = Mutex::new(encoder);
+        video.backend = if self.async_video {
+            VideoBackend::Async(VideoWorker::spawn(encoder, config.width, config.height))
+        } else {
+            VideoBackend::Sync(Mutex::new(encoder))
+        };
         video.config = config;
+        video.last_bitrate_change = now;
         video.key_next = true;
+        true
     }
 
     /// Brings `video.frame` up to date with the framebuffer and returns the
@@ -1149,7 +1492,7 @@ fn legacy_regrow(active: &mut ActiveVideo, candidate: Option<Rect>) -> Option<Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::{ImageFormats, Pacing};
+    use crate::display::{ImageFormats, Pacing, SyncReply};
     use crate::video::EncodedFrame;
     use std::sync::{Arc, Mutex};
 
@@ -1732,15 +2075,20 @@ mod tests {
             rect,
             width: config.width,
             height: config.height,
+            base_bitrate_kbps: config.bitrate_kbps,
+            last_bitrate_change: Instant::now(),
+            congested_frames: 0,
+            clean_frames: 0,
+            congested: false,
             config: config.clone(),
             raises: 0,
             encoded: 0,
             skipped: 0,
             key_next: false,
-            encoder: Mutex::new(Box::new(FakeEncoder {
+            backend: VideoBackend::Sync(Mutex::new(Box::new(FakeEncoder {
                 log: EncodeLog::default(),
                 config,
-            })),
+            }))),
             full_screen: false,
             started: Instant::now(),
             last_change: Instant::now(),
@@ -1901,6 +2249,14 @@ mod tests {
             let result = self.inner.encode_dirty(rgba, dirty, force_key);
             *self.spent.lock().unwrap() += start.elapsed();
             result
+        }
+
+        fn supports_live_bitrate(&self) -> bool {
+            self.inner.supports_live_bitrate()
+        }
+
+        fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
+            self.inner.set_bitrate(bitrate_kbps)
         }
     }
 
@@ -2366,5 +2722,358 @@ mod tests {
                 "bottom padding at {pad_y}"
             );
         }
+    }
+
+    #[test]
+    fn congested_client_drops_bitrate_and_recovers_when_clear() {
+        let created = Arc::new(Mutex::new(Vec::new()));
+        let mut display = Display::new(
+            ImageFormats {
+                jpeg: true,
+                zstd: false,
+            },
+            false,
+        );
+        let log = created.clone();
+        display.enable_video(
+            vec![(VideoCodec::H264, u64::MAX)],
+            Box::new(move |config| {
+                log.lock().unwrap().push(config.bitrate_kbps);
+                Ok(Box::new(StarvedEncoder {
+                    config: config.clone(),
+                    enough: u32::MAX,
+                    frames: 0,
+                }))
+            }),
+        );
+        let mut out = Output::text();
+        display.set_video_mode(VideoMode::FullScreen, &mut out);
+        display.resize(1280, 720, &mut out);
+        display.put(0, 0, 1280, 720, &noise(1, 1280, 720));
+        display.flush(&mut out);
+        display.sync(&mut out);
+
+        let base = created.lock().unwrap()[0];
+        assert!(base > MIN_BITRATE_KBPS);
+
+        // Report slow client apply times so congestion triggers without waiting on real wall clock.
+        let reply = SyncReply {
+            at: Instant::now(),
+            apply: Some(Duration::from_millis(150)),
+        };
+        display.ack(display.last_sync.unwrap(), reply);
+
+        for i in 2..=CONGESTION_FRAMES + 2 {
+            let mut out = Output::text();
+            display.put(0, 0, 1280, 720, &noise(i, 1280, 720));
+            if i == CONGESTION_FRAMES + 1 {
+                display.video.as_mut().unwrap().last_bitrate_change =
+                    Instant::now() - ADAPT_COOLDOWN - Duration::from_millis(1);
+            }
+            display.flush(&mut out);
+        }
+
+        let dropped = display.video.as_ref().unwrap().config.bitrate_kbps;
+        assert!(dropped < base, "expected drop from {base}, got {dropped}");
+
+        // Continue skipping under congestion: starvation must not raise while congested.
+        for i in 20..20 + SKIP_WINDOW + 2 {
+            let mut out = Output::text();
+            display.put(0, 0, 1280, 720, &noise(i, 1280, 720));
+            display.flush(&mut out);
+        }
+        assert_eq!(
+            display.video.as_ref().unwrap().config.bitrate_kbps,
+            dropped,
+            "congested stream must not raise on skips"
+        );
+
+        // Clear congestion with fast apply times and verify recovery steps back up.
+        let mut out = Output::text();
+        display.sync(&mut out);
+        display.ack(
+            display.last_sync.unwrap(),
+            SyncReply {
+                at: Instant::now(),
+                apply: Some(Duration::from_millis(5)),
+            },
+        );
+        for i in 100..100 + RECOVERY_FRAMES + 2 {
+            let mut out = Output::text();
+            display.put(0, 0, 1280, 720, &noise(i, 1280, 720));
+            if i == 100 + RECOVERY_FRAMES {
+                display.video.as_mut().unwrap().last_bitrate_change =
+                    Instant::now() - RECOVERY_COOLDOWN - Duration::from_millis(1);
+            }
+            display.flush(&mut out);
+        }
+        let recovered = display.video.as_ref().unwrap().config.bitrate_kbps;
+        assert!(
+            recovered > dropped && recovered <= base,
+            "expected recovery above {dropped} up to {base}, got {recovered}"
+        );
+    }
+
+    #[test]
+    fn live_bitrate_encoder_adapts_without_restarting_stream() {
+        struct LiveEncoder {
+            bitrate_log: Arc<Mutex<Vec<u32>>>,
+            bitrate: u32,
+        }
+        impl VideoEncoder for LiveEncoder {
+            fn codec(&self) -> VideoCodec {
+                VideoCodec::H264
+            }
+            fn encode(&mut self, rgba: &[u8], force_key: bool) -> Result<EncodedFrame, VideoError> {
+                Ok(EncodedFrame {
+                    data: vec![0, 0, 0, 1, 0x65, rgba[0]],
+                    key: force_key,
+                })
+            }
+            fn supports_live_bitrate(&self) -> bool {
+                true
+            }
+            fn set_bitrate(&mut self, bitrate_kbps: u32) -> bool {
+                self.bitrate = bitrate_kbps;
+                self.bitrate_log.lock().unwrap().push(bitrate_kbps);
+                true
+            }
+        }
+
+        let bitrate_log = Arc::new(Mutex::new(Vec::new()));
+        let created = Arc::new(Mutex::new(0u32));
+        let mut display = Display::new(ImageFormats::default(), false);
+        let (bl, cr) = (bitrate_log.clone(), created.clone());
+        display.enable_video(
+            vec![(VideoCodec::H264, u64::MAX)],
+            Box::new(move |config| {
+                *cr.lock().unwrap() += 1;
+                Ok(Box::new(LiveEncoder {
+                    bitrate_log: bl.clone(),
+                    bitrate: config.bitrate_kbps,
+                }))
+            }),
+        );
+        let mut out = Output::text();
+        display.set_video_mode(VideoMode::FullScreen, &mut out);
+        display.resize(1280, 720, &mut out);
+        display.put(0, 0, 1280, 720, &noise(1, 1280, 720));
+        display.flush(&mut out);
+        display.sync(&mut out);
+        display.ack(
+            display.last_sync.unwrap(),
+            SyncReply {
+                at: Instant::now(),
+                apply: Some(Duration::from_millis(120)),
+            },
+        );
+
+        let mut all_out = out.to_string();
+        for i in 2..=CONGESTION_FRAMES + 2 {
+            let mut out = Output::text();
+            display.put(0, 0, 1280, 720, &noise(i, 1280, 720));
+            if i == CONGESTION_FRAMES + 1 {
+                display.video.as_mut().unwrap().last_bitrate_change =
+                    Instant::now() - ADAPT_COOLDOWN - Duration::from_millis(1);
+            }
+            display.flush(&mut out);
+            all_out += &out.to_string();
+        }
+        assert_eq!(*created.lock().unwrap(), 1);
+        assert_eq!(bitrate_log.lock().unwrap().len(), 1);
+        assert_eq!(all_out.matches("5.video,").count(), 1);
+        assert!(!all_out.contains("3.end,3.101;"), "{all_out}");
+    }
+
+    #[test]
+    fn async_video_worker_encodes_off_thread_and_coalesces_latest_frame() {
+        use std::sync::Condvar;
+
+        type RecordedDirty = Arc<Mutex<Vec<(Vec<DirtyRect>, u8, u8)>>>;
+        struct Gate {
+            release: bool,
+            in_first: bool,
+        }
+        struct GatedEncoder {
+            gate: Arc<(Mutex<Gate>, Condvar)>,
+            recorded: RecordedDirty,
+            frames: u32,
+        }
+        impl VideoEncoder for GatedEncoder {
+            fn codec(&self) -> VideoCodec {
+                VideoCodec::H264
+            }
+            fn encode(&mut self, rgba: &[u8], force_key: bool) -> Result<EncodedFrame, VideoError> {
+                self.encode_dirty(rgba, None, force_key)
+            }
+            fn encode_dirty(
+                &mut self,
+                rgba: &[u8],
+                dirty: Option<&[DirtyRect]>,
+                force_key: bool,
+            ) -> Result<EncodedFrame, VideoError> {
+                if self.frames == 0 {
+                    let (lock, cvar) = &*self.gate;
+                    let mut g = lock.lock().unwrap();
+                    g.in_first = true;
+                    cvar.notify_all();
+                    while !g.release {
+                        g = cvar.wait(g).unwrap();
+                    }
+                }
+                self.frames += 1;
+                let tile0_r = rgba[0];
+                let tile2_1_r = rgba[(64 * 256 + 128) * 4];
+                self.recorded.lock().unwrap().push((
+                    dirty.unwrap_or(&[]).to_vec(),
+                    tile0_r,
+                    tile2_1_r,
+                ));
+                Ok(EncodedFrame {
+                    data: vec![0, 0, 0, 1, 0x65, tile0_r],
+                    key: force_key,
+                })
+            }
+        }
+
+        let gate = Arc::new((
+            Mutex::new(Gate {
+                release: false,
+                in_first: false,
+            }),
+            Condvar::new(),
+        ));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let mut display = Display::new(ImageFormats::default(), false).with_async_video();
+        let (g, rec) = (gate.clone(), recorded.clone());
+        display.enable_video(
+            vec![(VideoCodec::H264, u64::MAX)],
+            Box::new(move |_| {
+                Ok(Box::new(GatedEncoder {
+                    gate: g.clone(),
+                    recorded: rec.clone(),
+                    frames: 0,
+                }))
+            }),
+        );
+        let mut out = Output::text();
+        display.set_video_mode(VideoMode::FullScreen, &mut out);
+        display.resize(256, 256, &mut out);
+        display.put(0, 0, 256, 256, &vec![10; 256 * 256 * 4]);
+        let stats0 = display.flush(&mut out);
+        // Off-thread: flush returns immediately without waiting for encode.
+        assert_eq!(stats0.video.count, 0);
+        assert!(out.contains("5.video,"));
+
+        // Wait until worker is inside frame 0 encode.
+        {
+            let (lock, cvar) = &*gate;
+            let mut g = lock.lock().unwrap();
+            while !g.in_first {
+                g = cvar.wait(g).unwrap();
+            }
+        }
+
+        // Submit three partial updates while worker is blocked on frame 0.
+        let mut scratch = Output::text();
+        display.put(0, 0, 64, 64, &[42, 0, 0, 255].repeat(64 * 64));
+        display.flush(&mut scratch);
+        display.put(128, 64, 64, 64, &[99, 0, 0, 255].repeat(64 * 64));
+        display.flush(&mut scratch);
+        display.put(0, 0, 64, 64, &[77, 0, 0, 255].repeat(64 * 64));
+        display.flush(&mut scratch);
+
+        let notify = display.video_notify().expect("async video notify");
+        {
+            let (lock, cvar) = &*gate;
+            lock.lock().unwrap().release = true;
+            cvar.notify_all();
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut drained_frames = 0u32;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while drained_frames < 2 && Instant::now() < deadline {
+            let mut out = Output::text();
+            let drain = display.drain_video(&mut out);
+            drained_frames += drain.stats.video.count;
+            if drained_frames >= 2 {
+                break;
+            }
+            rt.block_on(async {
+                let _ = tokio::time::timeout(Duration::from_millis(50), notify.notified()).await;
+            });
+        }
+        assert_eq!(drained_frames, 2);
+        let rec = recorded.lock().unwrap();
+        assert_eq!(rec.len(), 2, "expected frame 0 + 1 coalesced frame");
+        assert_eq!(rec[0].1, 10);
+        assert_eq!(rec[1].1, 77);
+        assert_eq!(rec[1].2, 99);
+        assert!(rec[1].0.contains(&DirtyRect {
+            x: 0,
+            y: 0,
+            w: 64,
+            h: 64
+        }));
+        assert!(rec[1].0.contains(&DirtyRect {
+            x: 128,
+            y: 64,
+            w: 64,
+            h: 64
+        }));
+    }
+
+    #[test]
+    fn async_video_worker_error_triggers_fallback_flush() {
+        struct FailingEncoder;
+        impl VideoEncoder for FailingEncoder {
+            fn codec(&self) -> VideoCodec {
+                VideoCodec::H264
+            }
+            fn encode(&mut self, _: &[u8], _: bool) -> Result<EncodedFrame, VideoError> {
+                Err(VideoError::Encoder("boom".into()))
+            }
+        }
+
+        let mut display = Display::new(ImageFormats::default(), false).with_async_video();
+        display.enable_video(
+            vec![(VideoCodec::H264, u64::MAX)],
+            Box::new(|_| Ok(Box::new(FailingEncoder))),
+        );
+        let mut out = Output::text();
+        display.set_video_mode(VideoMode::FullScreen, &mut out);
+        display.resize(256, 256, &mut out);
+        display.put(0, 0, 256, 256, &noise(5, 256, 256));
+        display.flush(&mut out);
+        let notify = display.video_notify().expect("async video notify");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut drain = VideoDrain::default();
+        let mut drain_out = Output::text();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !drain.needs_flush && Instant::now() < deadline {
+            drain = display.drain_video(&mut drain_out);
+            if drain.needs_flush {
+                break;
+            }
+            rt.block_on(async {
+                let _ = tokio::time::timeout(Duration::from_millis(50), notify.notified()).await;
+            });
+        }
+        assert!(drain.needs_flush);
+        assert!(display.video.is_none());
+        assert!(drain_out.contains("3.end,3.101;"), "{drain_out}");
+        assert!(drain_out.contains("7.dispose,1.1;"), "{drain_out}");
+
+        let mut fallback = Output::text();
+        display.flush(&mut fallback);
+        assert!(fallback.contains("3.img"), "{fallback}");
     }
 }

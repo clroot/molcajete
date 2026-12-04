@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use molcajete_protocol::video::VideoCodec;
 use molcajete_protocol::{Instruction, InstructionBuilder, Status, apply_time, refresh};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tracing::info;
 
@@ -515,6 +515,15 @@ pub fn enable_video(display: &mut Display, info: &ClientInfo) {
     info!(codecs = ?codecs.iter().map(|c| c.0).collect::<Vec<_>>(), "video mode available");
     let encoders = Arc::clone(&setup.encoders);
     display.enable_video(codecs, Box::new(move |config| encoders.create(config)));
+}
+
+/// Waits for an off-thread video encoder notification, or pends when no async
+/// video stream is active.
+pub async fn video_ready(notify: &Option<Arc<Notify>>) {
+    match notify {
+        Some(n) => n.notified().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Sends a client that just attached to a held session ([`crate::resume`])

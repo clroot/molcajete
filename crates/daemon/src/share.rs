@@ -554,7 +554,8 @@ async fn run(
     };
     let mut display = Display::new(ImageFormats::from_mimetypes(&info.image), setup.lossless)
         .with_protocol(protocol)
-        .with_pacing(setup.pacing);
+        .with_pacing(setup.pacing)
+        .with_async_video();
     if setup.video {
         session::enable_video(&mut display, info);
     }
@@ -578,8 +579,19 @@ async fn run(
             .then(|| display.idle_deadline())
             .flatten()
             .map(Instant::from_std);
+        let video_notify = display.video_notify();
         tokio::select! {
             () = viewer.wake.notified() => {}
+            () = session::video_ready(&video_notify), if video_notify.is_some() => {
+                let drain = display.drain_video(writer.buffer());
+                if drain.needs_flush {
+                    send_frame(&mut display, writer).await?;
+                    pending = false;
+                } else if writer.pending() > 0 {
+                    display.sync(writer.buffer());
+                    writer.flush().await?;
+                }
+            }
             ins = inputs.recv() => {
                 let Some(ins) = ins else { return Ok(()) };
                 match user.input(ins, Some(&mut display), writer).await {

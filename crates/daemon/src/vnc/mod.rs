@@ -185,7 +185,8 @@ async fn run_session(
         params.bool("force-lossless"),
     )
     .with_protocol("vnc")
-    .with_pacing(Pacing::DESKTOP);
+    .with_pacing(Pacing::DESKTOP)
+    .with_async_video();
     session::enable_video(&mut display, info);
     crate::resume::establish(writer);
     session::send_name(writer.buffer(), &server.name);
@@ -223,6 +224,7 @@ async fn run_session(
             || tokio::time::Instant::now() + Duration::from_secs(3600),
             Into::into,
         ));
+        let video_notify = display.video_notify();
         tokio::select! {
             event = events.recv() => {
                 let event = match event {
@@ -364,6 +366,16 @@ async fn run_session(
             _ = &mut frame_timer, if frame_pending => {
                 send_frame(&mut display, writer).await?;
                 frame_pending = false;
+            }
+            () = session::video_ready(&video_notify), if video_notify.is_some() => {
+                let drain = display.drain_video(writer.buffer());
+                if drain.needs_flush {
+                    send_frame(&mut display, writer).await?;
+                    frame_pending = false;
+                } else if writer.pending() > 0 {
+                    display.sync(writer.buffer());
+                    writer.flush().await?;
+                }
             }
             _ = idle_wait, if idle_at.is_some() && !frame_pending => {
                 send_frame(&mut display, writer).await?;
