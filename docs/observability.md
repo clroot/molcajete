@@ -115,6 +115,14 @@ Histogram bucket families (`crates/telemetry/src/lib.rs`):
 | `molcajete_gateway_ldap_requests_total` | Counter | `outcome` | LDAP attempts (`accepted`, `unknown_user`, `wrong_password`, `directory_unavailable`, `directory_error`). |
 | `molcajete_gateway_ldap_request_seconds` | Histogram | | End-to-end LDAP sign-in latency. |
 | `molcajete_gateway_header_auth_refusals_total` | Counter | `reason` | Proxy auth refusals (`keys_unavailable`, `invalid_token`, `no_subject`, `no_username`, `invalid_username`, `disabled`, `not_allowed`, `username_taken`). |
+| `molcajete_gateway_plugin_sessions_active` | Gauge | `plugin`, `protocol` | Currently active external plugin sessions. |
+| `molcajete_gateway_plugin_sessions_total` | Counter | `plugin`, `protocol`, `outcome` | Ended external plugin sessions (`closed`, `heartbeat_timeout`, `terminated`). |
+| `molcajete_gateway_plugin_session_duration_seconds` | Histogram | `plugin`, `protocol` | External plugin session lifetime. |
+| `molcajete_gateway_plugin_session_create_seconds` | Histogram | `plugin`, `protocol`, `outcome` | `POST /internal/sessions` call latency (`ok`, `error`). |
+| `molcajete_gateway_plugin_rtt_seconds` | Histogram | `plugin`, `protocol` | Client-reported plugin session RTT from heartbeats. |
+| `molcajete_gateway_plugin_ws_active` | Gauge | `plugin` | Currently active proxied plugin WebSocket connections. |
+| `molcajete_gateway_plugin_ws_relayed_bytes_total` | Counter | `plugin`, `direction` | Bytes relayed on proxied plugin WebSockets (`to_plugin`, `to_browser`). |
+| `molcajete_gateway_plugin_ws_failures_total` | Counter | `plugin` | Failed upstream plugin WebSocket upgrades. |
 
 ### Browser client reports
 
