@@ -104,18 +104,22 @@ jobs:
             runner: ubuntu-22.04
             ext: tar.gz
             bin_ext: ""
+            cargo_profile: profiling
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
             ext: tar.gz
             bin_ext: ""
+            cargo_profile: profiling
           - target: aarch64-apple-darwin
             runner: macos-15
             ext: tar.gz
             bin_ext: ""
+            cargo_profile: profiling
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
             ext: zip
             bin_ext: ".exe"
+            cargo_profile: release
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -134,13 +138,13 @@ jobs:
 
       - name: Build gateway (with embedded web UI) and daemon
         run: |
-          cargo build --release --locked --target ${{ matrix.target }} --features embed-web -p molcajete-gateway
-          cargo build --release --locked --target ${{ matrix.target }} -p molcajete-daemon
+          cargo build --profile ${{ matrix.cargo_profile }} --locked --target ${{ matrix.target }} --features embed-web -p molcajete-gateway
+          cargo build --profile ${{ matrix.cargo_profile }} --locked --target ${{ matrix.target }} -p molcajete-daemon
 
       - name: Smoke test binaries
         shell: bash
         run: |
-          TARGET_DIR="target/${{ matrix.target }}/release"
+          TARGET_DIR="target/${{ matrix.target }}/${{ matrix.cargo_profile }}"
           "${TARGET_DIR}/molcajete-gateway${{ matrix.bin_ext }}" --version
           "${TARGET_DIR}/molcajeted${{ matrix.bin_ext }}" --version
 
@@ -150,11 +154,12 @@ jobs:
         env:
           TAG: ${{ needs.validate-and-web.outputs.tag }}
           TARGET: ${{ matrix.target }}
+          CARGO_PROFILE: ${{ matrix.cargo_profile }}
         run: |
           STAGE="molcajete-${TAG}-${TARGET}"
           mkdir -p "${STAGE}/systemd" dist
-          cp "target/${TARGET}/release/molcajete-gateway" "${STAGE}/"
-          cp "target/${TARGET}/release/molcajeted" "${STAGE}/"
+          cp "target/${TARGET}/${CARGO_PROFILE}/molcajete-gateway" "${STAGE}/"
+          cp "target/${TARGET}/${CARGO_PROFILE}/molcajeted" "${STAGE}/"
           cp gateway.example.toml molcajeted.example.toml LICENSE NOTICE "${STAGE}/"
           cp deploy/systemd/molcajeted.service deploy/systemd/molcajete-gateway.service "${STAGE}/systemd/"
           tar -czf "dist/${STAGE}.tar.gz" "${STAGE}"
@@ -165,11 +170,12 @@ jobs:
         env:
           TAG: ${{ needs.validate-and-web.outputs.tag }}
           TARGET: ${{ matrix.target }}
+          CARGO_PROFILE: ${{ matrix.cargo_profile }}
         run: |
           $stage = "molcajete-$env:TAG-$env:TARGET"
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
-          Copy-Item "target/$env:TARGET/release/molcajete-gateway.exe" "$stage/"
-          Copy-Item "target/$env:TARGET/release/molcajeted.exe" "$stage/"
+          Copy-Item "target/$env:TARGET/$env:CARGO_PROFILE/molcajete-gateway.exe" "$stage/"
+          Copy-Item "target/$env:TARGET/$env:CARGO_PROFILE/molcajeted.exe" "$stage/"
           Copy-Item gateway.example.toml, molcajeted.example.toml, LICENSE, NOTICE, deploy/windows/run-molcajeted.ps1, deploy/windows/run-gateway.ps1 "$stage/"
           Compress-Archive -Path $stage -DestinationPath "dist/$stage.zip" -Force
 
@@ -229,7 +235,7 @@ jobs:
           target: ${{ matrix.target }}
           platforms: ${{ matrix.platform }}
           build-args: |
-            CARGO_PROFILE=release
+            CARGO_PROFILE=profiling
           labels: |
             org.opencontainers.image.version=${{ needs.validate-and-web.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}

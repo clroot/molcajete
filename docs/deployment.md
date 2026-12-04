@@ -148,8 +148,8 @@ Every packaged install keeps configuration in a user-owned location that survive
 
 | Binary | Applied in place without dropping sessions | Require restart (logged as warnings if changed) |
 | --- | --- | --- |
-| `molcajeted` | `video`, `ffmpeg`, `image_zstd`, `encode_threads`, `resume_timeout`, `resume_timeout_ssh`, `resume_max_detached` (each applies to new sessions; attached sessions keep running) | `bind_host`, `bind_port`, `log_format`, `telemetry_listen`, `profiling` |
-| `molcajete-gateway` | `[guacd]`, `[sharing]`, `[recordings]`, `[audit]`, `[history]`, `[api_tokens]`, `[telemetry] client_reports`, `[server]` (`binary_tunnel`, `trusted_proxies`, `public_url`), `[auth]` (`session_ttl_hours`, `mfa`, `webauthn`), `[oidc]`, `[ldap]`, `[header_auth]` | `[server]` (`listen`, `static_dir`, `data_dir`), `[database]`, `[secrets]`, `[auth.throttle]`, `[telemetry]` (`log_format`, `telemetry_listen`, `profiling`) |
+| `molcajeted` | `video`, `ffmpeg`, `image_zstd`, `encode_threads`, `resume_timeout`, `resume_timeout_ssh`, `resume_max_detached`, `profiling` (when `telemetry_listen` is already set) | `bind_host`, `bind_port`, `log_format`, `telemetry_listen`, `profiling` (when `telemetry_listen` was unset) |
+| `molcajete-gateway` | `[guacd]`, `[sharing]`, `[recordings]`, `[audit]`, `[history]`, `[api_tokens]`, `[telemetry] client_reports`, `[telemetry] profiling` (when `telemetry_listen` is already set), `[server]` (`binary_tunnel`, `trusted_proxies`, `public_url`), `[auth]` (`session_ttl_hours`, `mfa`, `webauthn`), `[oidc]`, `[ldap]`, `[header_auth]` | `[server]` (`listen`, `static_dir`, `data_dir`), `[database]`, `[secrets]`, `[auth.throttle]`, `[telemetry]` (`log_format`, `telemetry_listen`, and `profiling` when `telemetry_listen` was unset) |
 
 ### `molcajeted` natively on macOS (VideoToolbox)
 

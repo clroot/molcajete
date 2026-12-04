@@ -96,9 +96,15 @@ async fn reload_updates_runtime_preserves_cli_overrides_and_reports_restart_fiel
     )
     .unwrap();
 
-    let changed = reload_runtime(&state, &cli, &startup_config, &startup_telemetry)
-        .await
-        .unwrap();
+    let changed = reload_runtime(
+        &state,
+        &cli,
+        &startup_config,
+        &startup_telemetry,
+        &molcajete_telemetry::TelemetryHandle::default(),
+    )
+    .await
+    .unwrap();
     for expected in [
         "server.listen",
         "server.data_dir",
@@ -138,9 +144,15 @@ async fn reload_updates_runtime_preserves_cli_overrides_and_reports_restart_fiel
     // Invalid TOML leaves the previous runtime active.
     std::fs::write(&cfg_path, "[unknown_section]\nfoo = 1\n").unwrap();
     assert!(
-        reload_runtime(&state, &cli, &startup_config, &startup_telemetry)
-            .await
-            .is_err()
+        reload_runtime(
+            &state,
+            &cli,
+            &startup_config,
+            &startup_telemetry,
+            &molcajete_telemetry::TelemetryHandle::default(),
+        )
+        .await
+        .is_err()
     );
     let after_error = read_settings(&router).await;
     assert_eq!(after_error["clientReports"], true);
