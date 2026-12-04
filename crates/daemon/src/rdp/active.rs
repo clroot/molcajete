@@ -270,7 +270,8 @@ impl<'a> Session<'a> {
                     settings.force_lossless,
                 )
                 .with_protocol("rdp")
-                .with_pacing(Pacing::DESKTOP);
+                .with_pacing(Pacing::DESKTOP)
+                .with_async_video();
                 session::enable_video(&mut display, info);
                 display
             },
@@ -377,6 +378,9 @@ impl<'a> Session<'a> {
                     .idle_deadline()
                     .map(tokio::time::Instant::from_std)
             };
+            let video_notify = (!self.passthrough_active)
+                .then(|| self.display.video_notify())
+                .flatten();
             let flow = tokio::select! {
                 biased;
                 ins = inputs.recv() => match ins {
@@ -386,6 +390,16 @@ impl<'a> Session<'a> {
                         Flow::End
                     }
                 },
+                () = session::video_ready(&video_notify), if video_notify.is_some() => {
+                    let drain = self.display.drain_video(self.writer.buffer());
+                    if drain.needs_flush {
+                        self.send_frame().await?;
+                    } else if self.writer.pending() > 0 {
+                        self.display.sync(self.writer.buffer());
+                        self.writer.flush().await?;
+                    }
+                    Flow::Continue
+                }
                 decoded = next_decoded(&mut self.pipeline) => match decoded {
                     Some(decoded) => self.pipeline_decoded(decoded).await?,
                     None => {

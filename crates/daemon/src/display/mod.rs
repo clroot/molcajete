@@ -24,6 +24,7 @@ pub mod pointer;
 mod pool;
 mod source;
 mod video;
+mod video_worker;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -326,6 +327,8 @@ pub struct Display {
     last_cursor: Option<(u32, u32, u32, u32, Vec<u8>)>,
     /// Video encoding, when the client and the server both support it.
     video_support: Option<video::VideoSupport>,
+    /// Whether video encoding runs off-thread on a dedicated worker.
+    async_video: bool,
     /// The video stream currently covering a busy area.
     video: Option<video::ActiveVideo>,
     metrics: DisplayMetrics,
@@ -709,6 +712,7 @@ impl Display {
             frame_images: 0,
             last_cursor: None,
             video_support: None,
+            async_video: false,
             video: None,
             metrics: DisplayMetrics::disabled(),
             share: None,
@@ -766,6 +770,14 @@ impl Display {
     /// [`Pacing::TERMINAL`], the more careful of the two.
     pub fn with_pacing(mut self, pacing: Pacing) -> Self {
         self.clock.set_pacing(pacing);
+        self
+    }
+
+    /// Offloads video encoding onto a dedicated worker thread with
+    /// latest-wins coalescing so [`Display::flush`] never blocks on the
+    /// encoder.
+    pub fn with_async_video(mut self) -> Self {
+        self.async_video = true;
         self
     }
 

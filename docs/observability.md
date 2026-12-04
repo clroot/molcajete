@@ -84,7 +84,8 @@ Histogram bucket families (`crates/telemetry/src/lib.rs`):
 | `molcajeted_video_encode_seconds` | Histogram | `codec`, `mode`, `key` | Per-frame video encode time (`key`: `true` \| `false`). |
 | `molcajeted_video_frame_bytes` | Histogram | `codec`, `mode`, `key` | Per-frame video payload bytes. |
 | `molcajeted_video_frames_skipped_total` | Counter | `codec` | Frames dropped by rate control (e.g. VideoToolbox). |
-| `molcajeted_video_bitrate_raises_total` | Counter | `codec` | Bitrate doublings triggered when >= 25% of 30 frames are skipped. |
+| `molcajeted_video_bitrate_raises_total` | Counter | `codec` | Bitrate increases from encoder skip starvation or congestion recovery. |
+| `molcajeted_video_bitrate_drops_total` | Counter | `codec` | Bitrate reductions triggered by client/network backpressure. |
 | `molcajeted_rdp_gfx_frames_total` | Counter | | MS-RDPEGFX frames decoded and acknowledged by the daemon. |
 | `molcajeted_rdp_gfx_frame_decode_seconds` | Histogram | | Decode duration on the `rdp-gfx` thread before acknowledging to the RDP server. |
 | `molcajeted_rdp_gfx_pixels_total` | Counter | `codec` | Pixels decoded on EGFX (`avc420`, `avc444`, `progressive`, `remotefx`, `clearcodec`, `planar`, `uncompressed`, `alpha`). |

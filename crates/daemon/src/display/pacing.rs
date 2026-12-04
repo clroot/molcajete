@@ -250,11 +250,15 @@ impl FrameClock {
         self.lag
     }
 
+    pub(super) fn reports_apply(&self) -> bool {
+        self.reports
+    }
+
     /// How long the client needs per frame, as of `at`: the median of the
     /// apply times it reported within [`APPLY_MEMORY`] before `at` (the
     /// lower one of an even count), nothing once they are all older, and the
     /// lag for a client that does not report them.
-    fn client_interval(&self, at: Instant) -> Duration {
+    pub(super) fn client_interval(&self, at: Instant) -> Duration {
         if !self.reports {
             return self.lag;
         }
@@ -297,7 +301,7 @@ impl FrameClock {
 
     /// How long after the last frame the bytes sent are back within the
     /// budget (at most [`MAX_LAG_COMPENSATION`]).
-    fn budget_wait(&self) -> Duration {
+    pub(super) fn budget_wait(&self) -> Duration {
         let Some(budget) = self.pacing.budget else {
             return Duration::ZERO;
         };
