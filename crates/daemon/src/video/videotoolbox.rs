@@ -902,7 +902,7 @@ mod tests {
             encoder.config.height as usize,
         );
         yuv::reference::LEGACY.set(legacy);
-        let buffer = encoder.pixel_buffer(rgba);
+        let buffer = encoder.pixel_buffer(rgba, None);
         yuv::reference::LEGACY.set(false);
         let buffer = buffer.unwrap();
         let mut out = Vec::new();
@@ -955,7 +955,7 @@ mod tests {
                     .map(|_| {
                         yuv::reference::LEGACY.set(legacy);
                         let start = Instant::now();
-                        let buffer = encoder.pixel_buffer(std::hint::black_box(&rgba));
+                        let buffer = encoder.pixel_buffer(std::hint::black_box(&rgba), None);
                         let elapsed = start.elapsed();
                         yuv::reference::LEGACY.set(false);
                         unsafe { CVPixelBufferRelease(buffer.unwrap()) };
