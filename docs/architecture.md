@@ -77,7 +77,7 @@ All callbacks borrow `Rc<RefCell<Inner>>` through `with_inner`, draining queued 
 - **Database & secrets (`db/`, `secrets.rs`)**: single SQL codebase over `sqlx::Any` (rewriting `?` → `$n` for PostgreSQL, using `BIGINT` and string IDs across SQLite, PostgreSQL, and MySQL/MariaDB), 12 per-dialect migrations, recursive `WITH RECURSIVE` folder reachability query (`db/grants.rs`), and AES-256-GCM credential/TOTP sealing (`enc:v1:<key-id>:...`) with associated data.
 - **Recording (`recording.rs`, `sessions/record.rs`)**: automatic recordings tee the owner stream; on-demand recordings join the live daemon session via read-only `select,<guacd_id>` while reading owner input from `record::Slot`, normalizing binary blobs into 6048-byte base64 text instructions, excluding file transfers, and stripping `egfx_stream` (plus `zimage`/video unless `record-molcajete-formats` is set).
 - **Live registry, sharing, audit, history (`sessions/`, `audit.rs`)**: `Registry` holds active tunnels and share links in memory, runs `policy::enforce` after permission/role mutations, writes `molcajete_connection_history` on close, and logs/stores `molcajete_audit_log` diffs with recursive secret redaction (`sensitive::redact`).
-- **IronRDP relay & vendored package (`ironrdp.rs`, `web/vendor/iron-remote-desktop-rdp/`)**: issues 60 s one-time credentials (`Grants`) and relays binary RDCleanPath/RDP WebSocket messages. Uses a vendored build of `@devolutions/iron-remote-desktop-rdp` (`0.8.0` with `Devolutions/IronRDP#2546`) so leftover bytes after the connection sequence (Windows 11 `DRDYNVC` Capabilities Request) are preserved and EGFX v8 works.
+- **IronRDP relay & vendored package (`ironrdp.rs`, `web/vendor/iron-remote-desktop-rdp/`)**: issues 60 s one-time credentials (`Grants`) and relays binary RDCleanPath/RDP WebSocket messages. Uses a vendored build of `@devolutions/iron-remote-desktop-rdp` (from `molcajete-dev/IronRDP` `master`, including `Devolutions/IronRDP#2324`) so leftover bytes after the connection sequence (Windows 11 `DRDYNVC` Capabilities Request) are preserved and EGFX v8 works.
 
 ## 4. Daemon (`molcajeted`)
 
@@ -174,7 +174,7 @@ Main-thread WebGL was slower than stock 2D `<canvas>` because Chromium uploads C
 - **#221**: Continuous scrolling at 3840×2160 can stall up to ~1 s intermittently in EGFX passthrough sessions.
 - **#206**: Key press input still reaches the screen 14–23 ms later through molcajete than through IronRDP's web client.
 - **#175**: An RDP session allocates ~400 MB/s of frame buffers at 3840×2160 with AVC444.
-- **#156**: `web/vendor/iron-remote-desktop-rdp` uses a vendored IronRDP build until an upstream release includes `Devolutions/IronRDP#2546`.
+- **#156**: `web/vendor/iron-remote-desktop-rdp` uses a vendored IronRDP build until an upstream release includes `Devolutions/IronRDP#2324`.
 - **#95**: Decode AVC444 frames faster than 16 ms on the RDP session loop.
 - **#94**: Windows progressive updates dropped at IronRDP's region clipping work limit.
 - **#63**: Edge cases older remote-desktop projects have solved (keyboard layouts, AltGr, dead keys, stuck keys, clipboard fallbacks).
