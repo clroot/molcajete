@@ -30,7 +30,7 @@ use std::ptr;
 use std::sync::{Mutex, PoisonError};
 
 use super::bitstream;
-use super::yuv;
+use super::yuv::{self, ChromaLayout, DirtyRect};
 use super::{EncodedFrame, EncoderConfig, VideoCodec, VideoEncoder, VideoError, check_frame};
 
 type OSStatus = i32;
@@ -285,9 +285,10 @@ pub(crate) struct VideoToolboxEncoder {
     /// Written by the output callback; boxed so its address stays fixed.
     output: Box<Mutex<Output>>,
     config: EncoderConfig,
-    /// NV12 conversion buffer of the pre-GH-37 path (benchmarks only).
-    #[cfg(test)]
+    /// Persistent NV12 buffer for incremental dirty-rect updates (and legacy
+    /// benchmarks in tests).
     yuv: Vec<u8>,
+    yuv_valid: bool,
     frames: i64,
     /// Set after a failure, or when the encoder skipped a frame that had to
     /// be a key frame: the next frame must be one.
@@ -315,8 +316,8 @@ impl VideoToolboxEncoder {
             session,
             output,
             config: config.clone(),
-            #[cfg(test)]
             yuv: Vec::new(),
+            yuv_valid: false,
             frames: 0,
             restart: false,
         };
@@ -402,8 +403,14 @@ impl VideoToolboxEncoder {
     }
 
     /// Converts the RGBA frame straight into the planes of a pixel buffer
-    /// from the session's pool (whose row stride may exceed the width).
-    fn pixel_buffer(&mut self, rgba: &[u8]) -> Result<CVPixelBufferRef, VideoError> {
+    /// from the session's pool (whose row stride may exceed the width), or
+    /// updates only `dirty` rectangles in the persistent NV12 buffer when
+    /// less than half of the frame changed.
+    fn pixel_buffer(
+        &mut self,
+        rgba: &[u8],
+        dirty: Option<&[DirtyRect]>,
+    ) -> Result<CVPixelBufferRef, VideoError> {
         let (width, height) = (self.config.width as usize, self.config.height as usize);
         unsafe {
             let pool = VTCompressionSessionGetPixelBufferPool(self.session);
@@ -444,13 +451,34 @@ impl VideoToolboxEncoder {
                 CVPixelBufferUnlockBaseAddress(buffer, 0);
                 return Ok(buffer);
             }
-            yuv::convert(
-                rgba,
-                width * 4,
-                width,
-                height,
-                yuv::Planes::SemiPlanar { y, uv },
-            );
+            if yuv::can_update_incremental(width, height, dirty, 1, 2).is_some() {
+                yuv::update_yuv420(
+                    rgba,
+                    width,
+                    height,
+                    ChromaLayout::SemiPlanar,
+                    &mut self.yuv,
+                    &mut self.yuv_valid,
+                    dirty,
+                    1,
+                    2,
+                );
+                let (luma, chroma) = self.yuv.split_at(width * height);
+                for (plane, data) in [(y, luma), (uv, chroma)] {
+                    for (row, line) in data.chunks_exact(width).enumerate() {
+                        plane.data[row * plane.stride..][..width].copy_from_slice(line);
+                    }
+                }
+            } else {
+                self.yuv_valid = false;
+                yuv::convert(
+                    rgba,
+                    width * 4,
+                    width,
+                    height,
+                    yuv::Planes::SemiPlanar { y, uv },
+                );
+            }
             CVPixelBufferUnlockBaseAddress(buffer, 0);
             Ok(buffer)
         }
@@ -476,8 +504,13 @@ impl VideoToolboxEncoder {
         }
     }
 
-    fn encode_frame(&mut self, rgba: &[u8], force_key: bool) -> Result<Vec<u8>, VideoError> {
-        let buffer = self.pixel_buffer(rgba)?;
+    fn encode_frame(
+        &mut self,
+        rgba: &[u8],
+        dirty: Option<&[DirtyRect]>,
+        force_key: bool,
+    ) -> Result<Vec<u8>, VideoError> {
+        let buffer = self.pixel_buffer(rgba, dirty)?;
         let fps = self.config.fps as i32;
         let pts = CMTime {
             value: self.frames,
@@ -718,9 +751,18 @@ impl VideoEncoder for VideoToolboxEncoder {
     }
 
     fn encode(&mut self, rgba: &[u8], force_key: bool) -> Result<EncodedFrame, VideoError> {
+        self.encode_dirty(rgba, None, force_key)
+    }
+
+    fn encode_dirty(
+        &mut self,
+        rgba: &[u8],
+        dirty: Option<&[DirtyRect]>,
+        force_key: bool,
+    ) -> Result<EncodedFrame, VideoError> {
         check_frame(&self.config, rgba)?;
         let force_key = force_key || self.restart;
-        match self.encode_frame(rgba, force_key) {
+        match self.encode_frame(rgba, dirty, force_key) {
             Ok(data) if data.is_empty() => {
                 // Skipped: the frames before it stay the reference of the
                 // next one, unless this one was to start anew.
@@ -860,7 +902,7 @@ mod tests {
             encoder.config.height as usize,
         );
         yuv::reference::LEGACY.set(legacy);
-        let buffer = encoder.pixel_buffer(rgba);
+        let buffer = encoder.pixel_buffer(rgba, None);
         yuv::reference::LEGACY.set(false);
         let buffer = buffer.unwrap();
         let mut out = Vec::new();
@@ -913,7 +955,7 @@ mod tests {
                     .map(|_| {
                         yuv::reference::LEGACY.set(legacy);
                         let start = Instant::now();
-                        let buffer = encoder.pixel_buffer(std::hint::black_box(&rgba));
+                        let buffer = encoder.pixel_buffer(std::hint::black_box(&rgba), None);
                         let elapsed = start.elapsed();
                         yuv::reference::LEGACY.set(false);
                         unsafe { CVPixelBufferRelease(buffer.unwrap()) };

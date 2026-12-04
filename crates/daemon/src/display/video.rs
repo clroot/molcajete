@@ -25,7 +25,7 @@ use tracing::{debug, info, warn};
 
 use super::{Display, FlushStats, FormatStats, Rect, TILE};
 use crate::io::Output;
-use crate::video::{EncoderConfig, VideoEncoder, VideoError};
+use crate::video::{DirtyRect, EncoderConfig, VideoEncoder, VideoError};
 
 /// Creates encoders for the codec chosen at connection time.
 pub type EncoderFactory =
@@ -822,13 +822,13 @@ impl Display {
             return FlushStats::default();
         };
         #[cfg(test)]
-        let changed = if crate::video::LEGACY.get() {
-            self.legacy_changed_tiles(&mut video, key)
+        let (changed, dirty) = if crate::video::LEGACY.get() {
+            (self.legacy_changed_tiles(&mut video, key), None)
         } else {
             self.changed_tiles(&mut video)
         };
         #[cfg(not(test))]
-        let changed = self.changed_tiles(&mut video);
+        let (changed, dirty) = self.changed_tiles(&mut video);
         let key = key || video.key_next;
         video.key_next = false;
         self.video = Some(video);
@@ -855,7 +855,8 @@ impl Display {
         let encoder = video.encoder.get_mut().unwrap_or_else(|e| e.into_inner());
         let codec = encoder.codec();
         let frame = &video.frame;
-        let (result, encode_time) = super::metrics::timed(|| encoder.encode(frame, key));
+        let (result, encode_time) =
+            super::metrics::timed(|| encoder.encode_dirty(frame, dirty.as_deref(), key));
         let encoded = match result {
             Ok(encoded) => encoded,
             Err(err) => {
@@ -947,13 +948,15 @@ impl Display {
     }
 
     /// Brings `video.frame` up to date with the framebuffer and returns the
-    /// tiles (indices) that changed and were touched since the last flush.
+    /// tiles (indices) that changed and were touched since the last flush,
+    /// together with coalesced dirty rectangles relative to `video.rect`
+    /// (`None` on the first frame so the encoder initializes its full buffer).
     ///
     /// Only touched tiles can differ, so only they are compared and copied,
     /// a run of adjacent touched tiles one pixel row at a time; once every
     /// tile of a run is known to differ, the rest of it is only copied. A
     /// new video's frame is filled in full.
-    fn changed_tiles(&self, video: &mut ActiveVideo) -> Vec<usize> {
+    fn changed_tiles(&self, video: &mut ActiveVideo) -> (Vec<usize>, Option<Vec<DirtyRect>>) {
         let rect = video.rect;
         let (width, height) = (video.width as usize, video.height as usize);
         let stride = width * 4;
@@ -963,6 +966,7 @@ impl Display {
         }
         let (cols, rows) = self.tiles_of(&rect);
         let mut changed = Vec::new();
+        let mut dirty_rects = (!fresh).then(Vec::new);
         let mut copied = false;
         let mut differs = Vec::with_capacity(cols.len());
         for ty in rows {
@@ -1010,6 +1014,45 @@ impl Display {
                         .filter(|&(i, &seen)| seen && self.dirty[i])
                         .map(|(i, _)| i),
                 );
+                if let Some(rects) = &mut dirty_rects {
+                    let mut idx = 0;
+                    while idx < differs.len() {
+                        if !differs[idx] {
+                            idx += 1;
+                            continue;
+                        }
+                        let start = idx;
+                        while idx < differs.len() && differs[idx] {
+                            idx += 1;
+                        }
+                        let tc0 = first + start as u32;
+                        let tc1 = first + idx as u32;
+                        let rx = (tc0 * TILE).saturating_sub(rect.x) & !1;
+                        let rx_end = if tc1 * TILE >= rect.right() {
+                            video.width
+                        } else {
+                            ((tc1 * TILE).saturating_sub(rect.x))
+                                .next_multiple_of(2)
+                                .min(video.width)
+                        };
+                        let ry = (ty * TILE).saturating_sub(rect.y) & !1;
+                        let ry_end = if (ty + 1) * TILE >= rect.bottom() {
+                            video.height
+                        } else {
+                            (((ty + 1) * TILE).saturating_sub(rect.y))
+                                .next_multiple_of(2)
+                                .min(video.height)
+                        };
+                        if rx_end > rx && ry_end > ry {
+                            rects.push(DirtyRect {
+                                x: rx,
+                                y: ry,
+                                w: rx_end - rx,
+                                h: ry_end - ry,
+                            });
+                        }
+                    }
+                }
             }
         }
         if copied {
@@ -1021,7 +1064,7 @@ impl Display {
                 height,
             );
         }
-        changed
+        (changed, dirty_rects)
     }
 
     /// The frame as it was prepared before GH-37 (a full copy of the area,
@@ -1845,8 +1888,17 @@ mod tests {
         }
 
         fn encode(&mut self, rgba: &[u8], force_key: bool) -> Result<EncodedFrame, VideoError> {
+            self.encode_dirty(rgba, None, force_key)
+        }
+
+        fn encode_dirty(
+            &mut self,
+            rgba: &[u8],
+            dirty: Option<&[DirtyRect]>,
+            force_key: bool,
+        ) -> Result<EncodedFrame, VideoError> {
             let start = Instant::now();
-            let result = self.inner.encode(rgba, force_key);
+            let result = self.inner.encode_dirty(rgba, dirty, force_key);
             *self.spent.lock().unwrap() += start.elapsed();
             result
         }
@@ -1990,7 +2042,7 @@ mod tests {
                         let changed = if legacy {
                             display.legacy_changed_tiles(&mut video, false)
                         } else {
-                            display.changed_tiles(&mut video)
+                            display.changed_tiles(&mut video).0
                         };
                         let elapsed = start.elapsed();
                         assert!(!changed.is_empty());
@@ -2278,5 +2330,41 @@ mod tests {
         eprintln!("video starts while a window grows: before GH-37 {before}, now {now}");
         assert!(now <= 2, "{now} starts");
         assert!(now < before, "{now} starts, {before} before GH-37");
+    }
+
+    #[test]
+    fn changed_tiles_reports_even_dirty_rects_including_padding() {
+        let (mut display, _log) = display_in(VideoMode::FullScreen, 630, 470);
+        // Rightmost (x=576..630 -> padded 640) and bottommost (y=448..470 -> padded 480).
+        display.put(580, 450, 20, 15, &noise(9, 20, 15));
+        let mut video = display.video.take().unwrap();
+        let (changed, dirty) = display.changed_tiles(&mut video);
+        assert_eq!(changed.len(), 1);
+        let rects = dirty.expect("partial dirty rects after first frame");
+        assert_eq!(
+            rects,
+            vec![DirtyRect {
+                x: 576,
+                y: 448,
+                w: 64,
+                h: 32,
+            }]
+        );
+        // Verify padded region was updated from the last column/row too.
+        let stride = video.width as usize * 4;
+        for pad_x in 630..640 {
+            assert_eq!(
+                &video.frame[455 * stride + pad_x * 4..][..4],
+                &video.frame[455 * stride + 629 * 4..][..4],
+                "right padding at {pad_x}"
+            );
+        }
+        for pad_y in 470..480 {
+            assert_eq!(
+                &video.frame[pad_y * stride + 585 * 4..][..4],
+                &video.frame[469 * stride + 585 * 4..][..4],
+                "bottom padding at {pad_y}"
+            );
+        }
     }
 }

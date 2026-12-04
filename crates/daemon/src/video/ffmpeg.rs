@@ -26,7 +26,7 @@ use tracing::debug;
 
 use super::avi::AviReader;
 use super::bitstream::{self, InbandConfig};
-use super::yuv::{self, ChromaLayout};
+use super::yuv::{self, ChromaLayout, DirtyRect};
 use super::{EncodedFrame, EncoderConfig, VideoCodec, VideoEncoder, VideoError, check_frame};
 
 /// Time allowed for the first packet of a process (includes encoder set-up).
@@ -422,6 +422,9 @@ pub(crate) struct FfmpegEncoder {
     /// `None` after a failure or before a forced key frame: the next frame
     /// starts a new process.
     process: Option<Process>,
+    /// Persistent YUV420 frame buffer for incremental dirty-rect updates.
+    yuv: Vec<u8>,
+    yuv_valid: bool,
     inband: InbandConfig,
     first_timeout: Duration,
     timeout: Duration,
@@ -443,13 +446,19 @@ impl FfmpegEncoder {
             config: config.clone(),
             args,
             process: Some(process),
+            yuv: Vec::new(),
+            yuv_valid: false,
             inband: InbandConfig::new(profile.codec),
             first_timeout: FIRST_PACKET_TIMEOUT,
             timeout: PACKET_TIMEOUT,
         })
     }
 
-    fn encode_frame(&mut self, rgba: &[u8]) -> Result<EncodedFrame, VideoError> {
+    fn encode_frame(
+        &mut self,
+        rgba: &[u8],
+        dirty: Option<&[DirtyRect]>,
+    ) -> Result<EncodedFrame, VideoError> {
         let process = match self.process.take() {
             Some(process) => process,
             None => Process::spawn(&self.ffmpeg, &self.args)?,
@@ -461,9 +470,21 @@ impl FfmpegEncoder {
         if process.output.try_recv().is_ok() {
             return Err(process.failure("encoder emitted an unexpected packet"));
         }
-        let mut frame = process.recycled.try_recv().unwrap_or_default();
         let (width, height) = (self.config.width as usize, self.config.height as usize);
-        yuv::rgba_to_yuv420(rgba, width, height, self.profile.layout, &mut frame);
+        yuv::update_yuv420(
+            rgba,
+            width,
+            height,
+            self.profile.layout,
+            &mut self.yuv,
+            &mut self.yuv_valid,
+            dirty,
+            3,
+            4,
+        );
+        let mut frame = process.recycled.try_recv().unwrap_or_default();
+        frame.resize(self.yuv.len(), 0);
+        frame.copy_from_slice(&self.yuv);
         let sent = process
             .input
             .as_ref()
@@ -504,12 +525,21 @@ impl VideoEncoder for FfmpegEncoder {
     }
 
     fn encode(&mut self, rgba: &[u8], force_key: bool) -> Result<EncodedFrame, VideoError> {
+        self.encode_dirty(rgba, None, force_key)
+    }
+
+    fn encode_dirty(
+        &mut self,
+        rgba: &[u8],
+        dirty: Option<&[DirtyRect]>,
+        force_key: bool,
+    ) -> Result<EncodedFrame, VideoError> {
         check_frame(&self.config, rgba)?;
         if force_key && self.process.as_ref().is_some_and(|p| p.packets > 0) {
             // A fresh encoder starts with a key frame.
             self.process = None;
         }
-        let result = self.encode_frame(rgba);
+        let result = self.encode_frame(rgba, dirty);
         if result.is_err() {
             // Start over (with a key frame) on the next call.
             self.process = None;
@@ -677,5 +707,78 @@ mod tests {
         config.width = 640;
         config.height = 352;
         assert!(svtav1_args(&config).join(" ").contains("rc=2:tbr=300"));
+    }
+
+    #[test]
+    fn incremental_yuv_update_matches_full_conversion_and_respects_threshold() {
+        let (w, h) = (192, 128);
+        let mut rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 13 % 251) as u8).collect();
+        let mut yuv = Vec::new();
+        let mut valid = false;
+
+        // First call with no prior buffer always does full conversion.
+        assert!(!yuv::update_yuv420(
+            &rgba,
+            w,
+            h,
+            ChromaLayout::Planar,
+            &mut yuv,
+            &mut valid,
+            Some(&[DirtyRect {
+                x: 0,
+                y: 0,
+                w: 64,
+                h: 64,
+            }]),
+            3,
+            4,
+        ));
+        assert!(valid);
+
+        // Mutate a 64x64 tile (< 3/4 of 192x128): incremental update should run.
+        for row in 0..64 {
+            for col in 64..128 {
+                let off = (row * w + col) * 4;
+                rgba[off..off + 4].copy_from_slice(&[10, 200, 90, 255]);
+            }
+        }
+        assert!(yuv::update_yuv420(
+            &rgba,
+            w,
+            h,
+            ChromaLayout::Planar,
+            &mut yuv,
+            &mut valid,
+            Some(&[DirtyRect {
+                x: 64,
+                y: 0,
+                w: 64,
+                h: 64,
+            }]),
+            3,
+            4,
+        ));
+        let mut expected = Vec::new();
+        yuv::rgba_to_yuv420(&rgba, w, h, ChromaLayout::Planar, &mut expected);
+        assert_eq!(yuv, expected);
+
+        // >= 3/4 dirty falls back to full conversion.
+        assert!(!yuv::update_yuv420(
+            &rgba,
+            w,
+            h,
+            ChromaLayout::Planar,
+            &mut yuv,
+            &mut valid,
+            Some(&[DirtyRect {
+                x: 0,
+                y: 0,
+                w: w as u32,
+                h: 96,
+            }]),
+            3,
+            4,
+        ));
+        assert_eq!(yuv, expected);
     }
 }

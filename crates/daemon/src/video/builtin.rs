@@ -13,7 +13,7 @@ use openh264::encoder::{
 use openh264::formats::YUVSlices;
 
 use super::bitstream;
-use super::yuv::{self, ChromaLayout};
+use super::yuv::{self, ChromaLayout, DirtyRect};
 use super::{EncodedFrame, EncoderConfig, VideoCodec, VideoEncoder, VideoError, check_frame};
 
 pub(crate) struct OpenH264Encoder {
@@ -21,6 +21,7 @@ pub(crate) struct OpenH264Encoder {
     config: EncoderConfig,
     /// I420 conversion buffer.
     yuv: Vec<u8>,
+    yuv_valid: bool,
     frames: u64,
 }
 
@@ -43,6 +44,7 @@ impl OpenH264Encoder {
             encoder,
             config: config.clone(),
             yuv: Vec::new(),
+            yuv_valid: false,
             frames: 0,
         })
     }
@@ -54,9 +56,28 @@ impl VideoEncoder for OpenH264Encoder {
     }
 
     fn encode(&mut self, rgba: &[u8], force_key: bool) -> Result<EncodedFrame, VideoError> {
+        self.encode_dirty(rgba, None, force_key)
+    }
+
+    fn encode_dirty(
+        &mut self,
+        rgba: &[u8],
+        dirty: Option<&[DirtyRect]>,
+        force_key: bool,
+    ) -> Result<EncodedFrame, VideoError> {
         check_frame(&self.config, rgba)?;
         let (width, height) = (self.config.width as usize, self.config.height as usize);
-        yuv::rgba_to_yuv420(rgba, width, height, ChromaLayout::Planar, &mut self.yuv);
+        yuv::update_yuv420(
+            rgba,
+            width,
+            height,
+            ChromaLayout::Planar,
+            &mut self.yuv,
+            &mut self.yuv_valid,
+            dirty,
+            3,
+            4,
+        );
         let (y, chroma) = self.yuv.split_at(width * height);
         let (u, v) = chroma.split_at(chroma.len() / 2);
         let source = YUVSlices::new((y, u, v), (width, height), (width, width / 2, width / 2));
