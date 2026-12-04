@@ -28,6 +28,7 @@ use axum::extract::{FromRequestParts as _, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt as _, StreamExt as _};
+use metrics::{counter, gauge, histogram};
 use molcajete_protocol::Status;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -239,6 +240,7 @@ impl RegisteredPlugin {
 #[derive(Clone)]
 struct ActiveSessionHandle {
     plugin_id: String,
+    protocol: String,
     user_id: String,
     access_token: String,
     heartbeat_tx: watch::Sender<u64>,
@@ -288,6 +290,7 @@ impl PluginRegistry {
                 timeout: Duration::from_secs(cfg.timeout_secs),
                 state: Arc::new(Mutex::new(ManifestState::Unloaded)),
             });
+            gauge!("molcajete_gateway_plugin_ws_active", "plugin" => cfg.id.clone()).increment(0.0);
         }
 
         Ok(Self {
@@ -374,6 +377,14 @@ impl PluginRegistry {
             Ok(manifest) => {
                 let count = manifest.protocols.len();
                 let name = manifest.name.clone();
+                for proto in &manifest.protocols {
+                    gauge!(
+                        "molcajete_gateway_plugin_sessions_active",
+                        "plugin" => plugin.id.clone(),
+                        "protocol" => proto.id.clone(),
+                    )
+                    .increment(0.0);
+                }
                 *plugin.state.lock().unwrap_or_else(|e| e.into_inner()) = ManifestState::Online {
                     manifest,
                     fetched_at: now,
@@ -735,6 +746,7 @@ async fn start_plugin_session(
         restrictions,
     };
 
+    let create_started = Instant::now();
     let upstream = state
         .plugins
         .internal_post(&plugin, "/internal/sessions")
@@ -742,6 +754,13 @@ async fn start_plugin_session(
         .send()
         .await
         .map_err(|err| {
+            histogram!(
+                "molcajete_gateway_plugin_session_create_seconds",
+                "plugin" => plugin.id.clone(),
+                "protocol" => connection.protocol.clone(),
+                "outcome" => "error",
+            )
+            .record(create_started.elapsed().as_secs_f64());
             warn!(plugin = %plugin.id, error = %err, "failed to create plugin session");
             ApiError::new(
                 StatusCode::BAD_GATEWAY,
@@ -749,6 +768,13 @@ async fn start_plugin_session(
             )
         })?;
     if !upstream.status().is_success() {
+        histogram!(
+            "molcajete_gateway_plugin_session_create_seconds",
+            "plugin" => plugin.id.clone(),
+            "protocol" => connection.protocol.clone(),
+            "outcome" => "error",
+        )
+        .record(create_started.elapsed().as_secs_f64());
         let status = upstream.status();
         let text = upstream.text().await.unwrap_or_default();
         warn!(plugin = %plugin.id, status = %status, body = %text, "plugin rejected session creation");
@@ -758,12 +784,26 @@ async fn start_plugin_session(
         ));
     }
     let created: InternalSessionResponse = upstream.json().await.map_err(|err| {
+        histogram!(
+            "molcajete_gateway_plugin_session_create_seconds",
+            "plugin" => plugin.id.clone(),
+            "protocol" => connection.protocol.clone(),
+            "outcome" => "error",
+        )
+        .record(create_started.elapsed().as_secs_f64());
         warn!(plugin = %plugin.id, error = %err, "invalid plugin session response");
         ApiError::new(
             StatusCode::BAD_GATEWAY,
             "The protocol plugin returned an invalid session response.",
         )
     })?;
+    histogram!(
+        "molcajete_gateway_plugin_session_create_seconds",
+        "plugin" => plugin.id.clone(),
+        "protocol" => connection.protocol.clone(),
+        "outcome" => "ok",
+    )
+    .record(create_started.elapsed().as_secs_f64());
 
     let client_path = match created.client_path {
         Some(path) => {
@@ -823,6 +863,7 @@ async fn start_plugin_session(
             session_id,
             ActiveSessionHandle {
                 plugin_id: plugin.id.clone(),
+                protocol: connection.protocol.clone(),
                 user_id: user.id.clone(),
                 access_token: access_token.clone(),
                 heartbeat_tx,
@@ -831,34 +872,57 @@ async fn start_plugin_session(
         );
     }
 
+    let active_labels = [
+        ("plugin", plugin.id.clone()),
+        ("protocol", connection.protocol.clone()),
+    ];
+    gauge!("molcajete_gateway_plugin_sessions_active", &active_labels).increment(1.0);
+    let session_started = Instant::now();
+    let protocol_bg = connection.protocol.clone();
+
     let state_bg = state.clone();
     let plugin_bg = plugin.clone();
     tokio::spawn(async move {
         let deadline = tokio::time::sleep(HEARTBEAT_TIMEOUT);
         tokio::pin!(deadline);
 
-        let status = loop {
+        let (status, outcome) = loop {
             tokio::select! {
                 ending = registration.ended() => {
-                    break ending.reason.status();
+                    break (ending.reason.status(), "terminated");
                 }
                 changed = close_rx.changed() => {
                     if changed.is_err() || *close_rx.borrow() {
-                        break Status::SUCCESS;
+                        break (Status::SUCCESS, "closed");
                     }
                 }
                 changed = heartbeat_rx.changed() => {
                     if changed.is_err() {
-                        break Status::SUCCESS;
+                        break (Status::SUCCESS, "closed");
                     }
                     deadline.as_mut().reset(tokio::time::Instant::now() + HEARTBEAT_TIMEOUT);
                 }
                 () = &mut deadline => {
                     debug!(session = %session_id, plugin = %plugin_bg.id, "plugin session heartbeat timed out");
-                    break Status::SUCCESS;
+                    break (Status::SUCCESS, "heartbeat_timeout");
                 }
             }
         };
+
+        let labels = [
+            ("plugin", plugin_bg.id.clone()),
+            ("protocol", protocol_bg.clone()),
+        ];
+        gauge!("molcajete_gateway_plugin_sessions_active", &labels).decrement(1.0);
+        counter!(
+            "molcajete_gateway_plugin_sessions_total",
+            "plugin" => plugin_bg.id.clone(),
+            "protocol" => protocol_bg,
+            "outcome" => outcome,
+        )
+        .increment(1);
+        histogram!("molcajete_gateway_plugin_session_duration_seconds", &labels)
+            .record(session_started.elapsed().as_secs_f64());
 
         {
             let mut active = state_bg
@@ -965,7 +1029,7 @@ pub async fn heartbeat_session(
         )
     };
     authorize_plugin_session(&state, &headers, peer, id).await?;
-    {
+    let (plugin_id, protocol) = {
         let active = state
             .plugins
             .sessions
@@ -975,9 +1039,18 @@ pub async fn heartbeat_session(
             return Err(ApiError::not_found());
         };
         handle.heartbeat_tx.send_modify(|n| *n = n.wrapping_add(1));
-    }
+        (handle.plugin_id.clone(), handle.protocol.clone())
+    };
     if let Some(metrics) = metrics {
         if let Some(rtt_ms) = metrics.rtt_ms {
+            if rtt_ms.is_finite() && rtt_ms >= 0.0 {
+                histogram!(
+                    "molcajete_gateway_plugin_rtt_seconds",
+                    "plugin" => plugin_id,
+                    "protocol" => protocol,
+                )
+                .record(rtt_ms / 1000.0);
+            }
             state.sessions.set_rtt(id, rtt_ms);
         }
         state.sessions.set_traffic(
@@ -1209,7 +1282,7 @@ async fn proxy_inner(
 
     if is_ws {
         match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
-            Ok(ws) => return proxy_websocket(ws, &parts.headers, &target_http).await,
+            Ok(ws) => return proxy_websocket(ws, &parts.headers, &target_http, plugin_id).await,
             Err(rejection) => return rejection.into_response(),
         }
     }
@@ -1336,18 +1409,22 @@ async fn proxy_websocket(
     ws: WebSocketUpgrade,
     browser_headers: &HeaderMap,
     http_target: &str,
+    plugin_id: String,
 ) -> Response {
     let ws_target = if let Some(rest) = http_target.strip_prefix("https://") {
         format!("wss://{rest}")
     } else if let Some(rest) = http_target.strip_prefix("http://") {
         format!("ws://{rest}")
     } else {
+        counter!("molcajete_gateway_plugin_ws_failures_total", "plugin" => plugin_id).increment(1);
         return StatusCode::BAD_GATEWAY.into_response();
     };
 
     let mut upstream_req = match ws_target.as_str().into_client_request() {
         Ok(req) => req,
         Err(err) => {
+            counter!("molcajete_gateway_plugin_ws_failures_total", "plugin" => plugin_id)
+                .increment(1);
             warn!(url = %ws_target, error = %err, "invalid upstream WebSocket URL");
             return StatusCode::BAD_GATEWAY.into_response();
         }
@@ -1373,6 +1450,8 @@ async fn proxy_websocket(
     let (upstream_ws, upstream_resp) = match tokio_tungstenite::connect_async(upstream_req).await {
         Ok(ok) => ok,
         Err(err) => {
+            counter!("molcajete_gateway_plugin_ws_failures_total", "plugin" => plugin_id)
+                .increment(1);
             warn!(url = %ws_target, error = %err, "plugin WebSocket upstream connect failed");
             return ApiError::new(
                 StatusCode::BAD_GATEWAY,
@@ -1395,7 +1474,25 @@ async fn proxy_websocket(
         None => ws,
     };
 
-    ws.on_upgrade(move |browser_ws| relay_websocket(browser_ws, upstream_ws))
+    ws.on_upgrade(move |browser_ws| relay_websocket(browser_ws, upstream_ws, plugin_id))
+}
+
+struct PluginWsGuard {
+    plugin_id: String,
+}
+
+impl PluginWsGuard {
+    fn new(plugin_id: String) -> Self {
+        gauge!("molcajete_gateway_plugin_ws_active", "plugin" => plugin_id.clone()).increment(1.0);
+        Self { plugin_id }
+    }
+}
+
+impl Drop for PluginWsGuard {
+    fn drop(&mut self) {
+        gauge!("molcajete_gateway_plugin_ws_active", "plugin" => self.plugin_id.clone())
+            .decrement(1.0);
+    }
 }
 
 async fn relay_websocket(
@@ -1403,7 +1500,20 @@ async fn relay_websocket(
     upstream_ws: tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
+    plugin_id: String,
 ) {
+    let _ws_guard = PluginWsGuard::new(plugin_id.clone());
+    let to_plugin_bytes = counter!(
+        "molcajete_gateway_plugin_ws_relayed_bytes_total",
+        "plugin" => plugin_id.clone(),
+        "direction" => "to_plugin",
+    );
+    let to_browser_bytes = counter!(
+        "molcajete_gateway_plugin_ws_relayed_bytes_total",
+        "plugin" => plugin_id,
+        "direction" => "to_browser",
+    );
+
     let (mut b_tx, mut b_rx) = browser_ws.split();
     let (mut u_tx, mut u_rx) = upstream_ws.split();
 
@@ -1411,8 +1521,14 @@ async fn relay_websocket(
         while let Some(msg) = b_rx.next().await {
             let Ok(msg) = msg else { break };
             let out = match msg {
-                AxumWsMessage::Text(text) => TungWsMessage::Text(text.to_string().into()),
-                AxumWsMessage::Binary(bytes) => TungWsMessage::Binary(bytes),
+                AxumWsMessage::Text(text) => {
+                    to_plugin_bytes.increment(text.len() as u64);
+                    TungWsMessage::Text(text.to_string().into())
+                }
+                AxumWsMessage::Binary(bytes) => {
+                    to_plugin_bytes.increment(bytes.len() as u64);
+                    TungWsMessage::Binary(bytes)
+                }
                 AxumWsMessage::Ping(bytes) => TungWsMessage::Ping(bytes),
                 AxumWsMessage::Pong(bytes) => TungWsMessage::Pong(bytes),
                 AxumWsMessage::Close(frame) => {
@@ -1436,8 +1552,14 @@ async fn relay_websocket(
         while let Some(msg) = u_rx.next().await {
             let Ok(msg) = msg else { break };
             let out = match msg {
-                TungWsMessage::Text(text) => AxumWsMessage::Text(text.to_string().into()),
-                TungWsMessage::Binary(bytes) => AxumWsMessage::Binary(bytes),
+                TungWsMessage::Text(text) => {
+                    to_browser_bytes.increment(text.len() as u64);
+                    AxumWsMessage::Text(text.to_string().into())
+                }
+                TungWsMessage::Binary(bytes) => {
+                    to_browser_bytes.increment(bytes.len() as u64);
+                    AxumWsMessage::Binary(bytes)
+                }
                 TungWsMessage::Ping(bytes) => AxumWsMessage::Ping(bytes),
                 TungWsMessage::Pong(bytes) => AxumWsMessage::Pong(bytes),
                 TungWsMessage::Close(frame) => {
