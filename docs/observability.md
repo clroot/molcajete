@@ -31,7 +31,8 @@ go tool pprof -http=:0 daemon.pb
 
 Notes:
 - Only one profile runs at a time per process (concurrent requests return `409 Conflict`).
-- Build with `[profile.profiling]` (`debug = "line-tables-only"`, default in `Dockerfile`) so inlined Rust frames resolve to source lines.
+- Unix release archives and container images are built with `[profile.profiling]` (`debug = "line-tables-only"`) so inlined Rust frames resolve to source lines without replacing binaries, and incur zero sampling overhead while `profiling = false`.
+- When `telemetry_listen` is configured at startup, `profiling = true` / `false` in `molcajeted.toml` or `gateway.toml` can be toggled live via `SIGHUP` (`404 Not Found` while disabled).
 - Symbolization loads binary line tables (~150 MiB RSS on first profile) and buffers samples in `/tmp`.
 - Idle processes produce empty profiles (omitted by Pyroscope).
 
