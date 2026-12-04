@@ -1,8 +1,19 @@
 <p align="center">
-  <img src="docs/logo/molcajete-mark.svg" alt="molcajete logo" width="160">
+  <img src="docs/logo/molcajete-mark.svg" alt="molcajete logo" width="150">
 </p>
 
-# molcajete
+<h1 align="center">molcajete</h1>
+
+<p align="center">
+  Clientless remote desktop gateway in Rust (Apache Guacamole rewrite) with a GPU-accelerated WebGL2/WebAssembly browser client.
+</p>
+
+<p align="center">
+  <a href="https://molcajete.pages.dev">Website &amp; Demos</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="https://github.com/molcajete-dev/molcajete/releases">Releases</a> ·
+  <a href="docs/plugins.md">Plugins</a>
+</p>
 
 **molcajete** (the stone mortar guacamole is made in) is a Rust implementation of [Apache Guacamole](https://guacamole.apache.org/), the clientless remote desktop gateway, paired with a **GPU-accelerated browser client** written in Rust and compiled to WebAssembly.
 
@@ -15,7 +26,25 @@
 
 Every boundary speaks the Guacamole protocol, so components mix freely with an existing deployment: `molcajete-gateway` can route some connections to stock `guacd` (for Telnet or Kubernetes, for example) and others to `molcajeted`.
 
-## Why a new client?
+## Demo
+
+https://github.com/user-attachments/assets/87eb641b-aef1-48a2-82fa-17a094da91fd
+
+*Recorded live session: RDP desktop running `glxgears`, WebGL2 worker stats overlay, H.264 video mode, and browser reload-and-resume. Watch the SSH terminal, [molcajete-sunshine](https://github.com/molcajete-dev/molcajete-sunshine), [molcajete-voxl](https://github.com/molcajete-dev/molcajete-voxl), and recording player demos on [molcajete.pages.dev](https://molcajete.pages.dev).*
+
+| Connection list (`molcajeted` + stock `guacd`) | RDP session in WebGL2 worker (`H.264` video mode) |
+| :---: | :---: |
+| ![Connection list routing to molcajeted and stock guacd side by side](https://molcajete.pages.dev/media/connections.png) | ![RDP session running in WebGL2 worker thread with H.264 video mode](https://molcajete.pages.dev/media/stats.png) |
+
+## Why molcajete?
+
+| Area | Apache Guacamole | molcajete |
+| --- | --- | --- |
+| Browser renderer | Main-thread JS, 2D `<canvas>` per layer + CSS compositing | Dedicated Web Worker + `OffscreenCanvas` WebGL2 + WebCodecs (3–6× less main-thread CPU) |
+| Server stack | Java/Tomcat web app + C `guacd` (fork per connection) | Rust `molcajete-gateway` + `tokio` `molcajeted` (interoperates with stock `guacd`) |
+| Video & RDP | PNG / JPEG / WebP image tiles | HW AV1 / H.265 / H.264 (`VideoToolbox`, NVENC, QSV, VA-API, AMF) + zero-reencode MS-RDPEGFX H.264 passthrough |
+| Reload resilience | Reloading the tab drops the session | Stateless HMAC resume token + daemon grace period (120 s RDP/VNC, 300 s SSH) |
+| Protocol extensibility | In-process C protocol plugins | Guacamole protocol + isolated out-of-process `apiVersion: 1` plugins ([`molcajete-sunshine`](https://github.com/molcajete-dev/molcajete-sunshine), [`molcajete-voxl`](https://github.com/molcajete-dev/molcajete-voxl)) |
 
 The reference client draws each layer on a 2D `<canvas>` on the page's main thread, composites with CSS, and reads pixels back with `getImageData` for raster operations. `molcajete-client` runs the WebSocket tunnel, parser, image/video decoding, and WebGL2 renderer **inside a dedicated Web Worker** backed by an `OffscreenCanvas`:
 
