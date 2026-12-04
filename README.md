@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `molcajete-protocol` | protocol code in `libguac` / `guacamole-common` / `guacamole-common-js` | Streaming parser, encoder, typed instructions, binary records, video framing, `zimage`, EGFX stream framing |
 | `molcajete-client` (wasm) | `guacamole-common-js` (`Client`, `Display`, `Keyboard`, `Mouse`, …) | Dedicated Web Worker + `OffscreenCanvas` WebGL2 renderer, WebCodecs video & EGFX H.264 passthrough, input/IME, audio, recording playback |
-| `molcajete-gateway` | Guacamole web application (`guacamole`, JDBC auth, tunnel, recording) | WebSocket tunnel, React/Astryx UI, PostgreSQL/MySQL/SQLite, OIDC, LDAP/AD, proxy auth, TOTP & passkeys, DB-backed throttling, recordings, history, audit log, API tokens, tickets |
+| `molcajete-gateway` | Guacamole web application (`guacamole`, JDBC auth, tunnel, recording) | WebSocket tunnel, React/Astryx UI, PostgreSQL/MySQL/SQLite, OIDC, LDAP/AD, proxy auth, TOTP & passkeys, DB-backed throttling, recordings, history, audit log, API tokens, tickets, external protocol plugins |
 | `molcajete-daemon` (`molcajeted`) | `guacd` + `libguac` + protocol plugins | VNC, SSH (with SFTP & CJK terminal), RDP (EGFX passthrough, audio, shared drive, `rdp-relay`), jump hosts, session resume, video mode (AV1/H.265/H.264) |
 
 Every boundary speaks the Guacamole protocol, so components mix freely with an existing deployment: `molcajete-gateway` can route some connections to stock `guacd` (for Telnet or Kubernetes, for example) and others to `molcajeted`.
@@ -38,6 +38,7 @@ The reference client draws each layer on a 2D `<canvas>` on the page's main thre
 - **Enterprise authentication**: OpenID Connect (Keycloak, Authentik, Entra ID) with PKCE and role/group sync; Active Directory and OpenLDAP with nested groups; authenticating reverse proxies (trusted headers or signed JWTs such as Cloudflare Access and Pomerium); per-user or group-enforced TOTP and WebAuthn passkeys/security keys (including passwordless sign-in); and single-node or shared-database failed sign-in throttling.
 - **Recordings, sharing, history, and audit**: automatic and on-demand session recordings (`guacenc`-compatible or compact molcajete format) with seekable browser playback; watch-only or interactive share links and admin shadowing; live session monitoring and policy enforcement; connection history and full field-diff audit log (secrets `[redacted]`) with CSV export and SIEM logging.
 - **Observability**: JSON logs, Prometheus metrics across daemon, gateway, and browser client reports, continuous `pprof`/Pyroscope CPU profiling, Grafana Alloy config, and a Grafana dashboard.
+- **External protocol plugins**: out-of-process `apiVersion: 1` HTTP/WebSocket/WebRTC plugins integrate additional streaming protocols without linking or bundling their code into `molcajete`, while inheriting gateway authentication, RBAC, AES-256-GCM secret encryption, audit logging, active session monitoring, and one-time tickets. See [External Protocol Plugins](docs/plugins.md) and the official [`molcajete-sunshine`](https://github.com/molcajete-dev/molcajete-sunshine) plugin (Sunshine / Apollo / Moonlight over WebRTC with WebSocket + WebCodecs fallback, licensed under `GPL-3.0-or-later`).
 
 ## Quick start
 

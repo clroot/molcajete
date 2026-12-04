@@ -48,7 +48,7 @@ The gateway fetches `GET <plugin.url>/manifest.json` (with `Authorization: Beare
   "apiVersion": 1,
   "id": "sunshine",
   "name": "Sunshine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "protocols": [
     {
       "id": "sunshine",
