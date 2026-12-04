@@ -2746,30 +2746,39 @@ mod tests {
                 }))
             }),
         );
+        let frames = [noise(1, 640, 480), noise(2, 640, 480)];
         let mut out = Output::text();
         display.set_video_mode(VideoMode::FullScreen, &mut out);
-        display.resize(1280, 720, &mut out);
-        display.put(0, 0, 1280, 720, &noise(1, 1280, 720));
+        display.resize(640, 480, &mut out);
+        display.put(0, 0, 640, 480, &frames[0]);
         display.flush(&mut out);
-        display.sync(&mut out);
 
         let base = created.lock().unwrap()[0];
         assert!(base > MIN_BITRATE_KBPS);
 
-        // Report slow client apply times so congestion triggers without waiting on real wall clock.
-        let reply = SyncReply {
-            at: Instant::now(),
-            apply: Some(Duration::from_millis(150)),
+        // Keep sync + slow apply samples fresh on each frame so APPLY_MEMORY
+        // cannot expire on slower CI runners.
+        let push_ack = |display: &mut Display, apply_ms: u64| {
+            let mut sync_out = Output::text();
+            display.sync(&mut sync_out);
+            display.ack(
+                display.last_sync.unwrap(),
+                SyncReply {
+                    at: Instant::now(),
+                    apply: Some(Duration::from_millis(apply_ms)),
+                },
+            );
         };
-        display.ack(display.last_sync.unwrap(), reply);
+        push_ack(&mut display, 150);
 
         for i in 2..=CONGESTION_FRAMES + 2 {
             let mut out = Output::text();
-            display.put(0, 0, 1280, 720, &noise(i, 1280, 720));
+            display.put(0, 0, 640, 480, &frames[i as usize % 2]);
             if i == CONGESTION_FRAMES + 1 {
                 display.video.as_mut().unwrap().last_bitrate_change =
                     Instant::now() - ADAPT_COOLDOWN - Duration::from_millis(1);
             }
+            push_ack(&mut display, 150);
             display.flush(&mut out);
         }
 
@@ -2779,7 +2788,8 @@ mod tests {
         // Continue skipping under congestion: starvation must not raise while congested.
         for i in 20..20 + SKIP_WINDOW + 2 {
             let mut out = Output::text();
-            display.put(0, 0, 1280, 720, &noise(i, 1280, 720));
+            display.put(0, 0, 640, 480, &frames[i as usize % 2]);
+            push_ack(&mut display, 150);
             display.flush(&mut out);
         }
         assert_eq!(
@@ -2789,22 +2799,14 @@ mod tests {
         );
 
         // Clear congestion with fast apply times and verify recovery steps back up.
-        let mut out = Output::text();
-        display.sync(&mut out);
-        display.ack(
-            display.last_sync.unwrap(),
-            SyncReply {
-                at: Instant::now(),
-                apply: Some(Duration::from_millis(5)),
-            },
-        );
-        for i in 100..100 + RECOVERY_FRAMES + 2 {
+        // Push enough fast acks to evict the 8-sample median window, then
+        // sustain RECOVERY_FRAMES clean frames.
+        display.video.as_mut().unwrap().last_bitrate_change =
+            Instant::now() - RECOVERY_COOLDOWN - Duration::from_millis(1);
+        for i in 100..100 + 8 + RECOVERY_FRAMES + 2 {
             let mut out = Output::text();
-            display.put(0, 0, 1280, 720, &noise(i, 1280, 720));
-            if i == 100 + RECOVERY_FRAMES {
-                display.video.as_mut().unwrap().last_bitrate_change =
-                    Instant::now() - RECOVERY_COOLDOWN - Duration::from_millis(1);
-            }
+            display.put(0, 0, 640, 480, &frames[i as usize % 2]);
+            push_ack(&mut display, 5);
             display.flush(&mut out);
         }
         let recovered = display.video.as_ref().unwrap().config.bitrate_kbps;
@@ -2854,28 +2856,29 @@ mod tests {
                 }))
             }),
         );
+        let frames = [noise(1, 640, 480), noise(2, 640, 480)];
         let mut out = Output::text();
         display.set_video_mode(VideoMode::FullScreen, &mut out);
-        display.resize(1280, 720, &mut out);
-        display.put(0, 0, 1280, 720, &noise(1, 1280, 720));
+        display.resize(640, 480, &mut out);
+        display.put(0, 0, 640, 480, &frames[0]);
         display.flush(&mut out);
-        display.sync(&mut out);
-        display.ack(
-            display.last_sync.unwrap(),
-            SyncReply {
-                at: Instant::now(),
-                apply: Some(Duration::from_millis(120)),
-            },
-        );
 
         let mut all_out = out.to_string();
         for i in 2..=CONGESTION_FRAMES + 2 {
             let mut out = Output::text();
-            display.put(0, 0, 1280, 720, &noise(i, 1280, 720));
+            display.put(0, 0, 640, 480, &frames[i as usize % 2]);
             if i == CONGESTION_FRAMES + 1 {
                 display.video.as_mut().unwrap().last_bitrate_change =
                     Instant::now() - ADAPT_COOLDOWN - Duration::from_millis(1);
             }
+            display.sync(&mut out);
+            display.ack(
+                display.last_sync.unwrap(),
+                SyncReply {
+                    at: Instant::now(),
+                    apply: Some(Duration::from_millis(120)),
+                },
+            );
             display.flush(&mut out);
             all_out += &out.to_string();
         }
